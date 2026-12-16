@@ -1,0 +1,6 @@
+{
+  "name": "Claude",
+  "description": "Asisten AI percakapan dengan tema editorial hangat, arsitektur rapi, proses berpikir transparan, dan panel artefak interaktif.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
