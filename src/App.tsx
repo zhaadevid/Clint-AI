@@ -7,17 +7,30 @@ import {
   faCompass,
   faWandMagicSparkles,
   faCloudArrowUp,
-  faPenToSquare,
+  faGlobe,
+  faFlask,
+  faMagnifyingGlassChart,
+  faScrewdriverWrench,
 } from "@fortawesome/free-solid-svg-icons";
 import {
+  ApprovalRequest,
   ArtifactItem,
   AttachmentItem,
   ChatMessage,
+  ClarificationRequest,
   Conversation,
+  FinalTaskReport,
+  InstalledSkill,
   ModelOption,
   SearchActivity,
+  TaskExecutionData,
+  TaskPlan,
+  TaskStepStatus,
   ThinkingLevel,
   UserPreferences,
+  VerificationResult,
+  WorkspaceFileInfo,
+  WorkspaceMode,
   WritingStyle,
 } from "./types/chat";
 import {
@@ -31,6 +44,7 @@ import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsModal } from "./components/SettingsModal";
+import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
 import { ClaudeLogo } from "./components/ClaudeLogo";
 
 const TEXT_EXTENSIONS = new Set([
@@ -55,7 +69,21 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
-    description: "Multimodal penuh (gambar, PDF, audio, video) dan penalaran cepat",
+    description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
+  },
+  {
+    id: "gemini-4-hydrogen",
+    label: "Clint 4 Hydrogen",
+    provider: "built-in",
+    ownedBy: "core",
+    vision: true,
+    tools: true,
+    reasoning: true,
+    webSearch: true,
+    featured: true,
+    requiresKey: false,
+    available: true,
+    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
   },
   {
     id: "qwen/qwen3.8-max:free",
@@ -218,7 +246,6 @@ async function readAttachmentFile(file: File): Promise<AttachmentItem | null> {
     };
   }
 
-  // Fallback for arbitrary binary files so AI receives file metadata & readable excerpt
   const base64 = await fileToBase64(file);
   return {
     id: makeId(),
@@ -230,12 +257,12 @@ async function readAttachmentFile(file: File): Promise<AttachmentItem | null> {
   };
 }
 
-const STARTER_PILLS = [
+const CHAT_STARTER_PROMPTS = [
   {
     icon: faCode,
     label: "Buat kode",
     prompt:
-      "Buatkan halaman landing page portofolio arsitek minimalis dalam satu file HTML lengkap dengan CSS modern agar bisa langsung dipratinjau.",
+      "Buatkan contoh komponen React untuk sistem pencarian real-time dengan debounce dan penyorotan kata kunci.",
   },
   {
     icon: faPenNib,
@@ -245,15 +272,42 @@ const STARTER_PILLS = [
   },
   {
     icon: faCompass,
-    label: "Rancang strategi",
+    label: "Brainstorming ide",
     prompt:
-      "Bantu saya menyusun rencana proyek aplikasi manajemen keuangan pribadi dari nol secara bertahap dan terstruktur.",
+      "Bantu saya brainstorming 5 konsep fitur unggulan untuk aplikasi manajemen keuangan pribadi modern.",
   },
   {
     icon: faWandMagicSparkles,
     label: "Jelaskan konsep",
     prompt:
       "Jelaskan cara kerja Server-Sent Events (SSE) dibanding WebSocket dengan analogi sederhana dan tabel perbandingan.",
+  },
+];
+
+const TASK_STARTER_PROMPTS = [
+  {
+    icon: faGlobe,
+    label: "Bangun website multi-file",
+    prompt:
+      "Buatkan website portofolio studio arsitektur modern multi-file (index.html, styles.css, app.js) lengkap dengan galeri proyek interaktif, filter kategori, dan formulir kontak, lalu verifikasi hasilnya.",
+  },
+  {
+    icon: faMagnifyingGlassChart,
+    label: "Riset mendalam",
+    prompt:
+      "Lakukan riset mendalam mengenai tren arsitektur AI Agent otonom 2026 beserta perbandingan kerangka kerja utama dan susun laporan terstruktur dengan sitasi sumber.",
+  },
+  {
+    icon: faFlask,
+    label: "Kode & unit test",
+    prompt:
+      "Bangun modul TypeScript lengkap untuk rate limiter token-bucket dengan dukungan burst dan reset, tulis skrip pengujian otomatisnya, jalankan tes, dan verifikasi hasilnya.",
+  },
+  {
+    icon: faScrewdriverWrench,
+    label: "Audit & debug situs",
+    prompt:
+      "Buka dan audit struktur halaman, log konsol, performa, serta aksesibilitas dari https://example.com lalu susun laporan temuan dan rekomendasi perbaikannya.",
   },
 ];
 
@@ -265,6 +319,7 @@ export default function App() {
     loadConversations()
   );
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [draftMode, setDraftMode] = useState<WorkspaceMode>("chat");
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
   );
@@ -272,6 +327,7 @@ export default function App() {
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [deepResearch, setDeepResearch] = useState(false);
   const [models, setModels] = useState<ModelOption[]>(INITIAL_MODELS);
+  const [installedSkills, setInstalledSkills] = useState<InstalledSkill[]>([]);
   const [thinkingLevel] = useState<ThinkingLevel>("high");
   const [style] = useState<WritingStyle>(preferences.defaultStyle);
   const [streamingConvIds, setStreamingConvIds] = useState<
@@ -287,6 +343,7 @@ export default function App() {
 
   const activeConversation =
     conversations.find((c) => c.id === activeId) || null;
+  const activeMode: WorkspaceMode = activeConversation?.mode || draftMode;
   const isCurrentGenerating = Boolean(activeId && streamingConvIds[activeId]);
   const anyGenerating = Object.keys(streamingConvIds).length > 0;
 
@@ -313,6 +370,16 @@ export default function App() {
         }
       )
       .catch(() => undefined);
+
+    fetch("/api/skills")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { installed?: InstalledSkill[] } | null) => {
+        if (active && Array.isArray(data?.installed)) {
+          setInstalledSkills(data.installed);
+        }
+      })
+      .catch(() => undefined);
+
     return () => {
       active = false;
     };
@@ -381,8 +448,16 @@ export default function App() {
     }
   }, []);
 
+  const handleChangeMode = (nextMode: WorkspaceMode) => {
+    setDraftMode(nextMode);
+    if (activeId) {
+      setConversations((prev) =>
+        prev.map((c) => (c.id === activeId ? { ...c, mode: nextMode } : c))
+      );
+    }
+  };
+
   const handleNewChat = () => {
-    // Keep any existing chat stream running smoothly in the background
     setActiveId(null);
     setActiveArtifact(null);
     setComposerValue("");
@@ -390,9 +465,12 @@ export default function App() {
   };
 
   const handleSelectConversation = (id: string) => {
-    // Keep any existing chat stream running smoothly in the background
     setActiveId(id);
     setActiveArtifact(null);
+    const found = conversations.find((c) => c.id === id);
+    if (found?.mode) {
+      setDraftMode(found.mode);
+    }
   };
 
   const handleDeleteConversation = (id: string) => {
@@ -419,6 +497,10 @@ export default function App() {
 
   const streamAssistantTurn = async ({
     convId,
+    mode,
+    taskId,
+    phaseAction = "start",
+    existingPlan,
     userText,
     userAttachments,
     priorHistory,
@@ -428,6 +510,16 @@ export default function App() {
     turnStyle,
   }: {
     convId: string;
+    mode: WorkspaceMode;
+    taskId?: string;
+    phaseAction?:
+      | "start"
+      | "clarify_answer"
+      | "approve"
+      | "revise"
+      | "reject"
+      | "followup";
+    existingPlan?: TaskPlan;
     userText: string;
     userAttachments: AttachmentItem[];
     priorHistory: ChatMessage[];
@@ -442,12 +534,17 @@ export default function App() {
     setStreamingConvIds((prev) => ({ ...prev, [convId]: true }));
     shouldAutoScrollRef.current = true;
 
+    const endpoint = mode === "task" ? "/api/task" : "/api/chat";
+
     try {
-      const response = await fetch("/api/chat", {
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
+          ...(mode === "task"
+            ? { taskId: taskId || convId, phaseAction, existingPlan }
+            : {}),
           message: userText,
           attachments: userAttachments.map((a) => ({
             name: a.name,
@@ -484,10 +581,40 @@ export default function App() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let receivedAnyText = false;
+      let receivedAnyTextOrTaskUi = false;
       let pendingText = "";
       let pendingThought = "";
       let flushTimer: number | null = null;
+
+      const updateTaskData = (
+        updater: (prev: TaskExecutionData) => TaskExecutionData,
+        markVisible = true
+      ) => {
+        if (markVisible) {
+          receivedAnyTextOrTaskUi = true;
+        }
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  updatedAt: Date.now(),
+                  messages: c.messages.map((m) => {
+                    if (m.id !== assistantMsgId) return m;
+                    const base: TaskExecutionData = m.taskData || {
+                      taskId: taskId || convId,
+                      phase: "analyzing",
+                    };
+                    return {
+                      ...m,
+                      taskData: updater(base),
+                    };
+                  }),
+                }
+              : c
+          )
+        );
+      };
 
       const flushBufferedDeltas = () => {
         if (flushTimer !== null) {
@@ -554,10 +681,34 @@ export default function App() {
 
           for (const jsonStr of dataLines) {
             let payload: {
-              type: "meta" | "text" | "thought" | "activity" | "done" | "error";
+              type:
+                | "meta"
+                | "text"
+                | "thought"
+                | "activity"
+                | "task_event"
+                | "done"
+                | "error";
               interactionId?: string;
               text?: string;
               activity?: SearchActivity;
+              event?: string;
+              taskId?: string;
+              plan?: TaskPlan;
+              stepId?: string;
+              status?: TaskStepStatus;
+              note?: string;
+              clarification?: ClarificationRequest;
+              approval?: ApprovalRequest;
+              skill?: InstalledSkill;
+              files?: WorkspaceFileInfo[];
+              previewEntryPath?: string;
+              projectSlug?: string;
+              projectUrl?: string;
+              previewPath?: string;
+              verification?: VerificationResult;
+              report?: FinalTaskReport;
+              pausedForUserInput?: boolean;
               error?: string;
             } | null = null;
 
@@ -614,8 +765,118 @@ export default function App() {
                     : c
                 )
               );
+            } else if (payload.type === "task_event") {
+              flushBufferedDeltas();
+              if (payload.event === "init" && payload.taskId) {
+                const tid = payload.taskId;
+                const pSlug = payload.projectSlug;
+                const pUrl = payload.projectUrl;
+                const pPath = payload.previewPath;
+                updateTaskData(
+                  (prev) => ({
+                    ...prev,
+                    taskId: tid,
+                    projectSlug: pSlug || prev.projectSlug,
+                    projectUrl: pUrl || prev.projectUrl,
+                    previewPath: pPath || prev.previewPath,
+                  }),
+                  false
+                );
+              } else if (payload.event === "clarification" && payload.clarification) {
+                const clar = payload.clarification;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  phase: "clarifying",
+                  clarification: clar,
+                }));
+              } else if (payload.event === "plan" && payload.plan) {
+                const plan = payload.plan;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  phase: "planning",
+                  plan,
+                }));
+              } else if (payload.event === "approval" && payload.approval) {
+                const approval = payload.approval;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  phase: "awaiting_approval",
+                  approval,
+                }));
+              } else if (
+                payload.event === "plan_step" &&
+                payload.stepId &&
+                payload.status
+              ) {
+                const stepId = payload.stepId;
+                const stepStatus = payload.status;
+                const stepNote = payload.note;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  phase: "executing",
+                  plan: prev.plan
+                    ? {
+                        ...prev.plan,
+                        steps: prev.plan.steps.map((s) =>
+                          s.id === stepId
+                            ? {
+                                ...s,
+                                status: stepStatus,
+                                ...(stepNote ? { note: stepNote } : {}),
+                              }
+                            : s
+                        ),
+                      }
+                    : prev.plan,
+                }));
+              } else if (payload.event === "skill_installed" && payload.skill) {
+                const sk = payload.skill;
+                setInstalledSkills((prev) => {
+                  const filtered = prev.filter((x) => x.id !== sk.id);
+                  return [sk, ...filtered];
+                });
+                updateTaskData((prev) => {
+                  const existing = prev.installedSkills || [];
+                  const filtered = existing.filter((x) => x.id !== sk.id);
+                  return {
+                    ...prev,
+                    installedSkills: [...filtered, sk],
+                  };
+                });
+              } else if (payload.event === "workspace_files" && payload.files) {
+                const files = payload.files;
+                const previewEntryPath = payload.previewEntryPath;
+                const pSlug = payload.projectSlug;
+                const pUrl = payload.projectUrl;
+                const pPath = payload.previewPath;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  workspaceFiles: files,
+                  previewEntryPath: previewEntryPath || prev.previewEntryPath,
+                  projectSlug: pSlug || prev.projectSlug,
+                  projectUrl: pUrl || prev.projectUrl,
+                  previewPath: pPath || prev.previewPath,
+                }));
+              } else if (payload.event === "verification" && payload.verification) {
+                const ver = payload.verification;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  phase: "verifying",
+                  verification: ver,
+                }));
+              } else if (payload.event === "final_report" && payload.report) {
+                const report = payload.report;
+                updateTaskData((prev) => ({
+                  ...prev,
+                  phase: "completed",
+                  finalReport: report,
+                  projectSlug: report.projectSlug || prev.projectSlug,
+                  projectUrl: report.projectUrl || prev.projectUrl,
+                  previewPath: report.previewPath || prev.previewPath,
+                }));
+              }
             } else if (payload.type === "text" && payload.text) {
-              receivedAnyText = true;
+              receivedAnyTextOrTaskUi = true;
               pendingText += payload.text;
               scheduleFlush();
             } else if (payload.type === "thought" && payload.text) {
@@ -626,6 +887,9 @@ export default function App() {
               throw new Error(payload.error || "Terjadi kesalahan pada AI.");
             } else if (payload.type === "done") {
               flushBufferedDeltas();
+              if (payload.pausedForUserInput) {
+                receivedAnyTextOrTaskUi = true;
+              }
             }
           }
         }
@@ -633,9 +897,9 @@ export default function App() {
 
       flushBufferedDeltas();
 
-      if (!receivedAnyText) {
+      if (!receivedAnyTextOrTaskUi) {
         throw new Error(
-          "Tidak ada respons teks yang diterima dari server. Silakan coba lagi."
+          "Tidak ada respons yang diterima dari server. Silakan coba lagi."
         );
       }
     } catch (err) {
@@ -719,7 +983,8 @@ export default function App() {
 
   const sendMessage = async (
     overrideText?: string,
-    extraAttachments?: AttachmentItem[]
+    extraAttachments?: AttachmentItem[],
+    explicitMode?: WorkspaceMode
   ) => {
     const text = (overrideText ?? composerValue).trim();
     const currentAttachments =
@@ -736,6 +1001,7 @@ export default function App() {
       return;
     }
 
+    const effectiveMode = explicitMode || activeMode;
     const now = Date.now();
     const userMsg: ChatMessage = {
       id: makeId(),
@@ -745,6 +1011,9 @@ export default function App() {
       createdAt: now,
     };
 
+    const isNewConv = !activeId;
+    let targetConvId = activeId || makeId();
+
     const assistantMsgId = makeId();
     const assistantPlaceholder: ChatMessage = {
       id: assistantMsgId,
@@ -753,21 +1022,28 @@ export default function App() {
       thought: "",
       createdAt: now + 1,
       isStreaming: true,
+      ...(effectiveMode === "task"
+        ? {
+            taskData: {
+              taskId: targetConvId,
+              phase: "analyzing" as const,
+            },
+          }
+        : {}),
     };
 
-    let targetConvId = activeId;
     let priorHistory: ChatMessage[] = [];
     let prevInteractionId: string | undefined;
     let isFirstTurn = false;
 
-    if (!targetConvId) {
+    if (isNewConv) {
       isFirstTurn = true;
-      targetConvId = makeId();
       const initialTitle =
-        text.slice(0, 42) || currentAttachments[0]?.name || "Analisis Suara";
+        text.slice(0, 42) || currentAttachments[0]?.name || "Sesi Baru";
       const newConv: Conversation = {
         id: targetConvId,
         title: initialTitle,
+        mode: effectiveMode,
         messages: [userMsg, assistantPlaceholder],
         createdAt: now,
         updatedAt: now,
@@ -790,6 +1066,7 @@ export default function App() {
           c.id === targetConvId
             ? {
                 ...c,
+                mode: effectiveMode,
                 updatedAt: now,
                 thinkingLevel,
                 style,
@@ -807,6 +1084,9 @@ export default function App() {
 
     await streamAssistantTurn({
       convId: targetConvId,
+      mode: effectiveMode,
+      taskId: targetConvId,
+      phaseAction: isFirstTurn ? "start" : "followup",
       userText: text,
       userAttachments: currentAttachments,
       priorHistory,
@@ -819,6 +1099,252 @@ export default function App() {
     if (isFirstTurn && text) {
       generateAutoTitle(targetConvId, text);
     }
+  };
+
+  const handleSubmitClarification = async (
+    taskId: string,
+    clarificationId: string,
+    answers: Record<string, string>,
+    skipped = false
+  ) => {
+    if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+
+    const targetMsg = activeConversation.messages.find(
+      (m) => m.taskData?.clarification?.id === clarificationId
+    );
+    const questions = targetMsg?.taskData?.clarification?.questions || [];
+    const formattedAnswers = skipped
+      ? "Pengguna melewati klarifikasi dan meminta agen melanjutkan perencanaan dengan asumsi terbaik."
+      : questions
+          .map((q, i) => `- ${i + 1}. ${q.question}\n  Jawaban: ${answers[q.id] || "(tidak diisi)"}`)
+          .join("\n");
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: makeId(),
+      role: "user",
+      content: skipped ? "Lanjutkan dengan asumsi terbaik." : formattedAnswers,
+      createdAt: now,
+    };
+    const newAssistantId = makeId();
+    const assistantPlaceholder: ChatMessage = {
+      id: newAssistantId,
+      role: "assistant",
+      content: "",
+      thought: "",
+      createdAt: now + 1,
+      isStreaming: true,
+      taskData: {
+        taskId,
+        phase: "planning",
+      },
+    };
+
+    const updatedPrior = activeConversation.messages.map((m) =>
+      m.taskData?.clarification?.id === clarificationId
+        ? {
+            ...m,
+            taskData: {
+              ...m.taskData,
+              clarification: {
+                ...m.taskData.clarification,
+                status: (skipped ? "skipped" : "answered") as "skipped" | "answered",
+                answers,
+              },
+            },
+          }
+        : m
+    );
+
+    const lastAssistant = [...updatedPrior]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? {
+              ...c,
+              updatedAt: now,
+              messages: [...updatedPrior, userMsg, assistantPlaceholder],
+            }
+          : c
+      )
+    );
+
+    await streamAssistantTurn({
+      convId: activeConversation.id,
+      mode: "task",
+      taskId,
+      phaseAction: "clarify_answer",
+      userText: formattedAnswers,
+      userAttachments: [],
+      priorHistory: updatedPrior,
+      previousInteractionId: lastAssistant?.interactionId,
+      assistantMsgId: newAssistantId,
+      turnThinking: thinkingLevel,
+      turnStyle: style,
+    });
+  };
+
+  const handleRespondApproval = async (
+    taskId: string,
+    approvalId: string,
+    decision: "approved" | "revised" | "rejected",
+    note?: string
+  ) => {
+    if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+
+    const targetMsg = activeConversation.messages.find(
+      (m) => m.taskData?.approval?.id === approvalId
+    );
+    const existingPlan = targetMsg?.taskData?.plan;
+
+    const updatedMessages = activeConversation.messages.map((m) =>
+      m.taskData?.approval?.id === approvalId
+        ? {
+            ...m,
+            taskData: {
+              ...m.taskData,
+              phase:
+                decision === "rejected"
+                  ? ("rejected" as const)
+                  : m.taskData.phase,
+              approval: {
+                ...m.taskData.approval,
+                status: decision,
+                userNote: note,
+              },
+            },
+          }
+        : m
+    );
+
+    if (decision === "rejected") {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === activeConversation.id
+            ? { ...c, updatedAt: Date.now(), messages: updatedMessages }
+            : c
+        )
+      );
+      return;
+    }
+
+    const userPrompt =
+      decision === "approved"
+        ? "Saya menyetujui rencana di atas. Silakan instal skill yang dibutuhkan, jalankan seluruh langkah secara mandiri, verifikasi hasil, dan susun laporan akhir."
+        : `Mohon revisi rencana dengan catatan berikut sebelum eksekusi: ${note || ""}`;
+
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: makeId(),
+      role: "user",
+      content:
+        decision === "approved"
+          ? "Setuju, silakan jalankan rencana ini."
+          : `Revisi rencana: ${note || ""}`,
+      createdAt: now,
+    };
+    const newAssistantId = makeId();
+    const assistantPlaceholder: ChatMessage = {
+      id: newAssistantId,
+      role: "assistant",
+      content: "",
+      thought: "",
+      createdAt: now + 1,
+      isStreaming: true,
+      taskData: {
+        taskId,
+        phase: decision === "approved" ? "executing" : "planning",
+        ...(existingPlan ? { plan: existingPlan } : {}),
+      },
+    };
+
+    const lastAssistant = [...updatedMessages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? {
+              ...c,
+              updatedAt: now,
+              messages: [...updatedMessages, userMsg, assistantPlaceholder],
+            }
+          : c
+      )
+    );
+
+    await streamAssistantTurn({
+      convId: activeConversation.id,
+      mode: "task",
+      taskId,
+      phaseAction: decision === "approved" ? "approve" : "revise",
+      existingPlan,
+      userText: userPrompt,
+      userAttachments: [],
+      priorHistory: updatedMessages,
+      previousInteractionId: lastAssistant?.interactionId,
+      assistantMsgId: newAssistantId,
+      turnThinking: thinkingLevel,
+      turnStyle: style,
+    });
+  };
+
+  const handleOpenWorkspaceFile = async (
+    taskId: string,
+    file: WorkspaceFileInfo
+  ) => {
+    try {
+      const res = await fetch(
+        `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(file.path)}`
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        path: string;
+        content: string;
+        language: string;
+      };
+      setActiveArtifact({
+        id: `${taskId}-${data.path}`,
+        title: data.path,
+        language: data.language,
+        code: data.content,
+        previewUrl:
+          data.language === "html"
+            ? `/preview/${encodeURIComponent(taskId)}/${data.path}`
+            : undefined,
+      });
+    } catch {
+      // Ignore fetch failure
+    }
+  };
+
+  const handleOpenWorkspacePreview = async (
+    taskId: string,
+    entryPath: string
+  ) => {
+    let code = "";
+    try {
+      const res = await fetch(
+        `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(entryPath)}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { content?: string };
+        code = data.content || "";
+      }
+    } catch {
+      // Ignore
+    }
+    setActiveArtifact({
+      id: `${taskId}-preview-${entryPath}`,
+      title: entryPath,
+      language: "html",
+      code,
+      previewUrl: `/preview/${encodeURIComponent(taskId)}/${entryPath}`,
+    });
   };
 
   const handleRegenerate = async (assistantMessageId: string) => {
@@ -861,8 +1387,16 @@ export default function App() {
       )
     );
 
+    const existingPlan = [...priorHistory]
+      .reverse()
+      .find((m) => m.taskData?.plan)?.taskData?.plan;
+
     await streamAssistantTurn({
       convId: activeConversation.id,
+      mode: activeConversation.mode || "chat",
+      taskId: activeConversation.id,
+      phaseAction: idx <= 1 ? "start" : "followup",
+      existingPlan,
       userText: userMsg.content,
       userAttachments: userMsg.attachments || [],
       priorHistory,
@@ -916,6 +1450,9 @@ export default function App() {
 
     await streamAssistantTurn({
       convId: activeConversation.id,
+      mode: activeConversation.mode || "chat",
+      taskId: activeConversation.id,
+      phaseAction: idx === 0 ? "start" : "followup",
       userText: newContent,
       userAttachments: oldUserMsg.attachments || [],
       priorHistory,
@@ -952,6 +1489,29 @@ export default function App() {
 
   const isEmptyState =
     !activeConversation || activeConversation.messages.length === 0;
+  const starterPrompts =
+    activeMode === "task" ? TASK_STARTER_PROMPTS : CHAT_STARTER_PROMPTS;
+
+  const pendingTaskOverlay = (() => {
+    if (!activeConversation || isCurrentGenerating) return null;
+    for (let i = activeConversation.messages.length - 1; i >= 0; i--) {
+      const td = activeConversation.messages[i].taskData;
+      if (!td) continue;
+      if (td.clarification?.status === "waiting") {
+        return {
+          taskId: td.taskId,
+          clarification: td.clarification,
+        };
+      }
+      if (td.approval?.status === "pending") {
+        return {
+          taskId: td.taskId,
+          approval: td.approval,
+        };
+      }
+    }
+    return null;
+  })();
 
   return (
     <div
@@ -981,6 +1541,7 @@ export default function App() {
         streamingConvIds={streamingConvIds}
         onSelectConversation={handleSelectConversation}
         onNewChat={handleNewChat}
+        onOpenSettings={() => setIsSettingsOpen(true)}
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={handleDeleteConversation}
       />
@@ -1014,17 +1575,23 @@ export default function App() {
           {isEmptyState ? (
             <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 pb-14 overflow-y-auto">
               <div className="w-full max-w-[680px] flex flex-col items-center">
-                <div className="flex items-center gap-3.5 mb-7 text-center">
-                  <ClaudeLogo className="w-9 h-9 shrink-0" />
-                  <h1 className="font-serif text-[28px] sm:text-[34px] font-normal tracking-tight text-[var(--claude-text)] leading-tight">
-                    {getGreeting()}
-                    {preferences.userName && preferences.userName !== "Pengguna"
-                      ? `, ${preferences.userName}`
-                      : ""}
-                  </h1>
+                <div className="flex flex-col items-center mb-5 text-center">
+                  <div className="flex items-center gap-3.5">
+                    <ClaudeLogo className="w-9 h-9 shrink-0" />
+                    <h1 className="font-serif text-[28px] sm:text-[34px] font-normal tracking-tight text-[var(--claude-text)] leading-tight">
+                      {getGreeting()}
+                      {preferences.userName && preferences.userName !== "Pengguna"
+                        ? `, ${preferences.userName}`
+                        : ""}
+                    </h1>
+                  </div>
                 </div>
 
                 <Composer
+                  mode={activeMode}
+                  onChangeMode={handleChangeMode}
+                  showModeTabs
+                  installedSkills={installedSkills}
                   value={composerValue}
                   onChange={setComposerValue}
                   attachments={attachments}
@@ -1042,17 +1609,15 @@ export default function App() {
                   onSend={() => sendMessage()}
                   onStop={handleStop}
                   isGenerating={isCurrentGenerating}
-                  placeholder="Tanya apa saja kepada Claude..."
                   autoFocus
                 />
 
-                {/* Neat Interactive Starter Pills */}
                 <div className="flex flex-wrap items-center justify-center gap-2 w-full mt-4">
-                  {STARTER_PILLS.map((item) => (
+                  {starterPrompts.map((item) => (
                     <button
                       key={item.label}
                       type="button"
-                      onClick={() => sendMessage(item.prompt)}
+                      onClick={() => sendMessage(item.prompt, undefined, activeMode)}
                       className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[13px] font-medium text-[var(--claude-text)]/90 hover:text-[var(--claude-text)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
                     >
                       <FontAwesomeIcon
@@ -1079,13 +1644,21 @@ export default function App() {
                   onEditUserMessage={handleEditUserMessage}
                   onFeedback={handleFeedback}
                   onOpenArtifact={setActiveArtifact}
+                  onSubmitClarification={handleSubmitClarification}
+                  onRespondApproval={handleRespondApproval}
+                  onOpenWorkspaceFile={handleOpenWorkspaceFile}
+                  onOpenWorkspacePreview={handleOpenWorkspacePreview}
                   isGenerating={isCurrentGenerating}
                 />
               </div>
 
-              <div className="shrink-0 px-4 sm:px-6 pb-3.5 pt-4 border-t border-transparent bg-gradient-to-t from-[var(--claude-bg)] via-[var(--claude-bg)] to-transparent">
+              <div className="shrink-0 px-4 sm:px-6 pb-3.5 pt-2 border-t border-transparent bg-gradient-to-t from-[var(--claude-bg)] via-[var(--claude-bg)] to-transparent">
                 <div className="w-full max-w-[740px] mx-auto">
                   <Composer
+                    mode={activeMode}
+                    onChangeMode={handleChangeMode}
+                    showModeTabs={false}
+                    installedSkills={installedSkills}
                     value={composerValue}
                     onChange={setComposerValue}
                     attachments={attachments}
@@ -1103,36 +1676,28 @@ export default function App() {
                     onSend={() => sendMessage()}
                     onStop={handleStop}
                     isGenerating={isCurrentGenerating}
-                    placeholder="Balas percakapan..."
+                    placeholder={
+                      activeMode === "task" ? "Mode Tugas" : "Mode Obrolan"
+                    }
                   />
                   <p className="text-center text-[11px] text-[var(--claude-text-muted)] mt-2">
-                    Claude dapat membuat kesalahan. Periksa kembali informasi penting.
+                    Clint AI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
                   </p>
                 </div>
               </div>
             </>
           )}
 
-          {/* Floating Bottom-Right New Chat Button (compact width, taller height, rounded) */}
-          <button
-            type="button"
-            onClick={handleNewChat}
-            className={`fixed z-30 right-4 sm:right-6 ${
-              isEmptyState ? "bottom-5" : "bottom-[136px] min-[1180px]:bottom-6"
-            } ${
-              activeArtifact
-                ? "hidden lg:inline-flex lg:right-[calc(46%+1.5rem)] xl:right-[calc(48%+1.5rem)]"
-                : "inline-flex"
-            } h-12 px-3.5 items-center gap-2 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[13px] font-medium text-[var(--claude-text)] shadow-[0_4px_18px_rgba(0,0,0,0.1)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.38)] transition-all whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]`}
-            title="Percakapan baru"
-            aria-label="New Chat"
-          >
-            <FontAwesomeIcon
-              icon={faPenToSquare}
-              className="text-[13px] text-[var(--claude-accent)] shrink-0"
+          {pendingTaskOverlay && (
+            <TaskBottomOverlay
+              taskId={pendingTaskOverlay.taskId}
+              clarification={pendingTaskOverlay.clarification}
+              approval={pendingTaskOverlay.approval}
+              isGenerating={isCurrentGenerating}
+              onSubmitClarification={handleSubmitClarification}
+              onRespondApproval={handleRespondApproval}
             />
-            <span>New Chat</span>
-          </button>
+          )}
         </main>
 
         {activeArtifact && (

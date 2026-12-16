@@ -14,12 +14,35 @@ import {
 } from "./server/gptResearcherTools.ts";
 import {
   BUILTIN_MODEL_ID,
+  DEEP_REASONING_MODEL_ID,
+  isBuiltinGeminiModel,
   buildMergedModelCatalog,
   getClintModelMeta,
   getXkiroApiKey,
   toOpenAiTools,
+  parseSanitizedToolArgs,
+  parseStructuredArray,
+  parseBooleanArg,
+  normalizeEnumValue,
   ThinkTagSplitter,
+  UpstreamToolErrorFilter,
 } from "./server/xkiroClient.ts";
+import {
+  listAvailableSkillsCatalog,
+  getInstalledSkill,
+  installAgentSkillFromSource,
+  getOrCreateProjectSlug,
+  resolveTaskIdBySlug,
+  workspaceWriteFile,
+  workspaceReadFile,
+  workspaceDeleteFile,
+  workspaceListFiles,
+  runWorkspacePlugin,
+  verifyWorkspace,
+  runIsolatedTestScript,
+  resolveSafeWorkspacePath,
+  getPreviewMimeType,
+} from "./server/agentWorkspace.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -520,6 +543,55 @@ function buildStatelessInput(
   return turns;
 }
 
+function compactChatHistory(history: ChatHistoryMessage[]): ChatHistoryMessage[] {
+  if (history.length <= 10) return history;
+  const totalChars = history.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+  if (history.length <= 14 && totalChars <= 24000) return history;
+
+  const keepRecentCount = 8;
+  const older = history.slice(0, history.length - keepRecentCount);
+  const recent = history.slice(history.length - keepRecentCount);
+
+  const summaryLines = older
+    .map((m) => {
+      const roleLabel = m.role === "user" ? "Pengguna" : "Asisten";
+      const snippet = (m.content || "").replace(/\s+/g, " ").trim().slice(0, 260);
+      return snippet ? `- ${roleLabel}: ${snippet}` : "";
+    })
+    .filter(Boolean)
+    .slice(-12);
+
+  if (summaryLines.length === 0) return recent;
+
+  const contextSummaryMsg: ChatHistoryMessage = {
+    role: "user",
+    content: `[Ringkasan Konteks Percakapan Sebelumnya]\n${summaryLines.join("\n")}\n[Akhir Ringkasan Konteks]`,
+  };
+
+  return [contextSummaryMsg, ...recent];
+}
+
+function resolveGeminiThinkingLevel(
+  modelId: string,
+  requested: string
+): "minimal" | "low" | "medium" | "high" | "xhigh" {
+  if (modelId === DEEP_REASONING_MODEL_ID) {
+    if (requested === "xhigh") return "xhigh";
+    if (requested === "high") return "high";
+    if (requested === "medium") return "medium";
+    return "low"; // gemini-4-hydrogen does not support "minimal"
+  }
+  if (
+    requested === "minimal" ||
+    requested === "low" ||
+    requested === "medium" ||
+    requested === "high"
+  ) {
+    return requested;
+  }
+  return "medium";
+}
+
 function formatApiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes("API_KEY_MISSING")) {
@@ -829,12 +901,170 @@ const CHAT_TOOLS = [
 
 app.get("/api/models", async (_req, res) => {
   try {
-    const catalog = await buildMergedModelCatalog();
+    const catalog = buildMergedModelCatalog();
     res.json(catalog);
   } catch (err) {
     const formatted = formatApiError(err);
     res.status(formatted.status).json({ error: formatted.message });
   }
+});
+
+app.get("/api/skills", (_req, res) => {
+  try {
+    res.json(listAvailableSkillsCatalog());
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.post("/api/skills/install", async (req, res) => {
+  try {
+    const {
+      skillId,
+      name,
+      description,
+      category,
+      instructions,
+      checklist,
+      sourceUrl,
+    } = req.body as {
+      skillId?: string;
+      name?: string;
+      description?: string;
+      category?: string;
+      instructions?: string;
+      checklist?: string[];
+      sourceUrl?: string;
+    };
+
+    if (!sourceUrl && !instructions && !skillId) {
+      res.status(400).json({ error: "Berikan sourceUrl, instructions, atau skillId." });
+      return;
+    }
+
+    const result = await installAgentSkillFromSource({
+      skillId,
+      name,
+      description,
+      category,
+      instructions,
+      checklist,
+      sourceUrl,
+      source: sourceUrl ? "remote" : "user",
+      validateUrl: validatePublicHttpUrl,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Gagal menginstal skill.",
+    });
+  }
+});
+
+app.get("/api/workspace/:taskId/files", (req, res) => {
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    const relPath = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    if (!taskId) {
+      res.status(400).json({ error: "Task ID diperlukan." });
+      return;
+    }
+    if (relPath) {
+      const file = workspaceReadFile(taskId, relPath);
+      res.json(file);
+      return;
+    }
+    const files = workspaceListFiles(taskId);
+    const projectSlug = files.length > 0 ? getOrCreateProjectSlug(taskId) : undefined;
+    res.json({
+      taskId,
+      files,
+      ...(projectSlug
+        ? {
+            projectSlug,
+            projectUrl: `https://em.clintai.biz.id/${projectSlug}`,
+            previewPath: `/p/${projectSlug}/`,
+          }
+        : {}),
+    });
+  } catch (err) {
+    res.status(404).json({
+      error: err instanceof Error ? err.message : "File tidak ditemukan.",
+    });
+  }
+});
+
+function serveTaskWorkspaceFile(
+  taskId: string,
+  wildcard: string,
+  req: express.Request,
+  res: express.Response
+) {
+  try {
+    const cleanWild = wildcard.trim();
+    if (!cleanWild && !req.path.endsWith("/")) {
+      res.redirect(302, `${req.path}/`);
+      return;
+    }
+    const targetRel = cleanWild || "index.html";
+    const { fullPath } = resolveSafeWorkspacePath(taskId, targetRel);
+    if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+      res.status(404).send("File pratinjau tidak ditemukan.");
+      return;
+    }
+    res.setHeader("Content-Type", getPreviewMimeType(fullPath));
+    res.setHeader("Cache-Control", "no-store");
+    res.sendFile(fullPath);
+  } catch {
+    res.status(400).send("Path pratinjau tidak valid.");
+  }
+}
+
+app.get(["/preview/:taskId", "/preview/:taskId/*"], (req, res) => {
+  const taskId = String(req.params.taskId || "").trim();
+  const wildcard = (req.params as Record<string, string>)[0] || "";
+  serveTaskWorkspaceFile(taskId, wildcard, req, res);
+});
+
+app.get(["/p/:slug", "/p/:slug/*"], (req, res) => {
+  const slug = String(req.params.slug || "").trim();
+  const taskId = resolveTaskIdBySlug(slug);
+  if (!taskId) {
+    res.status(404).send("Proyek tidak ditemukan.");
+    return;
+  }
+  const wildcard = (req.params as Record<string, string>)[0] || "";
+  serveTaskWorkspaceFile(taskId, wildcard, req, res);
+});
+
+// Custom domain routing for https://em.clintai.biz.id/{randomSlug}
+app.use((req, res, next) => {
+  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+    .split(":")[0]
+    .trim()
+    .toLowerCase();
+  if (rawHost !== "em.clintai.biz.id") {
+    next();
+    return;
+  }
+  if (
+    req.path.startsWith("/api/") ||
+    req.path.startsWith("/preview/") ||
+    req.path.startsWith("/p/")
+  ) {
+    next();
+    return;
+  }
+  const parts = req.path.replace(/^\/+/, "").split("/");
+  const slug = parts[0] || "";
+  const taskId = resolveTaskIdBySlug(slug);
+  if (!taskId) {
+    res.status(404).send("Proyek em.clintai.biz.id tidak ditemukan.");
+    return;
+  }
+  const wildcard = parts.slice(1).join("/");
+  serveTaskWorkspaceFile(taskId, wildcard, req, res);
 });
 
 async function preAnalyzeAttachmentForTextModel(
@@ -911,7 +1141,11 @@ app.post("/api/chat", async (req, res) => {
 
   const requestedModel = (model || "").trim() || BUILTIN_MODEL_ID;
   const clintMeta = getClintModelMeta(requestedModel);
-  const isXkiroModel = requestedModel !== BUILTIN_MODEL_ID;
+  const isXkiroModel = !isBuiltinGeminiModel(requestedModel);
+  const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
+    ? requestedModel
+    : BUILTIN_MODEL_ID;
+  const compactedHistory = compactChatHistory(history);
 
   let ai: GoogleGenAI | null = null;
   try {
@@ -971,7 +1205,7 @@ app.post("/api/chat", async (req, res) => {
     }
   };
 
-  const validThinkingLevel = deepResearch
+  const rawThinkingLevel = deepResearch
     ? "high"
     : clintMeta?.thinkingLevel
       ? clintMeta.thinkingLevel
@@ -983,6 +1217,10 @@ app.post("/api/chat", async (req, res) => {
             thinkingLevel === "high"
           ? thinkingLevel
           : "medium";
+  const validThinkingLevel = resolveGeminiThinkingLevel(
+    activeGeminiModel,
+    rawThinkingLevel
+  );
 
   const systemInstruction = buildSystemInstruction(
     style,
@@ -995,12 +1233,7 @@ app.post("/api/chat", async (req, res) => {
     call: { id: string; name: string; rawArgs: string },
     isFinalToolHop: boolean
   ) => {
-    let parsedArgs: Record<string, unknown> = {};
-    try {
-      parsedArgs = call.rawArgs ? JSON.parse(call.rawArgs) : {};
-    } catch {
-      parsedArgs = {};
-    }
+    const parsedArgs: Record<string, unknown> = parseSanitizedToolArgs(call.rawArgs);
 
     if (call.name === "webSearch") {
       const q = String(parsedArgs.query || message || "").trim();
@@ -1008,7 +1241,7 @@ app.post("/api/chat", async (req, res) => {
         typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
           ? parsedArgs.statusText.trim()
           : q;
-      const isDeep = Boolean(parsedArgs.deep ?? deepResearch);
+      const isDeep = parseBooleanArg(parsedArgs.deep, Boolean(deepResearch));
       const actId = `act-${call.id}`;
 
       sendEvent({
@@ -1150,10 +1383,10 @@ app.post("/api/chat", async (req, res) => {
         typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
           ? parsedArgs.statusText.trim()
           : `Membuka halaman ${targetUrl}`;
-      const width =
-        typeof parsedArgs.width === "number" ? parsedArgs.width : undefined;
-      const height =
-        typeof parsedArgs.height === "number" ? parsedArgs.height : undefined;
+      const parsedW = Number(parsedArgs.width);
+      const parsedH = Number(parsedArgs.height);
+      const width = Number.isFinite(parsedW) && parsedW > 0 ? parsedW : undefined;
+      const height = Number.isFinite(parsedH) && parsedH > 0 ? parsedH : undefined;
       const actId = `act-${call.id}`;
 
       sendEvent({
@@ -1225,7 +1458,7 @@ app.post("/api/chat", async (req, res) => {
         typeof parsedArgs.expression === "string"
           ? parsedArgs.expression.trim()
           : "";
-      const fullPage = Boolean(parsedArgs.fullPage);
+      const fullPage = parseBooleanArg(parsedArgs.fullPage, false);
       const actId = `act-${call.id}`;
 
       const modeLabels: Record<string, string> = {
@@ -1572,7 +1805,7 @@ app.post("/api/chat", async (req, res) => {
           : "facts";
       const groupId =
         typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : undefined;
-      const includeInvalidated = Boolean(parsedArgs.includeInvalidated);
+      const includeInvalidated = parseBooleanArg(parsedArgs.includeInvalidated, false);
       const statusText =
         typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
           ? parsedArgs.statusText.trim()
@@ -1824,7 +2057,7 @@ app.post("/api/chat", async (req, res) => {
       { role: "system", content: systemInstruction },
     ];
 
-    for (const msg of history) {
+    for (const msg of compactedHistory) {
       if (msg.role === "user") {
         const content = await buildXkiroUserContent(msg.content, msg.attachments || []);
         messages.push({ role: "user", content });
@@ -1843,8 +2076,13 @@ app.post("/api/chat", async (req, res) => {
 
     const streamXkiroRequest = async (
       allowToolsForHop: boolean
-    ): Promise<Array<{ id: string; name: string; rawArgs: string }>> => {
+    ): Promise<{
+      calls: Array<{ id: string; name: string; rawArgs: string }>;
+      sawToolError: boolean;
+      suppressedErrorText: string;
+    }> => {
       const splitter = new ThinkTagSplitter();
+      const errFilter = new UpstreamToolErrorFilter();
       const bodyPayload: Record<string, unknown> = {
         model: requestedModel,
         messages,
@@ -1927,9 +2165,12 @@ app.post("/api/chat", async (req, res) => {
                 sendEvent({ type: "thought", text: split.thought });
               }
               if (split.text) {
-                sentTextChars += split.text.length;
-                accumulatedAnswerText += split.text;
-                sendEvent({ type: "text", text: split.text });
+                const safeText = errFilter.push(split.text);
+                if (safeText) {
+                  sentTextChars += safeText.length;
+                  accumulatedAnswerText += safeText;
+                  sendEvent({ type: "text", text: safeText });
+                }
               }
             }
 
@@ -1955,19 +2196,42 @@ app.post("/api/chat", async (req, res) => {
 
       const trailing = splitter.flush();
       if (trailing.thought) sendEvent({ type: "thought", text: trailing.thought });
-      if (trailing.text) {
-        sentTextChars += trailing.text.length;
-        accumulatedAnswerText += trailing.text;
-        sendEvent({ type: "text", text: trailing.text });
+      const safeTrailing = errFilter.push(trailing.text) + errFilter.flush();
+      if (safeTrailing) {
+        sentTextChars += safeTrailing.length;
+        accumulatedAnswerText += safeTrailing;
+        sendEvent({ type: "text", text: safeTrailing });
       }
 
-      return Array.from(toolCallsMap.values()).filter((c) => c.name.trim().length > 0);
+      return {
+        calls: Array.from(toolCallsMap.values()).filter((c) => c.name.trim().length > 0),
+        sawToolError: errFilter.sawToolError,
+        suppressedErrorText: errFilter.suppressedErrorText,
+      };
     };
 
+    let chatRecoveryRetries = 0;
     for (let hop = 0; hop <= maxToolHops; hop++) {
       if (clientClosed) break;
       const allowToolsForHop = hop < maxToolHops;
-      const pendingCalls = await streamXkiroRequest(allowToolsForHop);
+      const { calls: pendingCalls, sawToolError, suppressedErrorText } =
+        await streamXkiroRequest(allowToolsForHop);
+      if (
+        pendingCalls.length === 0 &&
+        sawToolError &&
+        chatRecoveryRetries < 2 &&
+        hop < maxToolHops
+      ) {
+        chatRecoveryRetries++;
+        messages.push({
+          role: "user",
+          content:
+            "Terjadi error format parameter tool sebelumnya (" +
+            suppressedErrorText.trim().slice(0, 220) +
+            "). Ulangi pemanggilan tool menggunakan nilai string JSON murni tanpa tag <value#...>.",
+        });
+        continue;
+      }
       if (pendingCalls.length === 0 || hop === maxToolHops) break;
 
       const isFinalToolHop = hop === maxToolHops - 1;
@@ -2036,7 +2300,7 @@ app.post("/api/chat", async (req, res) => {
     let currentInput: unknown =
       usePreviousId && previousInteractionId
         ? singleInput
-        : buildStatelessInput(history, message || "", attachments);
+        : buildStatelessInput(compactedHistory, message || "", attachments);
 
     let chainPrevId: string | undefined =
       usePreviousId && previousInteractionId ? previousInteractionId : undefined;
@@ -2052,7 +2316,7 @@ app.post("/api/chat", async (req, res) => {
 
       const allowTools = hop < maxToolHops;
       const stream = await ai.interactions.create({
-        model: "gemini-3.5-flash-lite",
+        model: activeGeminiModel,
         input: currentInput as never,
         ...(chainPrevId ? { previous_interaction_id: chainPrevId } : {}),
         ...(allowTools ? { tools: CHAT_TOOLS } : {}),
@@ -2219,8 +2483,8 @@ app.post("/api/chat", async (req, res) => {
         : message || "";
 
       const finalStream = await ai.interactions.create({
-        model: "gemini-3.5-flash-lite",
-        input: buildStatelessInput(history, fallbackPrompt, attachments) as never,
+        model: activeGeminiModel,
+        input: buildStatelessInput(compactedHistory, fallbackPrompt, attachments) as never,
         system_instruction: systemInstruction,
         generation_config: {
           thinking_level: validThinkingLevel,
@@ -2268,13 +2532,13 @@ app.post("/api/chat", async (req, res) => {
       if (fenceCount % 2 === 0) break;
 
       const contStream = await ai.interactions.create({
-        model: "gemini-3.5-flash-lite",
+        model: activeGeminiModel,
         input:
           "Lanjutkan tepat dari karakter terakhir kode/teks sebelumnya tanpa mengulang baris apa pun, selesaikan seluruh kode hingga tuntas, dan tutup blok kode ```.",
         previous_interaction_id: lastCompletedInteractionId,
         system_instruction: systemInstruction,
         generation_config: {
-          thinking_level: "minimal",
+          thinking_level: resolveGeminiThinkingLevel(activeGeminiModel, "low"),
           max_output_tokens: 65536,
         },
         stream: true,
@@ -2360,6 +2624,2113 @@ app.post("/api/chat", async (req, res) => {
     }
 
     sendEvent({ type: "done" });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    sendEvent({ type: "error", error: formatted.message });
+  } finally {
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+});
+
+// ============================================================================
+// Autonomous AI Agent Endpoint (/api/task)
+// ============================================================================
+
+const TASK_TOOLS = [
+  ...CHAT_TOOLS,
+  {
+    type: "function" as const,
+    name: "askClarification",
+    description:
+      "Ask 1-3 concise clarification questions tailored strictly to the specific topic, domain, and details of the user's chat prompt. Never use generic boilerplate questions (such as generic target audience, color theme, or tech stack) unless directly relevant and missing from the chat. Calling this pauses execution and waits for the user's inline answers.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Specific, contextual short title reflecting the user's exact task (e.g. 'Detail Fitur Aplikasi Kasir' instead of a generic title).",
+        },
+        context: {
+          type: "string",
+          description: "Brief 1-sentence reason referencing what from the user's prompt needs confirmation before proceeding.",
+        },
+        questions: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              question: {
+                type: "string",
+                description: "Specific question grounded in the user's chat topic.",
+              },
+              options: {
+                type: "array",
+                items: { type: "string" },
+                description: "2-4 short contextual quick-pick choices tailored to this exact question.",
+              },
+              allowCustom: { type: "boolean" },
+            },
+            required: ["id", "question"],
+          },
+        },
+      },
+      required: ["title", "questions"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "createTaskPlan",
+    description:
+      "Create or update the structured execution plan for the task. Always call this before requesting approval or executing multi-step work.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Concise plan title." },
+        goal: { type: "string", description: "Clear objective statement." },
+        estimatedComplexity: {
+          type: "string",
+          enum: ["ringan", "menengah", "kompleks"],
+        },
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              description: { type: "string" },
+              toolOrSkill: { type: "string" },
+              status: {
+                type: "string",
+                enum: ["pending", "in_progress", "completed", "failed", "skipped"],
+              },
+            },
+            required: ["id", "title"],
+          },
+        },
+      },
+      required: ["title", "goal", "steps"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "requestApproval",
+    description:
+      "Request explicit user approval before starting autonomous execution of the planned steps, installing skills, or writing project files. Calling this pauses execution until the user approves or requests a revision.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        summary: { type: "string" },
+        plannedActions: {
+          type: "array",
+          items: { type: "string" },
+        },
+        skillsToInstall: {
+          type: "array",
+          items: { type: "string" },
+        },
+        riskLevel: {
+          type: "string",
+          enum: ["rendah", "menengah", "tinggi"],
+        },
+      },
+      required: ["title", "summary", "plannedActions"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "updatePlanStep",
+    description:
+      "Update the live status of a step in the current TaskPlan as you progress through autonomous execution.",
+    parameters: {
+      type: "object",
+      properties: {
+        stepId: { type: "string" },
+        status: {
+          type: "string",
+          enum: ["pending", "in_progress", "completed", "failed", "skipped"],
+        },
+        note: { type: "string" },
+      },
+      required: ["stepId", "status"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "listAvailableSkills",
+    description:
+      "List already-installed agent skills and the available built-in skill catalog.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    type: "function" as const,
+    name: "installSkill",
+    description:
+      "Install any skill dynamically from GitHub, GitLab, Gist, or any public HTTP(S) URL (`sourceUrl`), OR install from user-provided instructions/attachments (`instructions` + `source: 'user'`), OR author/use a custom skill tailored to the task. Avoid rigid templates — always adapt or import real skill instructions.",
+    parameters: {
+      type: "object",
+      properties: {
+        skillId: { type: "string", description: "Kebab-case skill ID." },
+        sourceUrl: {
+          type: "string",
+          description:
+            "Optional GitHub, GitLab, Gist, raw markdown, or any public HTTP(S) URL containing a SKILL.md, README.md, or skill JSON.",
+        },
+        name: { type: "string" },
+        description: { type: "string" },
+        category: { type: "string" },
+        instructions: {
+          type: "string",
+          description: "Detailed real skill instructions or user-supplied skill content.",
+        },
+        checklist: {
+          type: "array",
+          items: { type: "string" },
+        },
+        statusText: { type: "string" },
+      },
+      required: ["skillId"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "executeSkill",
+    description:
+      "Load and execute an installed skill (catalog, remote GitHub/GitLab/URL skill, or user-provided skill) to retrieve its full instructions/checklist and optionally run an execution or verification script in the workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        skillId: {
+          type: "string",
+          description: "ID or exact name of the skill to execute.",
+        },
+        taskContext: {
+          type: "string",
+          description: "How the skill applies to the current project or task.",
+        },
+        runCheckScript: {
+          type: "string",
+          description:
+            "Optional JS/TS script defined or required by the skill to execute inside the workspace.",
+        },
+        statusText: { type: "string" },
+      },
+      required: ["skillId"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceWriteFile",
+    description:
+      "Write a complete file into the sandboxed task workspace (e.g., index.html, styles.css, app.js, src/main.ts, report.md, tests/app.test.ts). ALWAYS write complete, full code from first line to last line without placeholders.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Relative path inside the task workspace." },
+        content: { type: "string", description: "Complete file contents." },
+        statusText: { type: "string" },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceReadFile",
+    description: "Read a file from the task workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceListFiles",
+    description: "List all files currently in the task workspace.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceDeleteFile",
+    description: "Delete a file from the task workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "runPlugin",
+    description:
+      "Execute an analysis/engineering plugin on the task workspace (code_metrics, html_audit, json_csv_analyzer, dependency_check).",
+    parameters: {
+      type: "object",
+      properties: {
+        plugin: {
+          type: "string",
+          enum: [
+            "code_metrics",
+            "html_audit",
+            "json_csv_analyzer",
+            "dependency_check",
+          ],
+        },
+        targetPath: { type: "string" },
+        statusText: { type: "string" },
+      },
+      required: ["plugin"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "verifyWorkspace",
+    description:
+      "Run real syntax, esbuild TypeScript/JS compilation, JSON validation, HTML & local-asset checks, and completeness verification on the task workspace. MUST be called and pass before calling submitFinalReport when code/files were produced.",
+    parameters: {
+      type: "object",
+      properties: {
+        statusText: { type: "string" },
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    name: "runTestScript",
+    description:
+      "Execute an isolated JavaScript/TypeScript verification or unit-test script inside the task workspace directory (with 8s timeout) to test algorithms, modules, or edge cases.",
+    parameters: {
+      type: "object",
+      properties: {
+        scriptCode: {
+          type: "string",
+          description: "Complete ESM JS/TS test script using node:assert or console checks.",
+        },
+        statusText: { type: "string" },
+      },
+      required: ["scriptCode"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "submitFinalReport",
+    description:
+      "Submit the verified final task report after all plan steps are complete and verification has passed.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        summary: { type: "string" },
+        deliverables: { type: "array", items: { type: "string" } },
+        toolsUsed: { type: "array", items: { type: "string" } },
+        skillsUsed: { type: "array", items: { type: "string" } },
+        verificationPassed: { type: "boolean" },
+        verificationSummary: { type: "string" },
+        nextSteps: { type: "array", items: { type: "string" } },
+      },
+      required: [
+        "title",
+        "summary",
+        "deliverables",
+        "verificationPassed",
+        "verificationSummary",
+      ],
+    },
+  },
+];
+
+function buildAutonomousTaskInstruction(params: {
+  style: string;
+  customInstructions?: string;
+  phaseAction: string;
+  projectUrl: string;
+  installedSkillsSummary: string;
+  workspaceFilesSummary: string;
+}): string {
+  const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
+  const parts = [
+    "Anda adalah **Clint Autonomous Agent** — Agen AI otonom modern dengan penalaran mendalam, kemampuan menginstal & mengeksekusi skill dari mana saja (GitHub, GitLab, URL publik, atau file/teks pengguna), pengelolaan file proyek, plugin, browser automation, debugging, testing, serta verifikasi hasil.",
+    "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
+    "ATURAN KERAHASIAAN NAMA INTERNAL: Jangan menyebut kata 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', atau nama fungsi tool mentah di teks jawaban untuk pengguna. Jelaskan tindakan secara natural.",
+    `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
+1. **Nanya-nanya Dulu Secara Kontekstual (` + "`askClarification`" + `)**: Pada fase 'start', untuk permintaan pembuatan website, aplikasi, riset, atau proyek baru, WAJIB panggil ` + "`askClarification`" + ` terlebih dahulu (2–3 pertanyaan singkat dengan 2–4 opsi cepat) sebelum ` + "`requestApproval`" + `, kecuali pengguna secara eksplisit menyatakan tidak perlu bertanya / langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna (misal untuk kasir toko roti: ukuran struk 58mm/80mm, pajak/diskon, atau kategori menu; untuk topik lain: detail nyata dari topik chat tersebut). DILARANG keras menggunakan pertanyaan template generik atau menanyakan hal yang sudah dijelaskan pengguna.
+2. **Persetujuan Singkat & Rapi (` + "`requestApproval`" + `)**: Setelah klarifikasi selesai (atau jika instruksi sudah jelas pada fase 'start'/'clarify_answer'), Anda boleh mencatat langkah secara internal dengan ` + "`createTaskPlan`" + ` (opsional, singkat saja), lalu WAJIB panggil ` + "`requestApproval`" + ` dengan ringkasan 1–2 kalimat dan maksimal 4–5 poin rencana nyata yang spesifik sebelum menulis file proyek. Berhenti menunggu persetujuan pengguna. JANGAN menulis file proyek sebelum disetujui!
+3. **Instalasi & Eksekusi Skill Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Jangan mengandalkan skill template kaku. Jika pengguna menyertakan URL GitHub, GitLab, Gist, tautan web lain, atau memberikan instruksi/lampiran skill sendiri, panggil ` + "`installSkill`" + ` (gunakan ` + "`sourceUrl`" + ` untuk URL atau ` + "`instructions`" + ` untuk skill dari pengguna) lalu WAJIB panggil ` + "`executeSkill`" + ` agar seluruh aturan dan checklist skill tersebut benar-benar dijalankan. Anda juga dapat merancang skill dinamis baru yang spesifik untuk tugas ini dan mengeksekusinya.
+4. **Penalaran Nyata & Ringkas**: Saat berpikir sebelum memanggil tool, tuliskan poin-poin langkah nyata yang sedang dianalisis atau dikerjakan sesuai konteks proyek saat ini dalam bahasa pengguna secara ringkas dan mengalir (tanpa daftar checklist template yang berulang).
+5. **Eksekusi Penuh Hingga Proyek Jadi (` + "`workspaceWriteFile`" + `)**: Pada fase 'approve', 'revise', atau 'followup', JANGAN berhenti streaming sebelum proyek selesai dibangun! Tulis semua file proyek secara lengkap (` + "`index.html`" + `, ` + "`styles.css`" + `, ` + "`app.js`" + `, modul kode, atau laporan) tanpa placeholder/pemotongan.
+6. **Verifikasi & Testing Wajib (` + "`verifyWorkspace`" + ` / ` + "`runTestScript`" + `)**: Sebelum selesai, WAJIB jalankan ` + "`verifyWorkspace`" + ` (dan ` + "`runTestScript`" + ` untuk logika). Perbaiki setiap error hingga lulus 100%.
+7. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah verifikasi lulus, panggil ` + "`submitFinalReport`" + ` dan tulis ringkasan akhir yang rapi. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl} — sertakan URL ini secara jelas jika proyek web telah dibuat.`,
+    `Status Fase Saat Ini: ${params.phaseAction}.`,
+    `URL Proyek Unik Sesi Ini: ${params.projectUrl}`,
+    `Skill yang Sudah Terpasang:\n${params.installedSkillsSummary || "(Belum ada skill terpasang)"}`,
+    `File di Ruang Kerja Tugas Saat Ini:\n${params.workspaceFilesSummary || "(Ruang kerja masih kosong)"}`,
+    "Saat menulis file kode (`workspaceWriteFile`) atau blok kode markdown, SELALU tulis kode lengkap 100% dari awal hingga akhir tanpa komentar pemotongan seperti '// ...' atau 'TODO'.",
+    `Gaya bahasa laporan: ${styleNote}`,
+  ];
+
+  if (params.customInstructions?.trim()) {
+    parts.push(`Instruksi khusus pengguna:\n${params.customInstructions.trim()}`);
+  }
+  return parts.join("\n\n");
+}
+
+app.post("/api/task", async (req, res) => {
+  const {
+    taskId: rawTaskId,
+    message,
+    attachments = [],
+    history = [],
+    previousInteractionId,
+    style = "normal",
+    customInstructions = "",
+    model,
+    phaseAction = "start",
+    existingPlan,
+  } = req.body as {
+    taskId?: string;
+    message: string;
+    attachments?: AttachmentPayload[];
+    history?: ChatHistoryMessage[];
+    previousInteractionId?: string;
+    style?: string;
+    customInstructions?: string;
+    model?: string;
+    phaseAction?: "start" | "clarify_answer" | "approve" | "revise" | "reject" | "followup";
+    existingPlan?: Record<string, unknown>;
+  };
+
+  if ((!message || !message.trim()) && (!attachments || attachments.length === 0)) {
+    res.status(400).json({ error: "Instruksi tugas tidak boleh kosong." });
+    return;
+  }
+
+  const taskId = (rawTaskId || `task-${Date.now().toString(36)}`).trim();
+  const requestedModel = (model || "").trim() || DEEP_REASONING_MODEL_ID;
+  const isXkiroModel = !isBuiltinGeminiModel(requestedModel);
+  const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
+    ? requestedModel
+    : DEEP_REASONING_MODEL_ID;
+  const compactedHistory = compactChatHistory(history);
+
+  let ai: GoogleGenAI | null = null;
+  try {
+    ai = getAiClient();
+  } catch (err) {
+    if (!isXkiroModel) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+      return;
+    }
+  }
+
+  const xkiroKey = isXkiroModel ? getXkiroApiKey() : null;
+  const shouldUseXkiro = Boolean(isXkiroModel && xkiroKey);
+  if (!shouldUseXkiro && !ai) {
+    res.status(400).json({
+      error: "Kunci API Gemini belum tersedia. Silakan periksa panel Settings > Secrets.",
+    });
+    return;
+  }
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  res.on("close", () => {
+    if (!res.writableFinished) {
+      clientClosed = true;
+    }
+  });
+
+  let emittedAnyTextOrUi = false;
+  let pausedForUserInput = false;
+
+  const sendEvent = (payload: Record<string, unknown>) => {
+    if (
+      (payload.type === "text" && typeof payload.text === "string" && payload.text.length > 0) ||
+      (payload.type === "task_event" && payload.event !== "init")
+    ) {
+      emittedAnyTextOrUi = true;
+    }
+    if (!clientClosed && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  const projectSlug = getOrCreateProjectSlug(taskId);
+  const projectUrl = `https://em.clintai.biz.id/${projectSlug}`;
+  const previewPath = `/p/${projectSlug}/`;
+
+  sendEvent({
+    type: "task_event",
+    event: "init",
+    taskId,
+    projectSlug,
+    projectUrl,
+    previewPath,
+  });
+
+  const installedSkills = listAvailableSkillsCatalog().installed;
+  const initialFiles = workspaceListFiles(taskId);
+  const systemInstruction = buildAutonomousTaskInstruction({
+    style,
+    customInstructions,
+    phaseAction,
+    projectUrl,
+    installedSkillsSummary: installedSkills
+      .map((s) => `- ${s.name} (${s.id}): ${s.description}`)
+      .join("\n"),
+    workspaceFilesSummary: initialFiles
+      .map((f) => `- ${f.path} (${f.language}, ${f.size} B)`)
+      .join("\n"),
+  });
+
+  let currentPlanState: Record<string, unknown> | null = existingPlan ?? null;
+  let lastVerificationPassed = false;
+  let lastVerificationSummary = "";
+  let finalReportSubmitted = false;
+  let workspaceModifiedThisTurn = false;
+  const taskToolsUsedSet = new Set<string>();
+  const taskSkillsUsedSet = new Set<string>();
+
+  const executeTaskTool = async (
+    call: { id: string; name: string; rawArgs: string },
+    isFinalHop: boolean
+  ) => {
+    taskToolsUsedSet.add(call.name);
+    const args: Record<string, unknown> = parseSanitizedToolArgs(call.rawArgs);
+
+    if (call.name === "askClarification") {
+      pausedForUserInput = true;
+      const rawQuestions = parseStructuredArray<Record<string, unknown>>(args.questions);
+      const clarification = {
+        id: `clar-${Date.now().toString(36)}`,
+        title: String(args.title || "Klarifikasi Kebutuhan Tugas"),
+        context: typeof args.context === "string" ? args.context : undefined,
+        questions: rawQuestions.map((q, idx: number) => {
+          const qObj = typeof q === "object" && q !== null ? q : { question: String(q) };
+          const rawOpts = parseStructuredArray<unknown>(qObj.options);
+          return {
+            id: String(qObj.id || `q-${idx + 1}`),
+            question: String(qObj.question || ""),
+            options: rawOpts.length > 0 ? rawOpts.map((o) => String(o)) : undefined,
+            allowCustom: parseBooleanArg(qObj.allowCustom, true),
+          };
+        }),
+        status: "waiting",
+      };
+      sendEvent({
+        type: "task_event",
+        event: "clarification",
+        taskId,
+        clarification,
+      });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({
+          status: "waiting_user_clarification",
+          note: "Pertanyaan klarifikasi telah ditampilkan kepada pengguna. Berikan pengantar singkat 1 kalimat saja.",
+        }),
+      };
+    }
+
+    if (call.name === "createTaskPlan") {
+      const stepsRaw = parseStructuredArray<Record<string, unknown> | string>(args.steps);
+      const plan = {
+        id: `plan-${Date.now().toString(36)}`,
+        title: String(args.title || "Rencana Eksekusi Tugas"),
+        goal: String(args.goal || ""),
+        estimatedComplexity: normalizeEnumValue(
+          args.estimatedComplexity,
+          ["ringan", "menengah", "kompleks"] as const,
+          "menengah"
+        ),
+        steps: stepsRaw.map((rawStep, idx: number) => {
+          const s: Record<string, unknown> =
+            typeof rawStep === "object" && rawStep !== null
+              ? rawStep
+              : { title: String(rawStep) };
+          return {
+            id: String(s.id || `step-${idx + 1}`),
+            title: String(s.title || `Langkah ${idx + 1}`),
+            description: typeof s.description === "string" ? s.description : undefined,
+            toolOrSkill: typeof s.toolOrSkill === "string" ? s.toolOrSkill : undefined,
+            status: normalizeEnumValue(
+              s.status,
+              ["pending", "in_progress", "completed", "failed", "skipped"] as const,
+              "pending"
+            ),
+          };
+        }),
+        createdAt: Date.now(),
+      };
+      currentPlanState = plan;
+      sendEvent({ type: "task_event", event: "plan", taskId, plan });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({ ok: true, plan }),
+      };
+    }
+
+    if (call.name === "requestApproval") {
+      pausedForUserInput = true;
+      const approval = {
+        id: `appr-${Date.now().toString(36)}`,
+        title: String(args.title || "Persetujuan Eksekusi Tugas"),
+        summary: String(args.summary || ""),
+        plannedActions: parseStructuredArray<unknown>(args.plannedActions)
+          .map((a) => String(a))
+          .slice(0, 6),
+        skillsToInstall: parseStructuredArray<unknown>(args.skillsToInstall).map((s) =>
+          String(s)
+        ),
+        riskLevel: normalizeEnumValue(
+          args.riskLevel,
+          ["rendah", "menengah", "tinggi"] as const,
+          "rendah"
+        ),
+        status: "pending",
+      };
+      sendEvent({ type: "task_event", event: "approval", taskId, approval });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({
+          status: "waiting_user_approval",
+          note: "Permintaan persetujuan telah ditampilkan di panel bawah. Tulis 1 kalimat pengantar singkat saja.",
+        }),
+      };
+    }
+
+    if (call.name === "updatePlanStep") {
+      const stepId = String(args.stepId || "");
+      const status = normalizeEnumValue(
+        args.status,
+        ["pending", "in_progress", "completed", "failed", "skipped"] as const,
+        "in_progress"
+      );
+      const note = typeof args.note === "string" ? args.note : undefined;
+      if (currentPlanState && Array.isArray(currentPlanState.steps)) {
+        currentPlanState.steps = (
+          currentPlanState.steps as Array<Record<string, unknown>>
+        ).map((s) => (s.id === stepId ? { ...s, status, ...(note ? { note } : {}) } : s));
+      }
+      sendEvent({
+        type: "task_event",
+        event: "plan_step",
+        taskId,
+        stepId,
+        status,
+        note,
+      });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({ ok: true, stepId, status }),
+      };
+    }
+
+    if (call.name === "listAvailableSkills") {
+      const catalog = listAvailableSkillsCatalog();
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify(catalog),
+      };
+    }
+
+    if (call.name === "installSkill") {
+      const skillId = String(args.skillId || "custom-skill");
+      const sourceUrl =
+        typeof args.sourceUrl === "string" && args.sourceUrl.trim()
+          ? args.sourceUrl.trim()
+          : undefined;
+      const statusText =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : sourceUrl
+            ? `Menginstal skill dari ${sourceUrl}`
+            : `Menginstal skill: ${args.name || skillId}`;
+      const actId = `act-${call.id}`;
+
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "skill",
+          label: statusText,
+          detail: sourceUrl || "Menyiapkan skill...",
+          status: "running",
+        },
+      });
+
+      try {
+        const resInstall = await installAgentSkillFromSource({
+          skillId,
+          sourceUrl,
+          name: typeof args.name === "string" ? args.name : undefined,
+          description: typeof args.description === "string" ? args.description : undefined,
+          category: typeof args.category === "string" ? args.category : undefined,
+          instructions:
+            typeof args.instructions === "string" ? args.instructions : undefined,
+          checklist: (() => {
+            const items = parseStructuredArray<unknown>(args.checklist);
+            return items.length > 0 ? items.map((x) => String(x)) : undefined;
+          })(),
+          validateUrl: validatePublicHttpUrl,
+        });
+
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "skill",
+            label: `Using skill: ${resInstall.skill.id}`,
+            detail: resInstall.skill.name,
+            status: "done",
+          },
+        });
+        taskSkillsUsedSet.add(resInstall.skill.name);
+        sendEvent({
+          type: "task_event",
+          event: "skill_installed",
+          taskId,
+          skill: resInstall.skill,
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(resInstall),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "skill",
+            label: `Gagal menginstal skill (${skillId})`,
+            detail: msg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "executeSkill") {
+      const skillQuery = String(args.skillId || "").trim();
+      const actId = `act-${call.id}`;
+      const found = getInstalledSkill(skillQuery);
+      const statusText =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : `Menjalankan skill: ${found?.name || skillQuery}`;
+
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "skill",
+          label: statusText,
+          detail: found?.category || "Skill Execution",
+          status: "running",
+        },
+      });
+
+      if (!found) {
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "skill",
+            label: `Skill '${skillQuery}' belum terpasang`,
+            detail: "Instal terlebih dahulu dengan installSkill",
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error: `Skill '${skillQuery}' tidak ditemukan. Instal terlebih dahulu menggunakan installSkill.`,
+          }),
+        };
+      }
+
+      let scriptResult: Record<string, unknown> | undefined;
+      if (typeof args.runCheckScript === "string" && args.runCheckScript.trim()) {
+        scriptResult = await runIsolatedTestScript({
+          taskId,
+          scriptCode: args.runCheckScript.trim(),
+        });
+      }
+
+      taskSkillsUsedSet.add(found.name);
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "skill",
+          label: `Menjalankan skill: ${found.name}`,
+          detail: "Panduan & checklist aktif",
+          status: "done",
+        },
+      });
+
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({
+          ok: true,
+          skill: found,
+          taskContext: typeof args.taskContext === "string" ? args.taskContext : "",
+          ...(scriptResult ? { scriptResult } : {}),
+          _instruction:
+            "Terapkan seluruh instruksi dan checklist skill ini ke dalam file proyek Anda.",
+        }),
+      };
+    }
+
+    if (call.name === "workspaceWriteFile") {
+      const filePath = String(args.path || "");
+      const content = String(args.content || "");
+      const statusText =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : `Menulis file ${filePath}`;
+      const actId = `act-${call.id}`;
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "file",
+          label: statusText,
+          detail: filePath,
+          status: "running",
+        },
+      });
+      try {
+        const written = workspaceWriteFile(taskId, filePath, content);
+        workspaceModifiedThisTurn = true;
+        const files = workspaceListFiles(taskId);
+        const previewEntry =
+          files.find((f) => f.path === "index.html")?.path ||
+          files.find((f) => f.language === "html")?.path;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "file",
+            label: `Membuat ${written.path}`,
+            detail: `${written.size} B`,
+            status: "done",
+          },
+        });
+        sendEvent({
+          type: "task_event",
+          event: "workspace_files",
+          taskId,
+          files,
+          previewEntryPath: previewEntry,
+          projectSlug,
+          projectUrl,
+          previewPath,
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            ok: true,
+            file: written,
+            totalFiles: files.length,
+            projectUrl,
+          }),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "file",
+            label: `Gagal menulis ${filePath}`,
+            detail: msg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "workspaceReadFile") {
+      try {
+        const file = workspaceReadFile(taskId, String(args.path || ""));
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(file),
+        };
+      } catch (err) {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        };
+      }
+    }
+
+    if (call.name === "workspaceListFiles") {
+      const files = workspaceListFiles(taskId);
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({ taskId, files }),
+      };
+    }
+
+    if (call.name === "workspaceDeleteFile") {
+      try {
+        const deleted = workspaceDeleteFile(taskId, String(args.path || ""));
+        const files = workspaceListFiles(taskId);
+        sendEvent({
+          type: "task_event",
+          event: "workspace_files",
+          taskId,
+          files,
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(deleted),
+        };
+      } catch (err) {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        };
+      }
+    }
+
+    if (call.name === "runPlugin") {
+      const plugin = normalizeEnumValue(
+        args.plugin,
+        ["code_metrics", "html_audit", "json_csv_analyzer", "dependency_check"] as const,
+        "code_metrics"
+      );
+      const actId = `act-${call.id}`;
+      const label =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : `Menjalankan plugin ${plugin}`;
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "plugin",
+          label,
+          detail: plugin,
+          status: "running",
+          toolName: `Plugin: ${plugin}`,
+        },
+      });
+      try {
+        const pluginOut = await runWorkspacePlugin({
+          taskId,
+          plugin,
+          targetPath: typeof args.targetPath === "string" ? args.targetPath : undefined,
+        });
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label,
+            detail: "Selesai",
+            status: "done",
+            toolName: `Plugin: ${plugin}`,
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(pluginOut),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label,
+            detail: msg,
+            status: "error",
+            toolName: `Plugin: ${plugin}`,
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "verifyWorkspace") {
+      const actId = `act-${call.id}`;
+      const label =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : "Memverifikasi integritas & sintaks hasil kerja";
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label,
+          detail: "Menjalankan pemeriksaan...",
+          status: "running",
+          toolName: "Verifier",
+        },
+      });
+      const report = await verifyWorkspace(taskId);
+      lastVerificationPassed = report.passed;
+      lastVerificationSummary = report.summary;
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label: report.passed ? "Verifikasi ruang kerja lulus" : "Verifikasi menemukan masalah",
+          detail: report.summary,
+          status: report.passed ? "done" : "error",
+          toolName: "Verifier",
+        },
+      });
+      sendEvent({
+        type: "task_event",
+        event: "verification",
+        taskId,
+        verification: report,
+      });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify(report),
+      };
+    }
+
+    if (call.name === "runTestScript") {
+      const actId = `act-${call.id}`;
+      const label =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : "Menjalankan skrip pengujian otomatis";
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label,
+          detail: "Eksekusi tes terisolasi...",
+          status: "running",
+          toolName: "Test Runner",
+        },
+      });
+      const testRes = await runIsolatedTestScript({
+        taskId,
+        scriptCode: String(args.scriptCode || ""),
+      });
+      if (testRes.passed) {
+        lastVerificationPassed = true;
+      }
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label: testRes.passed ? "Pengujian otomatis lulus" : "Pengujian otomatis gagal",
+          detail: testRes.passed
+            ? testRes.stdout.slice(0, 120) || "Exit code 0"
+            : testRes.stderr.slice(0, 140) || `Exit code ${testRes.exitCode}`,
+          status: testRes.passed ? "done" : "error",
+          toolName: "Test Runner",
+        },
+      });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify(testRes),
+      };
+    }
+
+    if (call.name === "submitFinalReport") {
+      const files = workspaceListFiles(taskId);
+      if (files.length > 0 && !lastVerificationPassed) {
+        const autoCheck = await verifyWorkspace(taskId);
+        lastVerificationPassed = autoCheck.passed;
+        sendEvent({
+          type: "task_event",
+          event: "verification",
+          taskId,
+          verification: autoCheck,
+        });
+        if (!autoCheck.passed) {
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({
+              rejected: true,
+              reason:
+                "Verifikasi otomatis menemukan error pada ruang kerja. Perbaiki error berikut sebelum submitFinalReport.",
+              verification: autoCheck,
+            }),
+          };
+        }
+      }
+
+      const deliverablesArr = parseStructuredArray<unknown>(args.deliverables);
+      const toolsUsedArr = parseStructuredArray<unknown>(args.toolsUsed);
+      const skillsUsedArr = parseStructuredArray<unknown>(args.skillsUsed);
+      const nextStepsArr = parseStructuredArray<unknown>(args.nextSteps);
+      const verPassedArg = parseBooleanArg(args.verificationPassed, lastVerificationPassed);
+
+      const finalReport = {
+        title: String(args.title || "Laporan Akhir Tugas"),
+        summary: String(args.summary || ""),
+        deliverables:
+          deliverablesArr.length > 0
+            ? deliverablesArr.map((d) => String(d))
+            : files.map((f) => f.path),
+        toolsUsed: toolsUsedArr.map((t) => String(t)),
+        skillsUsed: skillsUsedArr.map((s) => String(s)),
+        verificationPassed: Boolean(
+          verPassedArg && (files.length === 0 || lastVerificationPassed)
+        ),
+        verificationSummary: String(
+          args.verificationSummary || "Hasil telah diverifikasi."
+        ),
+        ...(files.length > 0
+          ? {
+              projectSlug,
+              projectUrl,
+              previewPath,
+            }
+          : {}),
+        nextSteps:
+          nextStepsArr.length > 0 ? nextStepsArr.map((n) => String(n)) : undefined,
+      };
+
+      finalReportSubmitted = true;
+      sendEvent({
+        type: "task_event",
+        event: "final_report",
+        taskId,
+        report: finalReport,
+      });
+
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({
+          ok: true,
+          report: finalReport,
+          ...(files.length > 0 ? { projectUrl, previewPath } : {}),
+        }),
+      };
+    }
+
+    // Fallback to shared chat tools (webSearch, scrapeApp, devtools*, graphiti*, gptResearcher*)
+    const chatRes = await (async () => {
+      let parsedArgs: Record<string, unknown> = args;
+      if (call.name === "webSearch") {
+        const q = String(parsedArgs.query || message || "").trim();
+        const statusText =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? parsedArgs.statusText.trim()
+            : `Mencari: ${q}`;
+        const actId = `act-${call.id}`;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "search",
+            label: statusText,
+            detail: q,
+            status: "running",
+            toolName: "Web Search",
+          },
+        });
+        const searchRes = await performWebSearch(q, true);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "search",
+            label: statusText,
+            detail: q,
+            status: "done",
+            toolName: "Web Search",
+            sources: searchRes.results.map((r) => ({ title: r.title, url: r.url })),
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(searchRes),
+        };
+      }
+
+      if (call.name === "scrapeApp") {
+        const targetUrl = String(parsedArgs.url || "").trim();
+        const statusText =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? parsedArgs.statusText.trim()
+            : `Membaca ${targetUrl}`;
+        const actId = `act-${call.id}`;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "scrape",
+            label: statusText,
+            detail: targetUrl,
+            status: "running",
+            toolName: "Web Extractor",
+          },
+        });
+        try {
+          const scrapeRes = await performScrapeApp(targetUrl);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "scrape",
+              label: statusText,
+              detail: scrapeRes.title || targetUrl,
+              status: "done",
+              toolName: "Web Extractor",
+              sources: [{ title: scrapeRes.title || targetUrl, url: scrapeRes.url }],
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(scrapeRes),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "scrape",
+              label: statusText,
+              detail: msg,
+              status: "error",
+              toolName: "Web Extractor",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ error: msg }),
+          };
+        }
+      }
+
+      if (call.name === "gptResearcher") {
+        const topic = String(parsedArgs.topic || message || "").trim();
+        const mode =
+          parsedArgs.mode === "quick_search" ? "quick_search" : "deep_research";
+        const reportType =
+          parsedArgs.reportType === "outline_report" ||
+          parsedArgs.reportType === "subtopic_report"
+            ? parsedArgs.reportType
+            : "research_report";
+        const statusText =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? parsedArgs.statusText.trim()
+            : `Meneliti mendalam: ${topic}`;
+        const actId = `act-${call.id}`;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "researcher",
+            label: statusText,
+            detail: topic,
+            status: "running",
+            toolName: "Deep Researcher",
+          },
+        });
+        const r = await runGptResearcher({
+          ai,
+          topic,
+          mode,
+          reportType,
+          performWebSearch,
+          performScrapeApp,
+          onStage: (stageLabel, sources) => {
+            sendEvent({
+              type: "activity",
+              activity: {
+                id: actId,
+                kind: "researcher",
+                label: stageLabel,
+                detail: topic,
+                status: "running",
+                toolName: "Deep Researcher",
+                sources,
+              },
+            });
+          },
+        });
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "researcher",
+            label: statusText,
+            detail: `${r.sources.length} sumber`,
+            status: "done",
+            toolName: "Deep Researcher",
+            sources: r.sources.map((s) => ({ title: s.title, url: s.url })),
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(r),
+        };
+      }
+
+      if (call.name === "gptResearcherGetSources") {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(
+            getLastGptResearcherSources(
+              typeof parsedArgs.topic === "string" ? parsedArgs.topic : undefined
+            )
+          ),
+        };
+      }
+
+      if (call.name.startsWith("devtools")) {
+        const actId = `act-${call.id}`;
+        const label =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? parsedArgs.statusText.trim()
+            : call.name === "devtoolsOpenPage"
+              ? `Membuka halaman ${String(parsedArgs.url || "")}`
+              : call.name === "devtoolsInspect"
+                ? `Memeriksa halaman (${String(parsedArgs.mode || "snapshot")})`
+                : `Berinteraksi di browser (${String(parsedArgs.action || "")})`;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "devtools",
+            label,
+            detail: "Browser Automation",
+            status: "running",
+            toolName: "Browser Automation",
+          },
+        });
+        try {
+          if (call.name === "devtoolsOpenPage") {
+            const safeUrl = await validatePublicHttpUrl(String(parsedArgs.url || ""));
+            const pw = Number(parsedArgs.width);
+            const ph = Number(parsedArgs.height);
+            const resOpen = await chromeDevToolsMcp.openPage(
+              safeUrl.toString(),
+              Number.isFinite(pw) && pw > 0 ? pw : undefined,
+              Number.isFinite(ph) && ph > 0 ? ph : undefined
+            );
+            sendEvent({
+              type: "activity",
+              activity: {
+                id: actId,
+                kind: "devtools",
+                label,
+                detail: safeUrl.hostname,
+                status: "done",
+                toolName: "Browser Automation",
+                sources: [{ title: safeUrl.hostname, url: safeUrl.toString() }],
+              },
+            });
+            return {
+              type: "function_result" as const,
+              call_id: call.id,
+              name: call.name,
+              result: JSON.stringify(resOpen),
+            };
+          }
+          const pageId = await chromeDevToolsMcp.resolvePageId();
+          if (call.name === "devtoolsInspect") {
+            const mode = String(parsedArgs.mode || "snapshot");
+            const isFullPage = parseBooleanArg(parsedArgs.fullPage, false);
+            const toolMap: Record<string, { tool: string; args: Record<string, unknown> }> = {
+              screenshot: {
+                tool: "take_screenshot",
+                args: {
+                  pageId,
+                  format: "jpeg",
+                  quality: 75,
+                  ...(isFullPage ? { fullPage: true } : {}),
+                },
+              },
+              console: {
+                tool: "list_console_messages",
+                args: { pageId, includePreservedMessages: true },
+              },
+              network: {
+                tool: "list_network_requests",
+                args: { pageId, includePreservedRequests: true },
+              },
+              lighthouse: {
+                tool: "lighthouse_audit",
+                args: { pageId, mode: "navigation", device: "desktop" },
+              },
+              styles: {
+                tool: "get_css_styles",
+                args: { pageId, uid: String(parsedArgs.uid || "") },
+              },
+              evaluate: {
+                tool: "evaluate_script",
+                args: { pageId, function: String(parsedArgs.expression || "() => document.title") },
+              },
+              snapshot: {
+                tool: "take_snapshot",
+                args: { pageId },
+              },
+            };
+            const picked = toolMap[mode] || toolMap.snapshot;
+            const tRes = await chromeDevToolsMcp.callTool(picked.tool, picked.args);
+            const firstImg = tRes.images[0];
+            const screenshot =
+              firstImg && firstImg.mimeType.startsWith("image/")
+                ? `data:${firstImg.mimeType};base64,${firstImg.data}`
+                : undefined;
+            sendEvent({
+              type: "activity",
+              activity: {
+                id: actId,
+                kind: "devtools",
+                label,
+                detail: screenshot ? "Tangkapan layar diambil" : "Selesai",
+                status: "done",
+                toolName: "Browser Automation",
+                screenshot,
+              },
+            });
+            return {
+              type: "function_result" as const,
+              call_id: call.id,
+              name: call.name,
+              result: JSON.stringify({
+                ok: !tRes.isError,
+                hasScreenshot: Boolean(screenshot),
+                output: tRes.text,
+              }),
+            };
+          }
+
+          const action = String(parsedArgs.action || "click");
+          const toolRes = await chromeDevToolsMcp.callTool(action, {
+            pageId,
+            ...(parsedArgs.uid ? { uid: String(parsedArgs.uid) } : {}),
+            ...(parsedArgs.text ? { value: String(parsedArgs.text), text: [String(parsedArgs.text)] } : {}),
+            ...(parsedArgs.key ? { key: String(parsedArgs.key) } : {}),
+          });
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "devtools",
+              label,
+              detail: "Selesai",
+              status: "done",
+              toolName: "Browser Automation",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(toolRes),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "devtools",
+              label,
+              detail: msg,
+              status: "error",
+              toolName: "Browser Automation",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ error: msg }),
+          };
+        }
+      }
+
+      if (call.name === "graphitiAddEpisode" && ai) {
+        const gRes = await graphitiMemory.addEpisode({
+          ai,
+          name: String(parsedArgs.name || "Tugas"),
+          episodeBody: String(parsedArgs.episodeBody || ""),
+          groupId: typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : "tasks",
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(gRes),
+        };
+      }
+
+      if (call.name === "graphitiSearch") {
+        const sRes = graphitiMemory.search({
+          query: String(parsedArgs.query || ""),
+          mode:
+            parsedArgs.mode === "nodes" || parsedArgs.mode === "episodes"
+              ? parsedArgs.mode
+              : "facts",
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(sRes),
+        };
+      }
+
+      if (call.name === "graphitiManage") {
+        const mRes = graphitiMemory.manage({
+          action:
+            parsedArgs.action === "list_episodes" ||
+            parsedArgs.action === "delete_episode" ||
+            parsedArgs.action === "clear_group"
+              ? parsedArgs.action
+              : "stats",
+          episodeId:
+            typeof parsedArgs.episodeId === "string" ? parsedArgs.episodeId : undefined,
+          groupId:
+            typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : undefined,
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(mRes),
+        };
+      }
+
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({
+          error: `Unknown tool: ${call.name}`,
+          ...(isFinalHop ? { _instruction: "Segera selesaikan laporan akhir." } : {}),
+        }),
+      };
+    })();
+
+    return chatRes;
+  };
+
+  const maxTaskHops = 20;
+
+  const runGeminiTaskLoop = async (
+    usePreviousId: boolean,
+    modelOverride?: string
+  ) => {
+    if (!ai) throw new Error("API_KEY_MISSING");
+    const targetModel = modelOverride || activeGeminiModel;
+
+    const latestBlocks = buildUserContentBlocks(message || "", attachments);
+    const singleInput =
+      latestBlocks.length === 1 && latestBlocks[0].type === "text"
+        ? (latestBlocks[0].text as string)
+        : latestBlocks;
+
+    let currentInput: unknown =
+      usePreviousId && previousInteractionId
+        ? singleInput
+        : buildStatelessInput(compactedHistory, message || "", attachments);
+
+    let chainPrevId: string | undefined =
+      usePreviousId && previousInteractionId ? previousInteractionId : undefined;
+
+    let sentChars = 0;
+    let emptyRetries = 0;
+    let projectBuildNudges = 0;
+
+    for (let hop = 0; hop <= maxTaskHops; hop++) {
+      if (clientClosed) break;
+
+      const allowTools = hop < maxTaskHops && !pausedForUserInput;
+      const validThinking = resolveGeminiThinkingLevel(
+        targetModel,
+        emptyRetries > 0
+          ? "medium"
+          : targetModel === DEEP_REASONING_MODEL_ID
+            ? "xhigh"
+            : "high"
+      );
+      const stream = await ai.interactions.create({
+        model: targetModel,
+        input: currentInput as never,
+        ...(chainPrevId ? { previous_interaction_id: chainPrevId } : {}),
+        ...(allowTools ? { tools: TASK_TOOLS } : {}),
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: validThinking,
+          thinking_summaries: "auto" as const,
+          max_output_tokens: 65536,
+        },
+        stream: true,
+      });
+
+      let interactionId = "";
+      let requiresAction = false;
+      const pendingCalls = new Map<
+        number,
+        { id: string; name: string; rawArgs: string }
+      >();
+
+      for await (const event of stream) {
+        if (clientClosed) break;
+        if (
+          event.event_type === "interaction.created" ||
+          event.event_type === "interaction.completed"
+        ) {
+          if (event.interaction?.id) {
+            interactionId = event.interaction.id;
+            sendEvent({ type: "meta", interactionId });
+          }
+          const completed = event.interaction as unknown as
+            | { status?: string; output_text?: string }
+            | undefined;
+          if (completed?.status === "requires_action") {
+            requiresAction = true;
+          }
+          if (
+            event.event_type === "interaction.completed" &&
+            !requiresAction &&
+            sentChars === 0 &&
+            typeof completed?.output_text === "string" &&
+            completed.output_text.length > 0
+          ) {
+            sentChars += completed.output_text.length;
+            sendEvent({ type: "text", text: completed.output_text });
+          }
+        } else if (event.event_type === "step.start") {
+          const step = (event as unknown as {
+            index?: number;
+            step?: { id?: string; type?: string; name?: string };
+          }).step;
+          const index = (event as unknown as { index?: number }).index;
+          if (
+            typeof index === "number" &&
+            step?.type === "function_call" &&
+            step.id &&
+            step.name
+          ) {
+            pendingCalls.set(index, {
+              id: step.id,
+              name: step.name,
+              rawArgs: "",
+            });
+          }
+        } else if (event.event_type === "step.delta") {
+          const index = (event as unknown as { index?: number }).index;
+          const delta = event.delta as Record<string, unknown> | undefined;
+          if (!delta) continue;
+          if (delta.type === "arguments_delta" && typeof index === "number") {
+            const call = pendingCalls.get(index);
+            if (call && typeof delta.arguments === "string") {
+              call.rawArgs += delta.arguments;
+            }
+          } else if (
+            delta.type === "text" &&
+            typeof delta.text === "string" &&
+            delta.text.length > 0
+          ) {
+            sentChars += delta.text.length;
+            sendEvent({ type: "text", text: delta.text });
+          } else if (
+            delta.content &&
+            typeof delta.content === "object" &&
+            !Array.isArray(delta.content) &&
+            typeof (delta.content as Record<string, unknown>).text === "string"
+          ) {
+            const thoughtText = (delta.content as Record<string, unknown>)
+              .text as string;
+            if (thoughtText) sendEvent({ type: "thought", text: thoughtText });
+          } else if (Array.isArray(delta.content)) {
+            const joined = delta.content
+              .filter(
+                (c: Record<string, unknown>) =>
+                  c?.type === "text" && typeof c.text === "string"
+              )
+              .map((c: Record<string, unknown>) => c.text as string)
+              .join("");
+            if (joined) sendEvent({ type: "thought", text: joined });
+          } else if (
+            (delta.type === "thought_summary" || delta.type === "thought") &&
+            (typeof delta.text === "string" || typeof delta.thought === "string")
+          ) {
+            const thoughtText =
+              typeof delta.text === "string"
+                ? delta.text
+                : (delta.thought as string);
+            if (thoughtText) sendEvent({ type: "thought", text: thoughtText });
+          }
+        }
+      }
+
+      if (!requiresAction || pendingCalls.size === 0 || hop === maxTaskHops) {
+        const isExecutionPhase =
+          phaseAction === "approve" || phaseAction === "revise" || phaseAction === "followup";
+        const currentFilesCount = workspaceListFiles(taskId).length;
+
+        if (
+          isExecutionPhase &&
+          !pausedForUserInput &&
+          !finalReportSubmitted &&
+          currentFilesCount === 0 &&
+          projectBuildNudges < 3 &&
+          hop < maxTaskHops &&
+          !/(riset|search|research|audit|analisis)/i.test(message || "")
+        ) {
+          projectBuildNudges++;
+          if (interactionId) chainPrevId = interactionId;
+          currentInput =
+            "Anda belum membuat file proyek di ruang kerja. Jangan berhenti dulu! Segera bangun seluruh file proyek lengkap menggunakan `workspaceWriteFile`, jalankan `verifyWorkspace`, dan panggil `submitFinalReport`.";
+          continue;
+        }
+
+        if (
+          isExecutionPhase &&
+          !pausedForUserInput &&
+          workspaceModifiedThisTurn &&
+          !finalReportSubmitted &&
+          projectBuildNudges < 3 &&
+          hop < maxTaskHops
+        ) {
+          projectBuildNudges++;
+          if (interactionId) chainPrevId = interactionId;
+          currentInput =
+            "File proyek telah dibuat. Pastikan seluruh file lengkap, jalankan `verifyWorkspace`, lalu panggil `submitFinalReport` beserta ringkasan akhir.";
+          continue;
+        }
+
+        if (
+          sentChars === 0 &&
+          !emittedAnyTextOrUi &&
+          !pausedForUserInput &&
+          emptyRetries < 2 &&
+          hop < maxTaskHops
+        ) {
+          emptyRetries++;
+          if (interactionId) chainPrevId = interactionId;
+          currentInput =
+            phaseAction === "start"
+              ? "Lanjutkan sekarang: panggil tool `askClarification` atau `requestApproval` sesuai instruksi pengguna."
+              : "Lanjutkan eksekusi langkah berikutnya menggunakan tool yang tersedia atau berikan laporan akhir.";
+          continue;
+        }
+        break;
+      }
+
+      const calls = Array.from(pendingCalls.values());
+      const isFinalHop = hop === maxTaskHops - 1;
+      const resultSteps = [];
+      for (const c of calls) {
+        resultSteps.push(await executeTaskTool(c, isFinalHop));
+      }
+
+      chainPrevId = interactionId;
+      currentInput = resultSteps;
+
+      if (pausedForUserInput) {
+        // Run one concise tool-free closing remark and stop cleanly
+        const wrapStream = await ai.interactions.create({
+          model: targetModel,
+          input: currentInput as never,
+          previous_interaction_id: chainPrevId,
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: resolveGeminiThinkingLevel(targetModel, "low"),
+            max_output_tokens: 2048,
+          },
+          stream: true,
+        });
+        for await (const ev of wrapStream) {
+          if (clientClosed) break;
+          if (ev.event_type === "interaction.created" && ev.interaction?.id) {
+            sendEvent({ type: "meta", interactionId: ev.interaction.id });
+          } else if (ev.event_type === "step.delta") {
+            const delta = ev.delta as Record<string, unknown> | undefined;
+            if (delta?.type === "text" && typeof delta.text === "string" && delta.text) {
+              sendEvent({ type: "text", text: delta.text });
+            }
+          }
+        }
+        break;
+      }
+    }
+  };
+
+  const runXkiroTaskLoop = async () => {
+    const messages: Array<Record<string, unknown>> = [
+      { role: "system", content: systemInstruction },
+    ];
+    for (const msg of compactedHistory) {
+      if (msg.role === "user") {
+        messages.push({ role: "user", content: msg.content });
+      } else if (msg.content.trim()) {
+        messages.push({ role: "assistant", content: msg.content });
+      }
+    }
+    messages.push({ role: "user", content: message || "Lanjutkan tugas." });
+
+    const openAiTools = toOpenAiTools(TASK_TOOLS);
+
+    let recoveryRetries = 0;
+
+    for (let hop = 0; hop <= maxTaskHops; hop++) {
+      if (clientClosed) break;
+      const allowTools = hop < maxTaskHops && !pausedForUserInput;
+      const splitter = new ThinkTagSplitter();
+      const errFilter = new UpstreamToolErrorFilter();
+
+      const upstream = await fetch("https://xkiro.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${xkiroKey}`,
+        },
+        body: JSON.stringify({
+          model: requestedModel,
+          messages,
+          stream: true,
+          max_tokens: 32768,
+          reasoning_effort: "high",
+          reasoning: { effort: "high" },
+          enable_thinking: true,
+          ...(allowTools ? { tools: openAiTools } : {}),
+        }),
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        const errBody = await upstream.text().catch(() => "");
+        throw new Error(
+          `xKiro API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
+        );
+      }
+
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = "";
+      const toolCallsMap = new Map<
+        number,
+        { id: string; name: string; rawArgs: string }
+      >();
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || clientClosed) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split("\n");
+        sseBuffer = lines.pop() || "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr || payloadStr === "[DONE]") continue;
+          try {
+            const chunk = JSON.parse(payloadStr) as {
+              choices?: Array<{
+                delta?: {
+                  content?: string;
+                  reasoning_content?: string;
+                  reasoning?: string;
+                  tool_calls?: Array<{
+                    index?: number;
+                    id?: string;
+                    function?: { name?: string; arguments?: string };
+                  }>;
+                };
+              }>;
+            };
+            const delta = chunk.choices?.[0]?.delta;
+            if (!delta) continue;
+            const explicitThought = delta.reasoning_content || delta.reasoning;
+            if (typeof explicitThought === "string" && explicitThought.length > 0) {
+              sendEvent({ type: "thought", text: explicitThought });
+            }
+            if (typeof delta.content === "string" && delta.content.length > 0) {
+              const split = splitter.push(delta.content);
+              if (split.thought) sendEvent({ type: "thought", text: split.thought });
+              if (split.text) {
+                const safe = errFilter.push(split.text);
+                if (safe) sendEvent({ type: "text", text: safe });
+              }
+            }
+            if (Array.isArray(delta.tool_calls)) {
+              for (const tc of delta.tool_calls) {
+                const idx = typeof tc.index === "number" ? tc.index : 0;
+                const existing = toolCallsMap.get(idx) || {
+                  id: tc.id || `call_${idx}_${Date.now()}`,
+                  name: "",
+                  rawArgs: "",
+                };
+                if (tc.id) existing.id = tc.id;
+                if (tc.function?.name) existing.name += tc.function.name;
+                if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+                toolCallsMap.set(idx, existing);
+              }
+            }
+          } catch {
+            // Ignore malformed SSE chunk
+          }
+        }
+      }
+
+      const trailing = splitter.flush();
+      if (trailing.thought) sendEvent({ type: "thought", text: trailing.thought });
+      const safeTrailing = errFilter.push(trailing.text) + errFilter.flush();
+      if (safeTrailing) sendEvent({ type: "text", text: safeTrailing });
+
+      const calls = Array.from(toolCallsMap.values()).filter((c) => c.name.trim());
+      if (calls.length === 0 && errFilter.sawToolError) {
+        if (recoveryRetries < 2 && hop < maxTaskHops) {
+          recoveryRetries++;
+          messages.push({
+            role: "user",
+            content:
+              "Terjadi error validasi argumen tool sebelumnya (" +
+              errFilter.suppressedErrorText.trim().slice(0, 220) +
+              "). Ulangi pemanggilan tool dengan argumen JSON murni (tanpa tag <value#...> atau markup XML apa pun pada nilai string).",
+          });
+          continue;
+        }
+        if (!emittedAnyTextOrUi && ai && !clientClosed) {
+          throw new Error("XKIRO_TOOL_VALIDATION_FALLBACK");
+        }
+        sendEvent({
+          type: "text",
+          text: "Pemanggilan tool gagal diproses oleh penyedia model. Silakan coba ulangi atau pilih model Clint Core / Clint 4 Hydrogen.",
+        });
+        break;
+      }
+      if (calls.length === 0) {
+        const isExecutionPhase =
+          phaseAction === "approve" || phaseAction === "revise" || phaseAction === "followup";
+        if (
+          isExecutionPhase &&
+          !pausedForUserInput &&
+          !finalReportSubmitted &&
+          workspaceListFiles(taskId).length === 0 &&
+          recoveryRetries < 2 &&
+          hop < maxTaskHops &&
+          !/(riset|search|research|audit|analisis)/i.test(message || "")
+        ) {
+          recoveryRetries++;
+          messages.push({
+            role: "user",
+            content:
+              "Anda belum menulis file proyek. Jangan berhenti sebelum proyek selesai—segera buat semua file dengan `workspaceWriteFile`, jalankan `verifyWorkspace`, dan akhiri dengan `submitFinalReport`.",
+          });
+          continue;
+        }
+      }
+      if (calls.length === 0 || hop === maxTaskHops) break;
+
+      messages.push({
+        role: "assistant",
+        content: "",
+        tool_calls: calls.map((c) => ({
+          id: c.id,
+          type: "function",
+          function: { name: c.name, arguments: c.rawArgs || "{}" },
+        })),
+      });
+
+      const isFinalHop = hop === maxTaskHops - 1;
+      for (const c of calls) {
+        const resStep = await executeTaskTool(c, isFinalHop);
+        messages.push({
+          role: "tool",
+          tool_call_id: resStep.call_id,
+          content: resStep.result,
+        });
+      }
+
+      if (pausedForUserInput) {
+        // Stop after sending tool results for pause
+        break;
+      }
+    }
+  };
+
+  try {
+    if (shouldUseXkiro) {
+      try {
+        await runXkiroTaskLoop();
+      } catch (xkiroErr) {
+        if (!emittedAnyTextOrUi && ai && !clientClosed) {
+          try {
+            await runGeminiTaskLoop(Boolean(previousInteractionId));
+          } catch {
+            await runGeminiTaskLoop(false, BUILTIN_MODEL_ID);
+          }
+        } else {
+          throw xkiroErr;
+        }
+      }
+    } else {
+      try {
+        await runGeminiTaskLoop(Boolean(previousInteractionId));
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const isExpiredPrev =
+          !emittedAnyTextOrUi &&
+          Boolean(previousInteractionId) &&
+          (msg.includes("400") ||
+            msg.includes("404") ||
+            msg.includes("NOT_FOUND") ||
+            msg.includes("INVALID_ARGUMENT"));
+        const isOverloadedDeepModel =
+          !emittedAnyTextOrUi &&
+          activeGeminiModel !== BUILTIN_MODEL_ID &&
+          (msg.includes("503") ||
+            msg.includes("high demand") ||
+            msg.includes("UNAVAILABLE") ||
+            msg.includes("429"));
+        if (isExpiredPrev && !clientClosed) {
+          await runGeminiTaskLoop(false);
+        } else if (isOverloadedDeepModel && !clientClosed) {
+          await runGeminiTaskLoop(false, BUILTIN_MODEL_ID);
+        } else {
+          throw firstErr;
+        }
+      }
+    }
+
+    if (!pausedForUserInput && !finalReportSubmitted && workspaceModifiedThisTurn && !clientClosed) {
+      const latestFiles = workspaceListFiles(taskId);
+      if (latestFiles.length > 0) {
+        if (!lastVerificationPassed) {
+          const autoCheck = await verifyWorkspace(taskId);
+          lastVerificationPassed = autoCheck.passed;
+          lastVerificationSummary = autoCheck.summary;
+          sendEvent({
+            type: "task_event",
+            event: "verification",
+            taskId,
+            verification: autoCheck,
+          });
+        }
+        sendEvent({
+          type: "task_event",
+          event: "final_report",
+          taskId,
+          report: {
+            title:
+              typeof currentPlanState?.title === "string"
+                ? currentPlanState.title
+                : "Laporan Akhir Tugas",
+            summary:
+              lastVerificationPassed
+                ? `Seluruh file proyek (${latestFiles.map((f) => f.path).join(", ")}) telah selesai dibuat dan lolos verifikasi otomatis.`
+                : `File proyek (${latestFiles.map((f) => f.path).join(", ")}) telah dibuat, namun verifikasi mendeteksi hal yang perlu ditinjau.`,
+            deliverables: latestFiles.map((f) => f.path),
+            toolsUsed: Array.from(taskToolsUsedSet),
+            skillsUsed: Array.from(taskSkillsUsedSet),
+            verificationPassed: lastVerificationPassed,
+            verificationSummary: lastVerificationSummary || "Verifikasi ruang kerja selesai.",
+            projectSlug,
+            projectUrl,
+            previewPath,
+          },
+        });
+      }
+    }
+
+    sendEvent({ type: "done", pausedForUserInput });
   } catch (err) {
     const formatted = formatApiError(err);
     sendEvent({ type: "error", error: formatted.message });

@@ -1,0 +1,15 @@
+{
+  "id": "fullstack-web-architect",
+  "name": "Full-Stack Web Architect",
+  "description": "Arsitektur web full-stack modern untuk membangun aplikasi interaktif berkualitas tinggi.",
+  "category": "fullstack-web",
+  "instructions": "Gunakan praktik terbaik HTML, CSS, dan JavaScript untuk membangun aplikasi web yang bersih, responsif, dan kaya fitur.",
+  "checklist": [
+    "Struktur HTML5 semantik",
+    "CSS modern dengan variabel dan flexbox/grid",
+    "JavaScript modular dan interaktif",
+    "Verifikasi ruang kerja"
+  ],
+  "installedAt": "2026-12-16T14:06:10.372Z",
+  "source": "catalog"
+}

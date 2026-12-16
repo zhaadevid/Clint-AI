@@ -7,6 +7,9 @@ import {
   faTrashCan,
   faCheck,
   faXmark,
+  faGear,
+  faPenToSquare,
+  faLayerGroup,
 } from "@fortawesome/free-solid-svg-icons";
 import { Conversation } from "../types/chat";
 import { ClaudeLogo } from "./ClaudeLogo";
@@ -19,6 +22,7 @@ interface SidebarProps {
   streamingConvIds?: Record<string, boolean>;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
+  onOpenSettings: () => void;
   onRenameConversation: (id: string, title: string) => void;
   onDeleteConversation: (id: string) => void;
 }
@@ -46,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   streamingConvIds = {},
   onSelectConversation,
   onNewChat,
+  onOpenSettings,
   onRenameConversation,
   onDeleteConversation,
 }) => {
@@ -112,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         <div className="flex flex-col h-full w-[86vw] max-w-[360px] lg:w-[310px]">
           {/* Sidebar Header */}
-          <div className="flex items-center px-3.5 pt-4 pb-2.5">
+          <div className="flex items-center justify-between px-3.5 pt-4 pb-2.5">
             <button
               type="button"
               onClick={() => {
@@ -123,7 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <ClaudeLogo className="w-5 h-5" />
               <span className="font-serif text-[18px] font-semibold tracking-tight text-[var(--claude-text)]">
-                Claude
+                Clint AI
               </span>
             </button>
           </div>
@@ -168,8 +173,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
                 <p className="text-xs text-[var(--claude-text-muted)] leading-relaxed">
                   {searchQuery
-                    ? "Tidak ada percakapan yang cocok."
-                    : "Riwayat percakapan Anda akan tersimpan rapi di sini."}
+                    ? "Tidak ada riwayat yang cocok."
+                    : "Riwayat obrolan dan tugas otonom Anda akan tersimpan rapi di sini."}
                 </p>
               </div>
             ) : (
@@ -181,6 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {group.items.map((conv) => {
                     const isActive = conv.id === activeId;
                     const isEditing = editingId === conv.id;
+                    const isTask = conv.mode === "task";
 
                     return (
                       <div
@@ -232,12 +238,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               className="flex-1 min-w-0 flex items-center gap-2 text-left px-2.5 py-2 text-[13px] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] rounded-lg"
                               title={conv.title}
                             >
-                              {streamingConvIds[conv.id] && (
+                              {streamingConvIds[conv.id] ? (
                                 <span
                                   className="w-1.5 h-1.5 rounded-full bg-[var(--claude-accent)] animate-pulse shrink-0"
                                   aria-label="Sedang memproses"
                                 />
-                              )}
+                              ) : isTask ? (
+                                <FontAwesomeIcon
+                                  icon={faLayerGroup}
+                                  className="text-[11px] text-[var(--claude-accent)] shrink-0"
+                                  title="Tugas Otonom"
+                                />
+                              ) : null}
                               <span className="truncate">{conv.title}</span>
                             </button>
 
@@ -272,6 +284,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               ))
             )}
+          </div>
+
+          {/* Sidebar Bottom Footer: Settings on left (matching pill circle), New Chat taller in bottom-right */}
+          <div className="mt-auto px-3 py-3 border-t border-[var(--claude-border)] flex items-center justify-between gap-2 bg-[var(--claude-sidebar)]">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="w-11 h-11 flex items-center justify-center rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[var(--claude-text)] shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] shrink-0"
+              title="Pengaturan"
+              aria-label="Pengaturan"
+            >
+              <FontAwesomeIcon icon={faGear} className="text-[15px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onNewChat();
+                onCloseMobile();
+              }}
+              className="inline-flex items-center justify-center gap-2 min-h-[46px] h-[46px] px-5 py-2.5 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[13.5px] font-medium text-[var(--claude-text)] shadow-xs transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+              title="Mulai sesi baru"
+              aria-label="New Chat"
+            >
+              <FontAwesomeIcon
+                icon={faPenToSquare}
+                className="text-[13.5px] text-[var(--claude-accent)] shrink-0"
+              />
+              <span>New Chat</span>
+            </button>
           </div>
         </div>
       </aside>

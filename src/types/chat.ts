@@ -4,6 +4,8 @@ export type WritingStyle = "normal" | "concise" | "formal" | "explanatory";
 
 export type ReadingFont = "serif" | "sans";
 
+export type WorkspaceMode = "chat" | "task";
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -36,12 +38,145 @@ export interface SearchSource {
 
 export interface SearchActivity {
   id: string;
-  kind: "search" | "scrape" | "devtools" | "graphiti" | "researcher";
+  kind:
+    | "search"
+    | "scrape"
+    | "devtools"
+    | "graphiti"
+    | "researcher"
+    | "skill"
+    | "file"
+    | "plugin"
+    | "verify"
+    | "plan";
   label: string;
-  status: "running" | "done";
+  status: "running" | "done" | "error";
   sources?: SearchSource[];
   screenshot?: string;
   detail?: string;
+  toolName?: string;
+}
+
+export type TaskStepStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "failed"
+  | "skipped";
+
+export interface TaskPlanStep {
+  id: string;
+  title: string;
+  description?: string;
+  toolOrSkill?: string;
+  status: TaskStepStatus;
+  note?: string;
+}
+
+export interface TaskPlan {
+  id: string;
+  title: string;
+  goal: string;
+  estimatedComplexity?: "ringan" | "menengah" | "kompleks";
+  steps: TaskPlanStep[];
+  createdAt: number;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  options?: string[];
+  allowCustom?: boolean;
+}
+
+export interface ClarificationRequest {
+  id: string;
+  title: string;
+  context?: string;
+  questions: ClarificationQuestion[];
+  status: "waiting" | "answered" | "skipped";
+  answers?: Record<string, string>;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  title: string;
+  summary: string;
+  plannedActions: string[];
+  skillsToInstall?: string[];
+  riskLevel?: "rendah" | "menengah" | "tinggi";
+  status: "pending" | "approved" | "revised" | "rejected";
+  userNote?: string;
+}
+
+export interface InstalledSkill {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  instructions?: string;
+  installedAt: string;
+  source: "catalog" | "self-authored" | "remote" | "user";
+  sourceUrl?: string;
+}
+
+export interface WorkspaceFileInfo {
+  path: string;
+  size: number;
+  language: string;
+  updatedAt: string;
+}
+
+export interface VerificationCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface VerificationResult {
+  passed: boolean;
+  summary: string;
+  checks: VerificationCheck[];
+  checkedAt: number;
+}
+
+export interface FinalTaskReport {
+  title: string;
+  summary: string;
+  deliverables: string[];
+  toolsUsed: string[];
+  skillsUsed: string[];
+  verificationPassed: boolean;
+  verificationSummary: string;
+  projectSlug?: string;
+  projectUrl?: string;
+  previewPath?: string;
+  nextSteps?: string[];
+}
+
+export interface TaskExecutionData {
+  taskId: string;
+  phase:
+    | "analyzing"
+    | "clarifying"
+    | "planning"
+    | "awaiting_approval"
+    | "executing"
+    | "verifying"
+    | "completed"
+    | "rejected"
+    | "error";
+  plan?: TaskPlan;
+  clarification?: ClarificationRequest;
+  approval?: ApprovalRequest;
+  installedSkills?: InstalledSkill[];
+  workspaceFiles?: WorkspaceFileInfo[];
+  previewEntryPath?: string;
+  projectSlug?: string;
+  projectUrl?: string;
+  previewPath?: string;
+  verification?: VerificationResult;
+  finalReport?: FinalTaskReport;
 }
 
 export interface ChatMessage {
@@ -57,11 +192,13 @@ export interface ChatMessage {
   isStreaming?: boolean;
   isError?: boolean;
   feedback?: "up" | "down" | null;
+  taskData?: TaskExecutionData;
 }
 
 export interface Conversation {
   id: string;
   title: string;
+  mode?: WorkspaceMode;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
@@ -74,6 +211,7 @@ export interface ArtifactItem {
   title: string;
   language: string;
   code: string;
+  previewUrl?: string;
 }
 
 export interface UserPreferences {

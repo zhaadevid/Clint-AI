@@ -14,6 +14,28 @@ export interface ModelCatalogItem {
 }
 
 export const BUILTIN_MODEL_ID = "gemini-3.5-flash-lite";
+export const DEEP_REASONING_MODEL_ID = "gemini-4-hydrogen";
+
+export const BUILTIN_MODELS: Array<{
+  id: string;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: BUILTIN_MODEL_ID,
+    label: "Clint Core",
+    description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
+  },
+  {
+    id: DEEP_REASONING_MODEL_ID,
+    label: "Clint 4 Hydrogen",
+    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
+  },
+];
+
+export function isBuiltinGeminiModel(modelId: string): boolean {
+  return BUILTIN_MODELS.some((m) => m.id === modelId);
+}
 
 export const FEATURED_CLINT_MODELS: Array<{
   id: string;
@@ -99,9 +121,9 @@ export function buildMergedModelCatalog(): {
     description: f.description,
   }));
 
-  const builtinItem: ModelCatalogItem = {
-    id: BUILTIN_MODEL_ID,
-    label: "Clint Core",
+  const builtinItems: ModelCatalogItem[] = BUILTIN_MODELS.map((b) => ({
+    id: b.id,
+    label: b.label,
     provider: "built-in",
     ownedBy: "core",
     vision: true,
@@ -111,10 +133,10 @@ export function buildMergedModelCatalog(): {
     featured: true,
     requiresKey: false,
     available: hasGeminiKey,
-    description: "Multimodal penuh (gambar, PDF, audio, video) dan penalaran cepat",
-  };
+    description: b.description,
+  }));
 
-  const models = [builtinItem, ...featuredItems];
+  const models = [...builtinItems, ...featuredItems];
 
   return {
     defaultModelId: BUILTIN_MODEL_ID,
@@ -132,6 +154,82 @@ export interface OpenAiToolSchema {
   };
 }
 
+function describeSchemaCompact(node: Record<string, unknown>): string {
+  const type = String(node.type || "any");
+  if (type === "array" && node.items && typeof node.items === "object") {
+    const items = node.items as Record<string, unknown>;
+    if (items.type === "object" && items.properties && typeof items.properties === "object") {
+      const propKeys = Object.keys(items.properties as Record<string, unknown>);
+      return `JSON array of objects with keys [${propKeys.join(", ")}]`;
+    }
+    return `JSON array of ${String(items.type || "string")}`;
+  }
+  if (type === "object") {
+    return "JSON object";
+  }
+  return type;
+}
+
+function sanitizeSchemaForXkiro(node: unknown, insideProperties = false): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => sanitizeSchemaForXkiro(item, false));
+  }
+  if (!node || typeof node !== "object") {
+    return node;
+  }
+
+  const record = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const enumVals = Array.isArray(record.enum) ? record.enum : null;
+  const origType = typeof record.type === "string" ? record.type : "";
+
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "enum") continue;
+    if (key === "properties" && value && typeof value === "object") {
+      const mappedProps: Record<string, unknown> = {};
+      for (const [propKey, propSchema] of Object.entries(
+        value as Record<string, unknown>
+      )) {
+        mappedProps[propKey] = sanitizeSchemaForXkiro(propSchema, true);
+      }
+      out.properties = mappedProps;
+      continue;
+    }
+    if (
+      insideProperties &&
+      (origType === "array" || origType === "object") &&
+      (key === "items" || key === "additionalProperties")
+    ) {
+      continue;
+    }
+    out[key] = sanitizeSchemaForXkiro(value, false);
+  }
+
+  if (insideProperties && origType && origType !== "string") {
+    const formatNote =
+      origType === "array"
+        ? `Return as a valid ${describeSchemaCompact(record)} string (e.g. [...]).`
+        : origType === "object"
+          ? "Return as a valid JSON object string (e.g. {...})."
+          : origType === "boolean"
+            ? 'Return "true" or "false".'
+            : `Return a ${origType} value.`;
+    out.type = "string";
+    const baseDesc = typeof out.description === "string" ? out.description.trim() : "";
+    out.description = baseDesc ? `${baseDesc} (${formatNote})` : formatNote;
+  }
+
+  if (enumVals && enumVals.length > 0) {
+    const formatted = enumVals.map((v) => JSON.stringify(v)).join(", ");
+    const baseDesc = typeof out.description === "string" ? out.description.trim() : "";
+    out.description = baseDesc
+      ? `${baseDesc} (Allowed values: ${formatted})`
+      : `Allowed values: ${formatted}`;
+  }
+
+  return out;
+}
+
 export function toOpenAiTools(
   chatTools: Array<{
     type: "function";
@@ -145,9 +243,131 @@ export function toOpenAiTools(
     function: {
       name: t.name,
       description: t.description,
-      parameters: t.parameters,
+      parameters: sanitizeSchemaForXkiro(t.parameters, false) as Record<string, unknown>,
     },
   }));
+}
+
+function cleanToolString(val: string): string {
+  return val
+    .replace(/<value#[a-zA-Z0-9_-]+>\s*/gi, "")
+    .replace(/<\/?value(?:#[a-zA-Z0-9_-]+)?>/gi, "")
+    .replace(/<\/?arg_value>/gi, "")
+    .trim();
+}
+
+function sanitizeToolValue(val: unknown): unknown {
+  if (typeof val === "string") {
+    return cleanToolString(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeToolValue(item));
+  }
+  if (val && typeof val === "object") {
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      cleaned[cleanToolString(k)] = sanitizeToolValue(v);
+    }
+    return cleaned;
+  }
+  return val;
+}
+
+function tryParseJsonLenient(raw: string): unknown {
+  let candidate = cleanToolString(raw);
+  const fenceMatch = candidate.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) {
+    candidate = fenceMatch[1].trim();
+  }
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    // Strip trailing commas before ] or }
+    const withoutTrailing = candidate.replace(/,\s*([}\]])/g, "$1");
+    try {
+      return JSON.parse(withoutTrailing);
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+export function parseSanitizedToolArgs(rawArgs: string): Record<string, unknown> {
+  if (!rawArgs || typeof rawArgs !== "string") return {};
+  const cleanedRaw = cleanToolString(rawArgs);
+  const parsed = tryParseJsonLenient(cleanedRaw);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return sanitizeToolValue(parsed) as Record<string, unknown>;
+  }
+  const firstBrace = cleanedRaw.indexOf("{");
+  const lastBrace = cleanedRaw.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const sliced = tryParseJsonLenient(cleanedRaw.slice(firstBrace, lastBrace + 1));
+    if (sliced && typeof sliced === "object" && !Array.isArray(sliced)) {
+      return sanitizeToolValue(sliced) as Record<string, unknown>;
+    }
+  }
+  return {};
+}
+
+export function parseStructuredArray<T = unknown>(val: unknown): T[] {
+  if (Array.isArray(val)) {
+    return val as T[];
+  }
+  if (typeof val === "string") {
+    const cleaned = cleanToolString(val);
+    if (!cleaned) return [];
+    const parsed = tryParseJsonLenient(cleaned);
+    if (Array.isArray(parsed)) {
+      return sanitizeToolValue(parsed) as T[];
+    }
+    const firstBracket = cleaned.indexOf("[");
+    const lastBracket = cleaned.lastIndexOf("]");
+    if (firstBracket >= 0 && lastBracket > firstBracket) {
+      const sliced = tryParseJsonLenient(cleaned.slice(firstBracket, lastBracket + 1));
+      if (Array.isArray(sliced)) {
+        return sanitizeToolValue(sliced) as T[];
+      }
+    }
+    // Fallback for newline/bullet-separated string lists
+    if (cleaned.includes("\n")) {
+      const lines = cleaned
+        .split("\n")
+        .map((l) => l.replace(/^[-*\d.)\s]+/, "").trim())
+        .filter(Boolean);
+      if (lines.length > 0) return lines as unknown as T[];
+    }
+    return [cleaned] as unknown as T[];
+  }
+  return [];
+}
+
+export function parseBooleanArg(val: unknown, fallback = false): boolean {
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const cleaned = cleanToolString(val).toLowerCase();
+    if (cleaned === "true" || cleaned === "1" || cleaned === "yes" || cleaned === "ya") {
+      return true;
+    }
+    if (cleaned === "false" || cleaned === "0" || cleaned === "no" || cleaned === "tidak") {
+      return false;
+    }
+  }
+  if (typeof val === "number") return val !== 0;
+  return fallback;
+}
+
+export function normalizeEnumValue<T extends string>(
+  raw: unknown,
+  allowed: readonly T[],
+  fallback: T
+): T {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = cleanToolString(raw).toLowerCase();
+  const exact = allowed.find((opt) => opt.toLowerCase() === cleaned);
+  if (exact) return exact;
+  const partial = allowed.find((opt) => cleaned.includes(opt.toLowerCase()));
+  return partial ?? fallback;
 }
 
 /**
@@ -204,5 +424,77 @@ export class ThinkTagSplitter {
       return { text: "", thought: rem };
     }
     return { text: rem, thought: "" };
+  }
+}
+
+/**
+ * Filters out upstream xKiro proxy "Could not execute tool(s):" messages anywhere in a streamed response
+ * without delaying normal streaming chunks.
+ */
+export class UpstreamToolErrorFilter {
+  private lineBuf = "";
+  public sawToolError = false;
+  public suppressedErrorText = "";
+
+  push(chunk: string): string {
+    if (!chunk) return "";
+    if (this.sawToolError) {
+      this.suppressedErrorText += chunk;
+      return "";
+    }
+    this.lineBuf += chunk;
+    let output = "";
+    const sigs = ["⚠️ Could not execute tool(s):", "Could not execute tool(s):"];
+
+    while (this.lineBuf.length > 0) {
+      const nlIdx = this.lineBuf.indexOf("\n");
+      if (nlIdx >= 0) {
+        const line = this.lineBuf.slice(0, nlIdx + 1);
+        const trimmed = line.trimStart();
+        if (sigs.some((s) => trimmed.startsWith(s))) {
+          this.sawToolError = true;
+          this.suppressedErrorText += this.lineBuf;
+          this.lineBuf = "";
+          return output;
+        }
+        output += line;
+        this.lineBuf = this.lineBuf.slice(nlIdx + 1);
+      } else {
+        const trimmed = this.lineBuf.trimStart();
+        if (sigs.some((s) => trimmed.startsWith(s))) {
+          this.sawToolError = true;
+          this.suppressedErrorText += this.lineBuf;
+          this.lineBuf = "";
+          return output;
+        }
+        const maybePrefix =
+          trimmed.length === 0 || sigs.some((s) => s.startsWith(trimmed));
+        if (maybePrefix) {
+          break;
+        }
+        output += this.lineBuf;
+        this.lineBuf = "";
+      }
+    }
+    return output;
+  }
+
+  flush(): string {
+    if (this.sawToolError) {
+      this.lineBuf = "";
+      return "";
+    }
+    const rem = this.lineBuf;
+    this.lineBuf = "";
+    const trimmed = rem.trimStart();
+    if (
+      trimmed.startsWith("⚠️ Could not execute tool(s):") ||
+      trimmed.startsWith("Could not execute tool(s):")
+    ) {
+      this.sawToolError = true;
+      this.suppressedErrorText += rem;
+      return "";
+    }
+    return rem;
   }
 }

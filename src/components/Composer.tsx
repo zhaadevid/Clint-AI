@@ -13,10 +13,21 @@ import {
   faSpinner,
   faChevronUp,
   faVideo,
+  faComments,
+  faLayerGroup,
 } from "@fortawesome/free-solid-svg-icons";
-import { AttachmentItem, ModelOption } from "../types/chat";
+import {
+  AttachmentItem,
+  InstalledSkill,
+  ModelOption,
+  WorkspaceMode,
+} from "../types/chat";
 
 interface ComposerProps {
+  mode: WorkspaceMode;
+  onChangeMode: (mode: WorkspaceMode) => void;
+  showModeTabs?: boolean;
+  installedSkills?: InstalledSkill[];
   value: string;
   onChange: (value: string) => void;
   attachments: AttachmentItem[];
@@ -87,6 +98,9 @@ function appendTranscript(base: string, addition: string): string {
 }
 
 export const Composer: React.FC<ComposerProps> = ({
+  mode,
+  onChangeMode,
+  showModeTabs = true,
   value,
   onChange,
   attachments,
@@ -100,7 +114,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSend,
   onStop,
   isGenerating,
-  placeholder = "Tanya apa saja kepada Claude...",
+  placeholder,
   autoFocus = false,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -537,12 +551,15 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const resolvedPlaceholder =
+    placeholder || (mode === "task" ? "Mode Tugas" : "Mode Obrolan");
+
   const activePlaceholder = isListening
     ? interimVoiceText ||
       "Mendengarkan suara Anda... (tekan mikrofon lagi untuk selesai)"
     : isPreparingAudio
       ? "Menganalisis suara..."
-      : placeholder;
+      : resolvedPlaceholder;
 
   const renderModelOptionButton = (m: ModelOption) => {
     const isSelected = m.id === selectedModel;
@@ -586,11 +603,73 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   return (
-    <div
-      ref={menuContainerRef}
-      className="relative w-full rounded-[22px] bg-[var(--claude-surface)] border border-[var(--claude-border)] focus-within:border-[#C7C2B6] dark:focus-within:border-[#595750] shadow-[0_2px_14px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)] transition-colors"
-    >
-      {/* Attachment Previews */}
+    <div ref={menuContainerRef} className="relative w-full">
+      {/* Centered Rounded Sliding-Pill Mode Tabs (shown before chat starts) */}
+      {showModeTabs && (
+        <div className="flex justify-center mb-3.5">
+          <div
+            role="tablist"
+            aria-label="Pilih mode obrolan atau tugas"
+            className="relative grid grid-cols-2 p-1 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)] shadow-[0_1px_4px_rgba(0,0,0,0.04)]"
+          >
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-[var(--claude-surface)] border border-[var(--claude-border)]/80 shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                mode === "task" ? "translate-x-full" : "translate-x-0"
+              }`}
+            />
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "chat"}
+              disabled={isGenerating}
+              onClick={() => onChangeMode("chat")}
+              className={`relative z-10 inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                mode === "chat"
+                  ? "text-[var(--claude-text)]"
+                  : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
+              } disabled:opacity-60`}
+            >
+              <FontAwesomeIcon
+                icon={faComments}
+                className={`text-[12px] transition-colors duration-200 ${
+                  mode === "chat"
+                    ? "text-[var(--claude-accent)]"
+                    : "text-[var(--claude-text-muted)]"
+                }`}
+              />
+              <span>Obrolan</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "task"}
+              disabled={isGenerating}
+              onClick={() => onChangeMode("task")}
+              className={`relative z-10 inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                mode === "task"
+                  ? "text-[var(--claude-text)]"
+                  : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
+              } disabled:opacity-60`}
+            >
+              <FontAwesomeIcon
+                icon={faLayerGroup}
+                className={`text-[12px] transition-colors duration-200 ${
+                  mode === "task"
+                    ? "text-[var(--claude-accent)]"
+                    : "text-[var(--claude-text-muted)]"
+                }`}
+              />
+              <span>Tugas</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="relative w-full rounded-[22px] bg-[var(--claude-surface)] border border-[var(--claude-border)] focus-within:border-[#C7C2B6] dark:focus-within:border-[#595750] shadow-[0_2px_14px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)] transition-colors">
+        {/* Attachment Previews */}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-2 px-4 pt-3.5 pb-1">
           {attachments.map((att) => (
@@ -767,18 +846,14 @@ export const Composer: React.FC<ComposerProps> = ({
             </button>
           )}
 
-          {/* Upward Model Selection Trigger */}
+          {/* Upward Model Selection Trigger (compact & transparent) */}
           <button
             type="button"
             onClick={() => {
               setMenuOpen(false);
               setModelMenuOpen((prev) => !prev);
             }}
-            className={`h-8 px-2.5 flex items-center gap-1.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap max-w-[165px] sm:max-w-[230px] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-              modelMenuOpen
-                ? "bg-[var(--claude-hover)] text-[var(--claude-text)]"
-                : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
-            }`}
+            className="h-7 px-1.5 flex items-center gap-1 rounded-md bg-transparent text-[12px] font-medium text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors whitespace-nowrap max-w-[165px] sm:max-w-[230px] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
             title="Pilih model AI"
             aria-label="Pilih model AI"
             aria-expanded={modelMenuOpen}
@@ -789,7 +864,7 @@ export const Composer: React.FC<ComposerProps> = ({
             </span>
             <FontAwesomeIcon
               icon={faChevronUp}
-              className={`text-[10px] shrink-0 transition-transform duration-200 ${
+              className={`text-[9.5px] shrink-0 transition-transform duration-200 ${
                 modelMenuOpen ? "rotate-180" : "rotate-0"
               }`}
             />
@@ -799,7 +874,7 @@ export const Composer: React.FC<ComposerProps> = ({
         {/* Upward Model Selection Popover anchored just above the bottom toolbar */}
         {modelMenuOpen && (
           <div
-            className="absolute bottom-full left-2.5 w-60 sm:w-64 max-w-[calc(100%-1.25rem)] mb-1.5 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-xl z-40 overflow-hidden flex flex-col max-h-[min(42vh,280px)]"
+            className="absolute bottom-full left-2.5 w-60 sm:w-64 max-w-[calc(100%-1.25rem)] mb-1.5 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-xl z-40 overflow-hidden flex flex-col max-h-[min(34vh,210px)]"
             role="listbox"
             aria-label="Daftar model AI"
           >
@@ -915,6 +990,7 @@ export const Composer: React.FC<ComposerProps> = ({
           {voiceError}
         </div>
       )}
+      </div>
     </div>
   );
 };

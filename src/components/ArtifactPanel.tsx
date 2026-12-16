@@ -20,13 +20,14 @@ interface ArtifactPanelProps {
   onClose: () => void;
 }
 
-function supportsPreview(lang: string): boolean {
-  const l = lang.toLowerCase();
+function supportsPreview(artifact: ArtifactItem): boolean {
+  if (artifact.previewUrl) return true;
+  const l = artifact.language.toLowerCase();
   return ["html", "htm", "svg", "markdown", "md"].includes(l);
 }
 
 export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose }) => {
-  const canPreview = supportsPreview(artifact.language);
+  const canPreview = supportsPreview(artifact);
   const [tab, setTab] = useState<"preview" | "code">(canPreview ? "preview" : "code");
   const [copied, setCopied] = useState(false);
 
@@ -137,7 +138,14 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
 
       <div className="flex-1 overflow-auto">
         {activeTab === "preview" && canPreview ? (
-          artifact.language.toLowerCase() === "markdown" ||
+          artifact.previewUrl ? (
+            <iframe
+              title={artifact.title}
+              sandbox="allow-scripts allow-forms allow-same-origin"
+              src={artifact.previewUrl}
+              className="w-full h-full bg-white border-0"
+            />
+          ) : artifact.language.toLowerCase() === "markdown" ||
           artifact.language.toLowerCase() === "md" ? (
             <div className="p-6 prose-sm max-w-none font-serif text-[16px] leading-[1.7] text-[var(--claude-text)] space-y-3">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>

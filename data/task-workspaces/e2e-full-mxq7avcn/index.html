@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="id" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ProjectPulse — Dashboard Manajemen Proyek & Keuangan</title>
+    <link rel="stylesheet" href="styles.css">
+    <!-- Google Fonts & FontAwesome -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body class="bg-slate-900 text-slate-100 font-sans antialiased min-h-screen flex flex-col">
+
+    <!-- App Container -->
+    <div class="flex h-screen overflow-hidden">
+        
+        <!-- Sidebar Navigation -->
+        <aside id="sidebar" class="w-64 bg-slate-800 border-r border-slate-700/60 flex flex-col transition-all duration-300 z-30 md:relative absolute inset-y-0 left-0 -translate-x-full md:translate-x-0">
+            <div class="p-6 flex items-center justify-between border-b border-slate-700/60">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-500 to-violet-500 flex items-center justify-center shadow-lg shadow-indigo-500/30 text-white font-bold text-xl">
+                        <i class="fa-solid fa-bolt-lightning"></i>
+                    </div>
+                    <div>
+                        <h1 class="font-extrabold text-lg bg-gradient-to-r from-white to-slate-300 bg-clip-text text-transparent">ProjectPulse</h1>
+                        <p class="text-xs text-slate-400">Enterprise Suite</p>
+                    </div>
+                </div>
+                <button id="closeSidebar" class="md:hidden text-slate-400 hover:text-white">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <!-- Navigation Links -->
+            <nav class="flex-1 p-4 space-y-1.5 overflow-y-auto">
+                <a href="#overview" data-tab="overview" class="nav-link flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all active-nav">
+                    <i class="fa-solid fa-chart-pie w-5 text-center"></i>
+                    <span>Overview</span>
+                </a>
+                <a href="#projects" data-tab="projects" class="nav-link flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-700/40 transition-all">
+                    <i class="fa-solid fa-folder-kanban w-5 text-center"></i>
+                    <span>Proyek & Tugas</span>
+                </a>
+                <a href="#finances" data-tab="finances" class="nav-link flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-700/40 transition-all">
+                    <i class="fa-solid fa-wallet w-5 text-center"></i>
+                    <span>Keuangan</span>
+                </a>
+                <a href="#team" data-tab="team" class="nav-link flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-700/40 transition-all">
+                    <i class="fa-solid fa-users w-5 text-center"></i>
+                    <span>Tim & Kinerja</span>
+                </a>
+                <a href="#settings" data-tab="settings" class="nav-link flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-700/40 transition-all">
+                    <i class="fa-solid fa-gear w-5 text-center"></i>
+                    <span>Pengaturan</span>
+                </a>
+            </nav>
+
+            <!-- Workspace Status Footer in Sidebar -->
+            <div class="p-4 m-4 rounded-xl bg-slate-900/60 border border-slate-700/40">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-xs font-medium text-slate-400">Penyimpanan</span>
+                    <span id="storageBadge" class="text-xs font-bold text-emerald-400">Lokal Aktif</span>
+                </div>
+                <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                    <div class="bg-indigo-500 h-1.5 rounded-full" style="width: 45%"></div>
+                </div>
+                <div class="mt-3 flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <div class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
+                        <span class="text-xs text-slate-300">Online Sync</span>
+                    </div>
+                    <button id="resetDataBtn" title="Reset Data Demo" class="text-xs text-slate-400 hover:text-rose-400 transition-colors">
+                        <i class="fa-solid fa-rotate-right"></i>
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Content Area -->
+        <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
+            
+            <!-- Top Header -->
+            <header class="h-20 bg-slate-800/80 backdrop-blur-md border-b border-slate-700/60 px-6 flex items-center justify-between z-20">
+                <div class="flex items-center gap-4">
+                    <button id="openSidebar" class="md:hidden text-slate-300 hover:text-white p-2">
+                        <i class="fa-solid fa-bars text-lg"></i>
+                    </button>
+                    <div>
+                        <h2 id="pageTitle" class="text-xl font-bold text-white tracking-tight">Overview Dashboard</h2>
+                        <p id="pageSubtitle" class="text-xs text-slate-400">Ringkasan kinerja proyek dan metrik keuangan perusahaan.</p>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-3">
+                    <!-- Quick Search -->
+                    <div class="hidden sm:flex items-center bg-slate-900/60 border border-slate-700/60 rounded-xl px-3 py-2 w-64 focus-within:border-indigo-500 transition-all">
+                        <i class="fa-solid fa-magnifying-glass text-slate-400 mr-2 text-sm"></i>
+                        <input type="text" id="globalSearch" placeholder="Cari proyek, tugas, transaksi..." class="bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none w-full">
+                    </div>
+
+                    <!-- Notification Button -->
+                    <div class="relative">
+                        <button id="notifBtn" class="w-10 h-10 rounded-xl bg-slate-900/60 border border-slate-700/60 flex items-center justify-center text-slate-300 hover:text-white hover:border-slate-600 transition-all relative">
+                            <i class="fa-regular fa-bell"></i>
+                            <span class="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500"></span>
+                        </button>
+                        <!-- Notification Dropdown -->
+                        <div id="notifDropdown" class="hidden absolute right-0 mt-3 w-80 bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl p-4 z-50">
+                            <div class="flex items-center justify-between pb-3 border-b border-slate-700">
+                                <h3 class="font-bold text-sm text-white">Notifikasi Terbaru</h3>
+                                <span class="text-xs text-indigo-400 cursor-pointer hover:underline">Tandai dibaca</span>
+                            </div>
+                            <div class="py-3 space-y-3 max-h-64 overflow-y-auto" id="notifList">
+                                <div class="flex gap-3 text-xs">
+                                    <div class="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center flex-shrink-0">
+                                        <i class="fa-solid fa-check"></i>
+                                    </div>
+                                    <div>
+                                        <p class="font-semibold text-white">Milestone Selesai</p>
+                                        <p class="text-slate-400">Proyek Redesign UI selesai tahap Alpha testing.</p>
+                                        <span class="text-[10px] text-slate-500 mt-1 block">10 menit lalu</span>
+                                    </div>
+                                </div>
+                                <div class="flex gap-3 text-xs">
+                                    <div class="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center flex-shrink-0">
+                                        <i class="fa-solid fa-wallet"></i>
+                                    </div>
+                                    <div>
+                                        <p class="font-semibold text-white">Pembayaran Masuk</p>
+                                        <p class="text-slate-400">Invoice #INV-2026-089 telah lunas.</p>
+                                        <span class="text-[10px] text-slate-500 mt-1 block">1 jam lalu</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- User Profile Avatar -->
+                    <div class="flex items-center gap-3 pl-2 border-l border-slate-700/60">
+                        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-600 flex items-center justify-center text-white font-bold text-sm shadow-md">
+                            <span>RA</span>
+                        </div>
+                        <div class="hidden lg:block text-left">
+                            <p class="text-sm font-bold text-white leading-tight">Rian Aditya</p>
+                            <p class="text-xs text-slate-400">Lead Project Manager</p>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <!-- Scrollable Viewport -->
+            <main class="flex-1 overflow-y-auto p-6 md:p-8 space-y-8 bg-slate-900">
+
+                <!-- TAB 1: OVERVIEW -->
+                <section id="tab-overview" class="tab-content space-y-8">
+                    <!-- Metric Cards Grid -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                        <!-- Card 1 -->
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-5 relative overflow-hidden group hover:border-slate-600 transition-all">
+                            <div class="flex items-center justify-between mb-4">
+                                <div class="w-12 h-12 rounded-xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center text-xl font-bold">
+                                    <i class="fa-solid fa-folder-open"></i>
+                                </div>
+                                <span class="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full flex items-center gap-1">
+                                    <i class="fa-solid fa-arrow-up text-[10px]"></i> +12%
+                                </span>
+                            </div>
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Total Proyek Aktif</p>
+                            <h3 id="statTotalProjects" class="text-3xl font-extrabold text-white mt-1">12</h3>
+                            <div class="mt-3 text-xs text-slate-400 flex items-center gap-1.5">
+                                <span class="text-indigo-400 font-bold">8 Proyek</span> dalam deadline ketat
+                            </div>
+                        </div>
+
+                        <!-- Card 2 -->
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-5 relative overflow-hidden group hover:border-slate-600 transition-all">
+                            <div class="flex items-center justify-between mb-4">
+                                <div class="w-12 h-12 rounded-xl bg-violet-500/10 text-violet-400 flex items-center justify-center text-xl font-bold">
+                                    <i class="fa-solid fa-wallet"></i>
+                                </div>
+                                <span class="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full flex items-center gap-1">
+                                    <i class="fa-solid fa-arrow-up text-[10px]"></i> +18.4%
+                                </span>
+                            </div>
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Pendapatan Bulan Ini</p>
+                            <h3 id="statRevenue" class="text-3xl font-extrabold text-white mt-1">Rp 145.8 Jt</h3>
+                            <div class="mt-3 text-xs text-slate-400 flex items-center gap-1.5">
+                                Target: <span class="text-white font-bold">Rp 150 Jt</span>
+                            </div>
+                        </div>
+
+                        <!-- Card 3 -->
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-5 relative overflow-hidden group hover:border-slate-600 transition-all">
+                            <div class="flex items-center justify-between mb-4">
+                                <div class="w-12 h-12 rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center text-xl font-bold">
+                                    <i class="fa-solid fa-list-check"></i>
+                                </div>
+                                <span class="text-xs font-bold text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full flex items-center gap-1">
+                                    <i class="fa-solid fa-clock text-[10px]"></i> 74%
+                                </span>
+                            </div>
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Tugas Selesai</p>
+                            <h3 id="statTasksDone" class="text-3xl font-extrabold text-white mt-1">48 / 65</h3>
+                            <div class="mt-3 text-xs text-slate-400 flex items-center gap-1.5">
+                                <span class="text-amber-400 font-bold">17 tugas</span> pending
+                            </div>
+                        </div>
+
+                        <!-- Card 4 -->
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-5 relative overflow-hidden group hover:border-slate-600 transition-all">
+                            <div class="flex items-center justify-between mb-4">
+                                <div class="w-12 h-12 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center text-xl font-bold">
+                                    <i class="fa-solid fa-chart-line"></i>
+                                </div>
+                                <span class="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full flex items-center gap-1">
+                                    <i class="fa-solid fa-shield-halved text-[10px]"></i> Sehat
+                                </span>
+                            </div>
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Margin Laba Bersih</p>
+                            <h3 id="statMargin" class="text-3xl font-extrabold text-white mt-1">34.2%</h3>
+                            <div class="mt-3 text-xs text-slate-400 flex items-center gap-1.5">
+                                Efisiensi biaya operasional
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Charts & Quick Overview Row -->
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Main Financial Chart Simulator -->
+                        <div class="lg:col-span-2 bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6 flex flex-col justify-between">
+                            <div class="flex items-center justify-between mb-6">
+                                <div>
+                                    <h3 class="font-bold text-lg text-white">Arus Kas & Kinerja Keuangan</h3>
+                                    <p class="text-xs text-slate-400">Perbandingan Pendapatan vs Pengeluaran 6 Bulan Terakhir</p>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <button class="px-3 py-1.5 rounded-lg bg-slate-700 text-xs font-semibold text-white hover:bg-slate-600 transition-all">Bulanan</button>
+                                    <button class="px-3 py-1.5 rounded-lg bg-slate-900/60 text-xs font-semibold text-slate-400 hover:text-white transition-all">Tahunan</button>
+                                </div>
+                            </div>
+                            <!-- Visual Bar Chart Representation -->
+                            <div class="h-64 flex items-end justify-between gap-3 pt-6 pb-2 px-2 border-b border-slate-700/60" id="financialChartBars">
+                                <!-- Injected dynamically by app.js -->
+                            </div>
+                            <div class="flex items-center justify-between mt-4 text-xs text-slate-400">
+                                <div class="flex items-center gap-4">
+                                    <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-indigo-500"></span> Pendapatan</div>
+                                    <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-violet-400"></span> Pengeluaran</div>
+                                </div>
+                                <span class="font-semibold text-emerald-400"><i class="fa-solid fa-arrow-trend-up"></i> Cashflow Positif</span>
+                            </div>
+                        </div>
+
+                        <!-- Project Status Breakdown -->
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6 flex flex-col justify-between">
+                            <div>
+                                <h3 class="font-bold text-lg text-white mb-1">Status Proyek</h3>
+                                <p class="text-xs text-slate-400 mb-6">Distribusi fase pengerjaan saat ini</p>
+                            </div>
+                            <div class="space-y-4 my-auto">
+                                <div>
+                                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                                        <span class="text-slate-300">Perencanaan & Riset</span>
+                                        <span class="text-indigo-400">25% (3 Proyek)</span>
+                                    </div>
+                                    <div class="w-full bg-slate-700 rounded-full h-2 overflow-hidden">
+                                        <div class="bg-indigo-500 h-2 rounded-full" style="width: 25%"></div>
+                                    </div>
+                                </div>
+                                <div>
+                                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                                        <span class="text-slate-300">Pengembangan Aktif</span>
+                                        <span class="text-violet-400">50% (6 Proyek)</span>
+                                    </div>
+                                    <div class="w-full bg-slate-700 rounded-full h-2 overflow-hidden">
+                                        <div class="bg-violet-500 h-2 rounded-full" style="width: 50%"></div>
+                                    </div>
+                                </div>
+                                <div>
+                                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                                        <span class="text-slate-300">Testing & QA</span>
+                                        <span class="text-amber-400">15% (2 Proyek)</span>
+                                    </div>
+                                    <div class="w-full bg-slate-700 rounded-full h-2 overflow-hidden">
+                                        <div class="bg-amber-500 h-2 rounded-full" style="width: 15%"></div>
+                                    </div>
+                                </div>
+                                <div>
+                                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                                        <span class="text-slate-300">Selesai / Deployment</span>
+                                        <span class="text-emerald-400">10% (1 Proyek)</span>
+                                    </div>
+                                    <div class="w-full bg-slate-700 rounded-full h-2 overflow-hidden">
+                                        <div class="bg-emerald-500 h-2 rounded-full" style="width: 10%"></div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="mt-6 pt-4 border-t border-slate-700/65 flex justify-between items-center text-xs">
+                                <span class="text-slate-400">Total Alokasi Tim</span>
+                                <span class="font-bold text-white">24 Anggota</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Recent Projects Table Preview -->
+                    <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6">
+                        <div class="flex items-center justify-between mb-6">
+                            <div>
+                                <h3 class="font-bold text-lg text-white">Proyek Prioritas Tinggi</h3>
+                                <p class="text-xs text-slate-400">Daftar proyek aktif dengan tenggat waktu terdekat</p>
+                            </div>
+                            <button onclick="switchTab('projects')" class="text-xs font-bold text-indigo-400 hover:underline flex items-center gap-1">
+                                Lihat Semua <i class="fa-solid fa-arrow-right"></i>
+                            </button>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead>
+                                    <tr class="border-b border-slate-700 text-xs font-bold text-slate-400 uppercase tracking-wider">
+                                        <th class="py-3 px-4">Nama Proyek</th>
+                                        <th class="py-3 px-4">Klien</th>
+                                        <th class="py-3 px-4">Deadline</th>
+                                        <th class="py-3 px-4">Progress</th>
+                                        <th class="py-3 px-4">Status</th>
+                                        <th class="py-3 px-4 text-right">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="overviewProjectsTable" class="text-sm divide-y divide-slate-700/50">
+                                    <!-- Injected by app.js -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 2: PROJECTS & TASKS -->
+                <section id="tab-projects" class="tab-content hidden space-y-8">
+                    <!-- Action Header -->
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                            <h3 class="text-xl font-bold text-white">Manajemen Proyek & Tugas</h3>
+                            <p class="text-xs text-slate-400">Kelola daftar proyek perusahaan dan breakdown tugas harian tim.</p>
+                        </div>
+                        <button id="openNewProjectModal" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-semibold text-sm text-white shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition-all">
+                            <i class="fa-solid fa-plus"></i> Tambah Proyek Baru
+                        </button>
+                    </div>
+
+                    <!-- Project Cards Grid -->
+                    <div id="projectsGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        <!-- Injected by app.js -->
+                    </div>
+
+                    <!-- Task Board Section -->
+                    <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6 mt-8">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+                            <div>
+                                <h4 class="font-bold text-lg text-white">Board Tugas Tim</h4>
+                                <p class="text-xs text-slate-400">Pantau progres pekerjaan secara real-time</p>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <select id="projectFilterSelect" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500">
+                                    <option value="all">Semua Proyek</option>
+                                </select>
+                                <button id="openNewTaskModal" class="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 font-semibold text-xs text-white flex items-center gap-2 transition-all">
+                                    <i class="fa-solid fa-plus"></i> Tugas Baru
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Kanban Columns -->
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                            <!-- To Do Column -->
+                            <div class="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col">
+                                <div class="flex items-center justify-between pb-3 border-b border-slate-700/60 mb-4">
+                                    <span class="font-bold text-xs uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-slate-500"></span> Belum Mulai (<span id="countTodo">0</span>)
+                                    </span>
+                                    <i class="fa-solid fa-ellipsis text-slate-500"></i>
+                                </div>
+                                <div id="kanbanTodo" class="space-y-3 flex-1 min-h-[200px]">
+                                    <!-- Tasks -->
+                                </div>
+                            </div>
+
+                            <!-- In Progress Column -->
+                            <div class="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col">
+                                <div class="flex items-center justify-between pb-3 border-b border-slate-700/60 mb-4">
+                                    <span class="font-bold text-xs uppercase tracking-wider text-indigo-400 flex items-center gap-2">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> Sedang Dikerjakan (<span id="countInProgress">0</span>)
+                                    </span>
+                                    <i class="fa-solid fa-ellipsis text-slate-500"></i>
+                                </div>
+                                <div id="kanbanInProgress" class="space-y-3 flex-1 min-h-[200px]">
+                                    <!-- Tasks -->
+                                </div>
+                            </div>
+
+                            <!-- Done Column -->
+                            <div class="bg-slate-900/60 border border-slate-700/60 rounded-xl p-4 flex flex-col">
+                                <div class="flex items-center justify-between pb-3 border-b border-slate-700/60 mb-4">
+                                    <span class="font-bold text-xs uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Selesai (<span id="countDone">0</span>)
+                                    </span>
+                                    <i class="fa-solid fa-ellipsis text-slate-500"></i>
+                                </div>
+                                <div id="kanbanDone" class="space-y-3 flex-1 min-h-[200px]">
+                                    <!-- Tasks -->
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 3: FINANCES -->
+                <section id="tab-finances" class="tab-content hidden space-y-8">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                            <h3 class="text-xl font-bold text-white">Manajemen Keuangan Perusahaan</h3>
+                            <p class="text-xs text-slate-400">Catat pemasukan, pengeluaran, dan pantau kesehatan finansial proyek.</p>
+                        </div>
+                        <button id="openNewTransactionModal" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-semibold text-sm text-white shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition-all">
+                            <i class="fa-solid fa-plus"></i> Catat Transaksi
+                        </button>
+                    </div>
+
+                    <!-- Financial Summary Cards -->
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6">
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Total Saldo Kas</p>
+                            <h3 id="finTotalBalance" class="text-3xl font-extrabold text-white mt-2">Rp 482.5 Jt</h3>
+                            <p class="text-xs text-emerald-400 mt-2 flex items-center gap-1"><i class="fa-solid fa-circle-check"></i> Likuiditas aman untuk 6 bulan</p>
+                        </div>
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6">
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Total Pemasukan (YTD)</p>
+                            <h3 id="finTotalIncome" class="text-3xl font-extrabold text-emerald-400 mt-2">Rp 1.28 Miliar</h3>
+                            <p class="text-xs text-slate-400 mt-2">Dari 14 klien korporat</p>
+                        </div>
+                        <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6">
+                            <p class="text-slate-400 text-xs font-semibold uppercase tracking-wider">Total Pengeluaran (YTD)</p>
+                            <h3 id="finTotalExpense" class="text-3xl font-extrabold text-rose-400 mt-2">Rp 845.2 Jt</h3>
+                            <p class="text-xs text-slate-400 mt-2">Termasuk gaji & operasional</p>
+                        </div>
+                    </div>
+
+                    <!-- Transactions Table -->
+                    <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6">
+                        <div class="flex items-center justify-between mb-6">
+                            <div>
+                                <h4 class="font-bold text-lg text-white">Riwayat Transaksi Keuangan</h4>
+                                <p class="text-xs text-slate-400">Daftar arus kas masuk dan keluar secara kronologis</p>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <select id="filterTransactionType" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none">
+                                    <option value="all">Semua Tipe</option>
+                                    <option value="income">Pemasukan</option>
+                                    <option value="expense">Pengeluaran</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead>
+                                    <tr class="border-b border-slate-700 text-xs font-bold text-slate-400 uppercase tracking-wider">
+                                        <th class="py-3 px-4">Tanggal</th>
+                                        <th class="py-3 px-4">Keterangan</th>
+                                        <th class="py-3 px-4">Kategori</th>
+                                        <th class="py-3 px-4">Tipe</th>
+                                        <th class="py-3 px-4 text-right">Nominal</th>
+                                        <th class="py-3 px-4 text-center">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="transactionsTableBody" class="text-sm divide-y divide-slate-700/50">
+                                    <!-- Injected by app.js -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 4: TEAM -->
+                <section id="tab-team" class="tab-content hidden space-y-8">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                            <h3 class="text-xl font-bold text-white">Tim & Kinerja Anggota</h3>
+                            <p class="text-xs text-slate-400">Daftar anggota tim, beban kerja, dan efisiensi penyelesaian tugas.</p>
+                        </div>
+                        <button id="openNewMemberModal" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-semibold text-sm text-white shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition-all">
+                            <i class="fa-solid fa-user-plus"></i> Tambah Anggota
+                        </button>
+                    </div>
+
+                    <!-- Team Grid -->
+                    <div id="teamGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                        <!-- Injected by app.js -->
+                    </div>
+                </section>
+
+                <!-- TAB 5: SETTINGS -->
+                <section id="tab-settings" class="tab-content hidden space-y-8">
+                    <div class="bg-slate-800/80 border border-slate-700/60 rounded-2xl p-6 max-w-2xl">
+                        <h3 class="text-xl font-bold text-white mb-2">Pengaturan Workspace</h3>
+                        <p class="text-xs text-slate-400 mb-6">Konfigurasi preferensi aplikasi dan manajemen data lokal.</p>
+                        
+                        <div class="space-y-6">
+                            <div class="flex items-center justify-between py-4 border-b border-slate-700">
+                                <div>
+                                    <p class="font-semibold text-sm text-white">Mode Gelap (Dark Mode)</p>
+                                    <p class="text-xs text-slate-400">Antarmuka gelap dioptimalkan untuk produktivitas.</p>
+                                </div>
+                                <span class="px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-400 text-xs font-bold">Aktif</span>
+                            </div>
+
+                            <div class="flex items-center justify-between py-4 border-b border-slate-700">
+                                <div>
+                                    <p class="font-semibold text-sm text-white">Penyimpanan Lokal (LocalStorage)</p>
+                                    <p class="text-xs text-slate-400">Semua perubahan disimpan otomatis di browser Anda.</p>
+                                </div>
+                                <button onclick="localStorage.clear(); location.reload();" class="px-4 py-2 rounded-xl bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 text-xs font-bold transition-all">
+                                    Reset Semua Data
+                                </button>
+                            </div>
+
+                            <div class="flex items-center justify-between py-4">
+                                <div>
+                                    <p class="font-semibold text-sm text-white">Versi Aplikasi</p>
+                                    <p class="text-xs text-slate-400">ProjectPulse Enterprise v2.4.0 (Stable)</p>
+                                </div>
+                                <span class="text-xs text-slate-400 font-mono">Build 2026.Q2</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+            </main>
+        </div>
+    </div>
+
+    <!-- MODALS -->
+
+    <!-- New Project Modal -->
+    <div id="modalNewProject" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
+        <div class="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl">
+            <div class="flex items-center justify-between pb-4 border-b border-slate-700 mb-6">
+                <h3 class="font-bold text-lg text-white">Tambah Proyek Baru</h3>
+                <button onclick="closeModal('modalNewProject')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <form id="formNewProject" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-300 mb-1">Nama Proyek</label>
+                    <input type="text" id="projName" required placeholder="Contoh: SuperApp Redesign" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Klien</label>
+                        <input type="text" id="projClient" required placeholder="PT Maju Bersama" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Deadline</label>
+                        <input type="date" id="projDeadline" required class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Anggaran (Rp)</label>
+                        <input type="number" id="projBudget" required placeholder="50000000" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Fase / Status</label>
+                        <select id="projStatus" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                            <option value="Perencanaan">Perencanaan</option>
+                            <option value="Pengembangan">Pengembangan</option>
+                            <option value="Testing">Testing</option>
+                            <option value="Selesai">Selesai</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex justify-end gap-3 pt-4 border-t border-slate-700 mt-6">
+                    <button type="button" onclick="closeModal('modalNewProject')" class="px-5 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold text-white transition-all">Batal</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-600/30 transition-all">Simpan Proyek</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- New Task Modal -->
+    <div id="modalNewTask" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
+        <div class="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl">
+            <div class="flex items-center justify-between pb-4 border-b border-slate-700 mb-6">
+                <h3 class="font-bold text-lg text-white">Tambah Tugas Baru</h3>
+                <button onclick="closeModal('modalNewTask')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <form id="formNewTask" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-300 mb-1">Judul Tugas</label>
+                    <input type="text" id="taskTitle" required placeholder="Contoh: Setup Database PostgreSQL" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Proyek Terkait</label>
+                        <select id="taskProject" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                            <!-- Options injected -->
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Status Kanban</label>
+                        <select id="taskStatus" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                            <option value="todo">Belum Mulai</option>
+                            <option value="in_progress">Sedang Dikerjakan</option>
+                            <option value="done">Selesai</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Penanggung Jawab</label>
+                        <input type="text" id="taskAssignee" required placeholder="Rian Aditya" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Prioritas</label>
+                        <select id="taskPriority" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                            <option value="Tinggi">Tinggi</option>
+                            <option value="Sedang">Sedang</option>
+                            <option value="Rendah">Rendah</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex justify-end gap-3 pt-4 border-t border-slate-700 mt-6">
+                    <button type="button" onclick="closeModal('modalNewTask')" class="px-5 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold text-white transition-all">Batal</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-600/30 transition-all">Simpan Tugas</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- New Transaction Modal -->
+    <div id="modalNewTransaction" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm hidden items-center justify-center z-50 p-4">
+        <div class="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl">
+            <div class="flex items-center justify-between pb-4 border-b border-slate-700 mb-6">
+                <h3 class="font-bold text-lg text-white">Catat Transaksi Keuangan</h3>
+                <button onclick="closeModal('modalNewTransaction')" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <form id="formNewTransaction" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-300 mb-1">Keterangan Transaksi</label>
+                    <input type="text" id="trxDesc" required placeholder="Contoh: Pembayaran Termin 1 Klien X" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Tipe</label>
+                        <select id="trxType" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                            <option value="income">Pemasukan</option>
+                            <option value="expense">Pengeluaran</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Nominal (Rp)</label>
+                        <input type="number" id="trxAmount" required placeholder="15000000" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Kategori</label>
+                        <input type="text" id="trxCategory" required placeholder="Contoh: Klien / Operasional" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Tanggal</label>
+                        <input type="date" id="trxDate" required class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                    </div>
+                </div>
+                <div class="flex justify-end gap-3 pt-4 border-t border-slate-700 mt-6">
+                    <button type="button" onclick="closeModal('modalNewTransaction')" class="px-5 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold text-white transition-all">Batal</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-600/30 transition-all">Simpan Transaksi</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- JavaScript Application -->
+    <script src="app.js"></script>
+</body>
+</html>

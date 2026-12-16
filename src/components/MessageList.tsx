@@ -19,14 +19,22 @@ import {
   faBookOpen,
   faMicrophone,
   faVideo,
+  faPuzzlePiece,
+  faFileCode,
+  faScrewdriverWrench,
+  faShieldHalved,
+  faListCheck,
+  faWandMagicSparkles,
 } from "@fortawesome/free-solid-svg-icons";
 import {
   ArtifactItem,
   ChatMessage,
   ReadingFont,
   SearchActivity,
+  WorkspaceFileInfo,
 } from "../types/chat";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { TaskAgentCards } from "./TaskAgentCards";
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -35,6 +43,20 @@ interface MessageListProps {
   onEditUserMessage: (messageId: string, newContent: string) => void;
   onFeedback: (messageId: string, feedback: "up" | "down" | null) => void;
   onOpenArtifact: (artifact: ArtifactItem) => void;
+  onSubmitClarification?: (
+    taskId: string,
+    clarificationId: string,
+    answers: Record<string, string>,
+    skipped?: boolean
+  ) => void;
+  onRespondApproval?: (
+    taskId: string,
+    approvalId: string,
+    decision: "approved" | "revised" | "rejected",
+    note?: string
+  ) => void;
+  onOpenWorkspaceFile?: (taskId: string, file: WorkspaceFileInfo) => void;
+  onOpenWorkspacePreview?: (taskId: string, entryPath: string) => void;
   isGenerating: boolean;
 }
 
@@ -79,6 +101,16 @@ function getActivityIcon(kind: SearchActivity["kind"]) {
       return faDiagramProject;
     case "researcher":
       return faBookOpen;
+    case "skill":
+      return faPuzzlePiece;
+    case "file":
+      return faFileCode;
+    case "plugin":
+      return faScrewdriverWrench;
+    case "verify":
+      return faShieldHalved;
+    case "plan":
+      return faListCheck;
     case "search":
     default:
       return faMagnifyingGlass;
@@ -157,6 +189,7 @@ const SmoothStreamingContent: React.FC<SmoothStreamingContentProps> = ({
 interface ThinkingBubbleProps {
   thought?: string;
   activities?: SearchActivity[];
+  isTaskMode?: boolean;
   createdAt: number;
   thinkingDurationMs?: number;
   isMessageStreaming: boolean;
@@ -167,9 +200,50 @@ interface ThinkingBubbleProps {
   onOpenArtifact: (artifact: ArtifactItem) => void;
 }
 
+function cleanThoughtNoise(raw: string): string {
+  return raw
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\b(createTaskPlan|askClarification|requestApproval|updatePlanStep|workspaceWriteFile|workspaceReadFile|verifyWorkspace|runTestScript|submitFinalReport|installSkill|executeSkill|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|graphitiAddEpisode|graphitiSearch|gptResearcher|webSearch|scrapeApp)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractConciseThoughtSteps(thoughtText?: string): string[] {
+  if (!thoughtText || !thoughtText.trim()) return [];
+  const rawChunks = thoughtText
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((line) => line.replace(/^[-*#>\d.)\s]+/, "").trim())
+    .filter((line) => line.length >= 10);
+
+  const steps: string[] = [];
+  for (const chunk of rawChunks) {
+    const cleaned = cleanThoughtNoise(chunk);
+    if (!cleaned || cleaned.length < 10) continue;
+    // Skip pure internal meta/self-correction sentences
+    if (
+      /^(let me re-read|actually,? let me|the phase is|i should not write|step \d+:|since the phase is)/i.test(
+        cleaned
+      )
+    ) {
+      continue;
+    }
+    let concise = cleaned.replace(/[.!?]+$/, "").trim();
+    if (concise.length > 88) {
+      concise = concise.slice(0, 85).replace(/\s+\S*$/, "") + "...";
+    }
+    if (!concise) continue;
+    const prev = steps[steps.length - 1];
+    if (prev && prev.toLowerCase() === concise.toLowerCase()) continue;
+    steps.push(concise);
+  }
+  return steps.slice(-10);
+}
+
 const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
   thought,
   activities = [],
+  isTaskMode = false,
   createdAt,
   thinkingDurationMs,
   isMessageStreaming,
@@ -183,7 +257,10 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     Record<string, boolean>
   >({});
 
-  const runningAct = [...activities]
+  // Hide legacy or redundant plan planner rows
+  const visibleActivities = activities.filter((a) => a.kind !== "plan");
+
+  const runningAct = [...visibleActivities]
     .reverse()
     .find((a) => a.status === "running");
 
@@ -217,8 +294,9 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
 
   const elapsedSec = (Math.max(100, liveMs) / 1000).toFixed(1);
   const hasThoughtText = Boolean(thought && thought.trim().length > 0);
-  const hasActivities = activities.length > 0;
-  const totalSources = activities.reduce(
+  const hasActivities = visibleActivities.length > 0;
+  const conciseSteps = isTaskMode ? extractConciseThoughtSteps(thought) : [];
+  const totalSources = visibleActivities.reduce(
     (sum, a) => sum + (a.sources?.length || 0),
     0
   );
@@ -227,9 +305,16 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     ? runningAct.label
     : null;
 
-  const headerIcon = runningAct ? getActivityIcon(runningAct.kind) : faBrain;
+  const headerIcon = runningAct
+    ? getActivityIcon(runningAct.kind)
+    : isTaskMode
+      ? faWandMagicSparkles
+      : faBrain;
   const canExpand = hasThoughtText || hasActivities || isActivelyThinking;
   const isBodyVisible = isOpen && canExpand;
+  const hasRealTimelineItems = conciseSteps.length > 0 || visibleActivities.length > 0;
+
+  if (!canExpand) return null;
 
   return (
     <div className="mb-2.5">
@@ -252,8 +337,14 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
             }`}
           />
           <span className="text-[12.5px] font-medium text-[var(--claude-text-muted)] group-hover/think:text-[var(--claude-text)] transition-colors tabular-nums truncate">
-            Thinking {elapsedSec}s
-            {liveSearchNote && (
+            {isActivelyThinking
+              ? isTaskMode
+                ? "Berpikir"
+                : `Thinking ${elapsedSec}s`
+              : isTaskMode
+                ? `Berpikir · ${elapsedSec}s`
+                : `Thinking ${elapsedSec}s`}
+            {liveSearchNote && !isBodyVisible && (
               <span className="font-normal text-[var(--claude-text-muted)]/85">
                 {" · "}
                 {liveSearchNote}
@@ -273,137 +364,257 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
         </span>
       </button>
 
-      {/* Neat Reasoning & Activity Body */}
+      {/* Live Vertical Timeline (Task Mode) or Smooth Reasoning Body */}
       {isBodyVisible && (
-        <div className="mt-1.5 rounded-2xl bg-[var(--claude-sidebar)]/65 border border-[var(--claude-border)]/75 px-3.5 py-3 space-y-2.5">
-          {hasThoughtText ? (
-            <SmoothStreamingContent
-              content={thought || ""}
-              isStreaming={isActivelyThinking}
-              readingFont={readingFont}
-              onOpenArtifact={onOpenArtifact}
-              variant="thinking"
-            />
-          ) : (
-            isActivelyThinking &&
-            !hasActivities && (
-              <p className="text-[12.5px] text-[var(--claude-text-muted)] leading-relaxed">
-                Menganalisis konteks dan menyusun penalaran...
-              </p>
-            )
-          )}
-
-          {hasActivities && (
-            <div
-              className={`space-y-1.5 ${
-                hasThoughtText ? "pt-2.5 border-t border-[var(--claude-border)]/60" : ""
-              }`}
-            >
-              {activities.map((act) => {
-                const isRunning = act.status === "running";
-                const hasScreenshot =
-                  typeof act.screenshot === "string" &&
-                  act.screenshot.startsWith("data:image/");
-                const hasSources = Boolean(act.sources && act.sources.length > 0);
-                const isActSourcesOpen = expandedActivities[act.id] ?? false;
-                const icon = getActivityIcon(act.kind);
-
-                const rightLabel = isRunning
-                  ? "Memproses..."
-                  : hasSources
-                    ? `${act.sources?.length || 0} sumber`
-                    : act.detail || "Selesai";
-
+        isTaskMode ? (
+          hasRealTimelineItems ? (
+            <div className="mt-1 ml-[5.5px] pl-3.5 border-l-2 border-[var(--claude-border)] space-y-2 py-0.5">
+              {conciseSteps.map((step, idx) => {
+                const isLatestThought =
+                  isActivelyThinking &&
+                  visibleActivities.length === 0 &&
+                  idx === conciseSteps.length - 1;
                 return (
-                  <div
-                    key={act.id}
-                    className="rounded-xl bg-[var(--claude-surface)]/85 border border-[var(--claude-border)]/75 px-3 py-2 text-xs"
+                  <p
+                    key={`step-${idx}`}
+                    className={`animate-step-in text-[12.5px] leading-snug ${
+                      isLatestThought
+                        ? "text-[var(--claude-text)] font-medium"
+                        : "text-[var(--claude-text-muted)]"
+                    }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (hasSources) {
-                          setExpandedActivities((prev) => ({
-                            ...prev,
-                            [act.id]: !isActSourcesOpen,
-                          }));
-                        }
-                      }}
-                      className="w-full flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <FontAwesomeIcon
-                          icon={icon}
-                          className={`text-[11px] shrink-0 text-[var(--claude-accent)] ${
-                            isRunning ? "animate-pulse" : ""
-                          }`}
-                        />
-                        <span className="text-[var(--claude-text)] font-medium truncate">
-                          {act.label}
-                        </span>
-                      </span>
+                    {step}
+                  </p>
+                );
+              })}
 
-                      <span className="flex items-center gap-1.5 text-[11px] text-[var(--claude-text-muted)] shrink-0 tabular-nums">
-                        <span className="max-w-[150px] truncate">{rightLabel}</span>
-                        {hasSources && (
+            {visibleActivities.map((act, idx) => {
+              const isRunning = act.status === "running";
+              const isLastActive =
+                isRunning ||
+                (isActivelyThinking && idx === visibleActivities.length - 1);
+              const hasScreenshot =
+                typeof act.screenshot === "string" &&
+                act.screenshot.startsWith("data:image/");
+              const hasSources = Boolean(act.sources && act.sources.length > 0);
+              const isActSourcesOpen = expandedActivities[act.id] ?? false;
+              const icon = getActivityIcon(act.kind);
+
+              return (
+                <div key={act.id} className="animate-step-in space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (hasSources) {
+                        setExpandedActivities((prev) => ({
+                          ...prev,
+                          [act.id]: !isActSourcesOpen,
+                        }));
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-2 text-left text-[12.5px] leading-snug"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <FontAwesomeIcon
+                        icon={icon}
+                        className={`text-[11px] shrink-0 ${
+                          act.status === "error"
+                            ? "text-red-600 dark:text-red-400"
+                            : isLastActive
+                              ? "text-[var(--claude-text)]"
+                              : "text-[var(--claude-text-muted)]"
+                        } ${isRunning ? "animate-pulse" : ""}`}
+                      />
+                      <span
+                        className={`truncate ${
+                          isLastActive
+                            ? "font-medium text-[var(--claude-text)]"
+                            : "text-[var(--claude-text-muted)]"
+                        }`}
+                      >
+                        {act.label}
+                      </span>
+                    </span>
+
+                    <span className="flex items-center gap-1.5 text-[11px] text-[var(--claude-text-muted)] shrink-0 tabular-nums">
+                      {hasSources && (
+                        <>
+                          <span>{act.sources?.length} sumber</span>
                           <FontAwesomeIcon
                             icon={isActSourcesOpen ? faChevronDown : faChevronRight}
                             className="text-[9.5px]"
                           />
-                        )}
-                      </span>
-                    </button>
+                        </>
+                      )}
+                    </span>
+                  </button>
 
-                    {(act.kind === "search" || act.kind === "researcher") &&
-                      act.detail &&
-                      act.detail !== act.label && (
-                        <div className="mt-1 pl-[19px] text-[11px] text-[var(--claude-text-muted)] truncate">
-                          {act.detail}
+                  {hasScreenshot && (
+                    <div className="pt-1">
+                      <img
+                        src={act.screenshot}
+                        alt={act.label}
+                        className="max-h-52 w-auto rounded-lg border border-[var(--claude-border)] object-contain bg-white"
+                      />
+                    </div>
+                  )}
+
+                  {isActSourcesOpen && hasSources && act.sources && (
+                    <div className="pt-1 space-y-1">
+                      {act.sources.map((src, i) =>
+                        isSafeHttpUrl(src.url) ? (
+                          <a
+                            key={`${act.id}-src-${i}`}
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-[var(--claude-hover)] transition-colors group"
+                          >
+                            <span className="text-[11.5px] text-[var(--claude-text)] truncate">
+                              {src.title}
+                            </span>
+                            <span className="flex items-center gap-1 text-[10.5px] text-[var(--claude-text-muted)] shrink-0">
+                              <span>{getHostname(src.url)}</span>
+                              <FontAwesomeIcon
+                                icon={faArrowUpRightFromSquare}
+                                className="text-[9px] opacity-60 group-hover:opacity-100"
+                              />
+                            </span>
+                          </a>
+                        ) : null
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            </div>
+          ) : null
+        ) : (
+          <div className="mt-1.5 rounded-2xl bg-[var(--claude-sidebar)]/65 border border-[var(--claude-border)]/75 px-3.5 py-2.5 space-y-2 max-h-60 overflow-y-auto">
+            {hasThoughtText ? (
+              <SmoothStreamingContent
+                content={thought || ""}
+                isStreaming={isActivelyThinking}
+                readingFont={readingFont}
+                onOpenArtifact={onOpenArtifact}
+                variant="thinking"
+              />
+            ) : (
+              isActivelyThinking &&
+              !hasActivities && (
+                <p className="text-[12.5px] text-[var(--claude-text-muted)] leading-relaxed">
+                  Menganalisis konteks dan menyusun penalaran...
+                </p>
+              )
+            )}
+
+            {hasActivities && (
+              <div
+                className={`space-y-1.5 ${
+                  hasThoughtText ? "pt-2 border-t border-[var(--claude-border)]/60" : ""
+                }`}
+              >
+                {visibleActivities.map((act) => {
+                  const isRunning = act.status === "running";
+                  const hasScreenshot =
+                    typeof act.screenshot === "string" &&
+                    act.screenshot.startsWith("data:image/");
+                  const hasSources = Boolean(act.sources && act.sources.length > 0);
+                  const isActSourcesOpen = expandedActivities[act.id] ?? false;
+                  const icon = getActivityIcon(act.kind);
+
+                  const rightLabel = isRunning
+                    ? "Memproses..."
+                    : hasSources
+                      ? `${act.sources?.length || 0} sumber`
+                      : act.detail || "Selesai";
+
+                  return (
+                    <div
+                      key={act.id}
+                      className="rounded-xl bg-[var(--claude-surface)]/85 border border-[var(--claude-border)]/75 px-3 py-2 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hasSources) {
+                            setExpandedActivities((prev) => ({
+                              ...prev,
+                              [act.id]: !isActSourcesOpen,
+                            }));
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-2 text-left"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <FontAwesomeIcon
+                            icon={icon}
+                            className={`text-[11px] shrink-0 ${
+                              act.status === "error"
+                                ? "text-red-600 dark:text-red-400"
+                                : "text-[var(--claude-accent)]"
+                            } ${isRunning ? "animate-pulse" : ""}`}
+                          />
+                          <span className="text-[var(--claude-text)] font-medium truncate">
+                            {act.label}
+                          </span>
+                        </span>
+
+                        <span className="flex items-center gap-1.5 text-[11px] text-[var(--claude-text-muted)] shrink-0 tabular-nums">
+                          <span className="max-w-[150px] truncate">{rightLabel}</span>
+                          {hasSources && (
+                            <FontAwesomeIcon
+                              icon={isActSourcesOpen ? faChevronDown : faChevronRight}
+                              className="text-[9.5px]"
+                            />
+                          )}
+                        </span>
+                      </button>
+
+                      {hasScreenshot && (
+                        <div className="mt-2 pt-2 border-t border-[var(--claude-border)]/70">
+                          <img
+                            src={act.screenshot}
+                            alt={act.label}
+                            className="max-h-60 w-auto rounded-lg border border-[var(--claude-border)] object-contain bg-white"
+                          />
                         </div>
                       )}
 
-                    {hasScreenshot && (
-                      <div className="mt-2 pt-2 border-t border-[var(--claude-border)]/70">
-                        <img
-                          src={act.screenshot}
-                          alt={act.label}
-                          className="max-h-60 w-auto rounded-lg border border-[var(--claude-border)] object-contain bg-white"
-                        />
-                      </div>
-                    )}
-
-                    {isActSourcesOpen && hasSources && act.sources && (
-                      <div className="mt-2 pt-2 border-t border-[var(--claude-border)]/70 space-y-1">
-                        {act.sources.map((src, i) =>
-                          isSafeHttpUrl(src.url) ? (
-                            <a
-                              key={`${act.id}-src-${i}`}
-                              href={src.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-[var(--claude-hover)] transition-colors group"
-                            >
-                              <span className="text-[12px] text-[var(--claude-text)] truncate">
-                                {src.title}
-                              </span>
-                              <span className="flex items-center gap-1 text-[11px] text-[var(--claude-text-muted)] shrink-0">
-                                <span>{getHostname(src.url)}</span>
-                                <FontAwesomeIcon
-                                  icon={faArrowUpRightFromSquare}
-                                  className="text-[9.5px] opacity-60 group-hover:opacity-100"
-                                />
-                              </span>
-                            </a>
-                          ) : null
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                      {isActSourcesOpen && hasSources && act.sources && (
+                        <div className="mt-2 pt-2 border-t border-[var(--claude-border)]/70 space-y-1">
+                          {act.sources.map((src, i) =>
+                            isSafeHttpUrl(src.url) ? (
+                              <a
+                                key={`${act.id}-src-${i}`}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-[var(--claude-hover)] transition-colors group"
+                              >
+                                <span className="text-[12px] text-[var(--claude-text)] truncate">
+                                  {src.title}
+                                </span>
+                                <span className="flex items-center gap-1 text-[11px] text-[var(--claude-text-muted)] shrink-0">
+                                  <span>{getHostname(src.url)}</span>
+                                  <FontAwesomeIcon
+                                    icon={faArrowUpRightFromSquare}
+                                    className="text-[9.5px] opacity-60 group-hover:opacity-100"
+                                  />
+                                </span>
+                              </a>
+                            ) : null
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )
       )}
     </div>
   );
@@ -427,6 +638,20 @@ interface MessageRowProps {
   onRegenerate: (id: string) => void;
   onFeedback: (id: string, feedback: "up" | "down" | null) => void;
   onOpenArtifact: (artifact: ArtifactItem) => void;
+  onSubmitClarification?: (
+    taskId: string,
+    clarificationId: string,
+    answers: Record<string, string>,
+    skipped?: boolean
+  ) => void;
+  onRespondApproval?: (
+    taskId: string,
+    approvalId: string,
+    decision: "approved" | "revised" | "rejected",
+    note?: string
+  ) => void;
+  onOpenWorkspaceFile?: (taskId: string, file: WorkspaceFileInfo) => void;
+  onOpenWorkspacePreview?: (taskId: string, entryPath: string) => void;
 }
 
 const MessageRow: React.FC<MessageRowProps> = React.memo(
@@ -448,6 +673,10 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
     onRegenerate,
     onFeedback,
     onOpenArtifact,
+    onSubmitClarification,
+    onRespondApproval,
+    onOpenWorkspaceFile,
+    onOpenWorkspacePreview,
   }) => {
     if (msg.role === "user") {
       return (
@@ -586,6 +815,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
             <ThinkingBubble
               thought={msg.thought}
               activities={msg.activities}
+              isTaskMode={Boolean(msg.taskData)}
               createdAt={msg.createdAt}
               thinkingDurationMs={msg.thinkingDurationMs}
               isMessageStreaming={Boolean(msg.isStreaming)}
@@ -596,6 +826,21 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               onOpenArtifact={onOpenArtifact}
             />
           )}
+
+          {msg.taskData &&
+            onSubmitClarification &&
+            onRespondApproval &&
+            onOpenWorkspaceFile &&
+            onOpenWorkspacePreview && (
+              <TaskAgentCards
+                taskData={msg.taskData}
+                isGenerating={isGenerating}
+                onSubmitClarification={onSubmitClarification}
+                onRespondApproval={onRespondApproval}
+                onOpenWorkspaceFile={onOpenWorkspaceFile}
+                onOpenWorkspacePreview={onOpenWorkspacePreview}
+              />
+            )}
 
           {msg.isError ? (
             <div className="p-4 rounded-xl bg-red-50/80 dark:bg-red-950/25 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-300 text-sm flex items-start gap-3">
@@ -617,16 +862,16 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                 )}
               </div>
             </div>
-          ) : msg.isStreaming && !msg.content ? (
+          ) : msg.isStreaming && !msg.content && !msg.taskData?.clarification && !msg.taskData?.approval ? (
             <BouncingDots />
-          ) : (
+          ) : msg.content ? (
             <SmoothStreamingContent
               content={msg.content}
               isStreaming={Boolean(msg.isStreaming)}
               readingFont={readingFont}
               onOpenArtifact={onOpenArtifact}
             />
-          )}
+          ) : null}
 
           {!msg.isStreaming && !msg.isError && msg.content && (
             <div
@@ -717,13 +962,17 @@ export const MessageList: React.FC<MessageListProps> = ({
   onEditUserMessage,
   onFeedback,
   onOpenArtifact,
+  onSubmitClarification,
+  onRespondApproval,
+  onOpenWorkspaceFile,
+  onOpenWorkspacePreview,
   isGenerating,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [expandedThoughts, setExpandedThoughts] = useState<
-    Record<string, boolean>
+    Record<string, { open: boolean; wasActive: boolean }>
   >({});
 
   const copyText = async (id: string, text: string) => {
@@ -736,10 +985,10 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
   };
 
-  const toggleThought = (id: string) => {
+  const toggleThought = (id: string, currentOpen: boolean, activeNow: boolean) => {
     setExpandedThoughts((prev) => ({
       ...prev,
-      [id]: !(prev[id] ?? true),
+      [id]: { open: !currentOpen, wasActive: activeNow },
     }));
   };
 
@@ -758,12 +1007,29 @@ export const MessageList: React.FC<MessageListProps> = ({
   return (
     <div className="w-full max-w-[740px] min-w-0 mx-auto px-4 sm:px-6 pt-4 pb-12 space-y-3.5 overflow-x-hidden">
       {messages.map((msg, idx) => {
-        const hasThoughtOrActivity = Boolean(
-          (msg.thought && msg.thought.trim().length > 0) ||
-            (msg.activities && msg.activities.length > 0) ||
-            msg.isStreaming
+        const runningAct = (msg.activities || []).some(
+          (a) => a.kind !== "plan" && a.status === "running"
         );
-        const defaultOpen = hasThoughtOrActivity;
+        const taskPausedOrReported = Boolean(
+          msg.taskData?.clarification?.status === "waiting" ||
+            msg.taskData?.approval?.status === "pending" ||
+            msg.taskData?.finalReport
+        );
+        const isTaskInProgress =
+          Boolean(msg.taskData) &&
+          Boolean(msg.isStreaming) &&
+          !taskPausedOrReported;
+        const isActivelyThinking =
+          Boolean(msg.isStreaming) &&
+          (runningAct || !Boolean(msg.content) || isTaskInProgress);
+        const override = expandedThoughts[msg.id];
+
+        // Auto-collapse once thinking finishes unless the user manually toggled AFTER it stopped
+        const resolvedOpen =
+          override && override.wasActive === isActivelyThinking
+            ? override.open
+            : isActivelyThinking;
+
         return (
           <MessageRow
             key={msg.id}
@@ -774,16 +1040,22 @@ export const MessageList: React.FC<MessageListProps> = ({
             copiedId={copiedId}
             isEditing={editingId === msg.id}
             editDraft={editDraft}
-            isThoughtOpen={expandedThoughts[msg.id] ?? defaultOpen}
+            isThoughtOpen={resolvedOpen}
             onCopy={copyText}
             onStartEdit={startEdit}
             onEditDraftChange={setEditDraft}
             onCancelEdit={() => setEditingId(null)}
             onSubmitEdit={submitEdit}
-            onToggleThought={toggleThought}
+            onToggleThought={(id) =>
+              toggleThought(id, resolvedOpen, isActivelyThinking)
+            }
             onRegenerate={onRegenerate}
             onFeedback={onFeedback}
             onOpenArtifact={onOpenArtifact}
+            onSubmitClarification={onSubmitClarification}
+            onRespondApproval={onRespondApproval}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onOpenWorkspacePreview={onOpenWorkspacePreview}
           />
         );
       })}
