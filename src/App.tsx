@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import { AudioLines } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faBars,
   faCode,
   faPenNib,
   faCompass,
-  faWandMagicSparkles,
+  faLightbulb,
   faCloudArrowUp,
   faGlobe,
   faFlask,
@@ -13,9 +14,10 @@ import {
   faScrewdriverWrench,
 } from "@fortawesome/free-solid-svg-icons";
 import {
-  ApprovalRequest,
   ArtifactItem,
   AttachmentItem,
+  CallPace,
+  CallTranscriptEntry,
   ChatMessage,
   ClarificationRequest,
   Conversation,
@@ -44,8 +46,10 @@ import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsModal } from "./components/SettingsModal";
+import { LiveCallModal } from "./components/LiveCallModal";
 import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
 import { ClaudeLogo } from "./components/ClaudeLogo";
+import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
 
 const TEXT_EXTENSIONS = new Set([
   "txt", "md", "mdx", "json", "jsonl", "csv", "tsv", "ts", "tsx", "js", "jsx",
@@ -183,6 +187,28 @@ function getGreeting(): string {
   return "Selamat malam";
 }
 
+const GENERIC_TITLE_RE =
+  /^(?:percakapan\s+baru|sesi\s+baru|new\s+chat|(?:(?:halo|hai|hello|hi|hey|helo|allo|p|pp|tes|test|testing|cek|ping|pagi|siang|sore|malam|selamat\s+(?:pagi|siang|sore|malam)|ok|oke|okei|siap|sip|ya|iya|permisi|assalamualaikum|bro|min|kak|clint|claude)[\s!.,?]*){1,3})$/i;
+
+function isGenericGreetingOrPlaceholder(text: string): boolean {
+  const clean = (text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return true;
+  return GENERIC_TITLE_RE.test(clean);
+}
+
+function makeInitialTitle(text: string, attachmentName?: string): string {
+  const clean = (text || "").replace(/\s+/g, " ").trim();
+  if (clean && !isGenericGreetingOrPlaceholder(clean)) {
+    if (clean.length <= 42) return clean;
+    const sliced = clean.slice(0, 42);
+    const lastSpace = sliced.lastIndexOf(" ");
+    return (lastSpace >= 18 ? sliced.slice(0, lastSpace) : sliced).trim();
+  }
+  const att = (attachmentName || "").trim();
+  if (att) return att.slice(0, 42);
+  return "Percakapan Baru";
+}
+
 function fileToBase64(file: File): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -277,7 +303,7 @@ const CHAT_STARTER_PROMPTS = [
       "Bantu saya brainstorming 5 konsep fitur unggulan untuk aplikasi manajemen keuangan pribadi modern.",
   },
   {
-    icon: faWandMagicSparkles,
+    icon: faLightbulb,
     label: "Jelaskan konsep",
     prompt:
       "Jelaskan cara kerja Server-Sent Events (SSE) dibanding WebSocket dengan analogi sederhana dan tabel perbandingan.",
@@ -311,6 +337,192 @@ const TASK_STARTER_PROMPTS = [
   },
 ];
 
+const PAST_CHAT_STOPWORDS = new Set([
+  "yang", "dan", "di", "ke", "dari", "ini", "itu", "untuk", "dengan", "pada",
+  "adalah", "ada", "atau", "juga", "saya", "aku", "gue", "gw", "kamu", "anda",
+  "kita", "kami", "ya", "tidak", "gak", "ga", "nggak", "apa", "apakah", "siapa",
+  "kapan", "dimana", "kenapa", "bagaimana", "gimana", "bisa", "mau", "ingin",
+  "sudah", "udah", "belum", "lagi", "kalau", "jika", "karena", "jadi", "tapi",
+  "sama", "hanya", "cuma", "saja", "aja", "dong", "deh", "sih", "nih", "tolong",
+  "coba", "halo", "hai", "hello", "hi", "oke", "ok", "tadi", "kemarin", "lalu",
+  "sebelumnya", "chat", "obrolan", "percakapan", "ingat", "inget", "memori",
+  "bahas", "bilang", "pernah", "tentang", "soal", "punya", "buat", "bikin",
+  "the", "and", "for", "that", "this", "with", "from", "are", "was", "have",
+  "not", "but", "what", "when", "where", "who", "why", "how", "can", "you",
+  "your", "about", "just", "like", "know", "tell", "remember", "previous",
+  "earlier", "last", "please", "did", "does",
+]);
+
+function formatHistoryMessageContent(m: ChatMessage): string {
+  const base = (m.content || "").trim();
+  if (m.role !== "assistant" || !m.taskData) return base;
+  const extras: string[] = [];
+  if (m.taskData.finalReport) {
+    const r = m.taskData.finalReport;
+    extras.push(
+      `[Hasil Tugas: ${r.title}] ${r.summary}${
+        r.deliverables?.length ? ` File: ${r.deliverables.join(", ")}.` : ""
+      }${r.projectUrl ? ` URL: ${r.projectUrl}` : ""}`
+    );
+  } else if (m.taskData.plan?.title && !base) {
+    extras.push(`[Rencana Tugas: ${m.taskData.plan.title}] ${m.taskData.plan.goal || ""}`);
+  }
+  if (m.taskData.clarification?.questions?.length && !base) {
+    const qs = m.taskData.clarification.questions.map((q) => q.question).join("; ");
+    extras.push(`[Klarifikasi diajukan: ${qs}]`);
+  }
+  return [base, ...extras].filter(Boolean).join("\n\n").trim();
+}
+
+function getValidPreviousInteractionId(
+  priorHistory: ChatMessage[],
+  selectedModel: string
+): string | undefined {
+  const meaningful = priorHistory.filter(
+    (m) => !m.isError && (formatHistoryMessageContent(m).length > 0 || (m.attachments?.length ?? 0) > 0)
+  );
+  if (meaningful.length === 0) return undefined;
+  const last = meaningful[meaningful.length - 1];
+  if (
+    last.role === "assistant" &&
+    last.interactionId &&
+    last.interactionModel === selectedModel &&
+    last.content.trim().length > 0
+  ) {
+    return last.interactionId;
+  }
+  return undefined;
+}
+
+function buildPastChatsContext(
+  allConversations: Conversation[],
+  excludeConvId: string,
+  queryText: string
+): Array<{
+  id: string;
+  title: string;
+  updatedAt: number;
+  mode?: string;
+  excerpt: string;
+}> {
+  const rawTokens = (queryText || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  const filtered = rawTokens.filter((t) => !PAST_CHAT_STOPWORDS.has(t));
+  const tokens = Array.from(new Set(filtered.length > 0 ? filtered : rawTokens));
+
+  const others = allConversations
+    .filter(
+      (c) =>
+        c.id !== excludeConvId &&
+        c.messages.some((m) => m.role === "user" && !m.isError && m.content.trim().length > 0)
+    )
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+  if (others.length === 0) return [];
+
+  const scoreText = (txt: string) => {
+    if (tokens.length === 0) return 0;
+    const lower = txt.toLowerCase();
+    let hits = 0;
+    for (const tok of tokens) {
+      if (lower.includes(tok)) hits += tok.length >= 5 ? 1.25 : 1;
+    }
+    return hits / tokens.length;
+  };
+
+  const scored = others.map((conv, idx) => {
+    const validMsgs = conv.messages
+      .filter((m) => !m.isError)
+      .map((m) => ({ role: m.role, text: formatHistoryMessageContent(m) }))
+      .filter((m) => m.text.length > 0);
+    const searchable = `${conv.title} ${validMsgs.map((m) => m.text).join(" ")}`;
+    return {
+      conv,
+      validMsgs,
+      match: scoreText(searchable),
+      recencyIdx: idx,
+    };
+  });
+
+  const picked: typeof scored = [];
+  const seen = new Set<string>();
+  for (const item of [...scored].sort((a, b) => b.match - a.match || a.recencyIdx - b.recencyIdx)) {
+    if (picked.length >= 3) break;
+    if (item.match > 0) {
+      picked.push(item);
+      seen.add(item.conv.id);
+    }
+  }
+  for (const item of scored) {
+    if (picked.length >= 6) break;
+    if (!seen.has(item.conv.id)) {
+      picked.push(item);
+      seen.add(item.conv.id);
+    }
+  }
+
+  let totalBudget = 4800;
+  const result: Array<{
+    id: string;
+    title: string;
+    updatedAt: number;
+    mode?: string;
+    excerpt: string;
+  }> = [];
+
+  for (const { conv, validMsgs } of picked) {
+    if (totalBudget < 140) break;
+    const chosenIndices = new Set<number>();
+    if (validMsgs.length > 0) chosenIndices.add(0);
+    if (validMsgs.length > 1) chosenIndices.add(1);
+
+    // Include best-matching mid-conversation exchange if query matches
+    if (tokens.length > 0 && validMsgs.length > 4) {
+      let bestIdx = -1;
+      let bestScore = 0;
+      for (let i = 2; i < validMsgs.length - 2; i++) {
+        const s = scoreText(validMsgs[i].text);
+        if (s > bestScore) {
+          bestScore = s;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && bestScore > 0) {
+        chosenIndices.add(bestIdx);
+        if (bestIdx + 1 < validMsgs.length) chosenIndices.add(bestIdx + 1);
+      }
+    }
+
+    if (validMsgs.length >= 2) chosenIndices.add(validMsgs.length - 2);
+    if (validMsgs.length >= 1) chosenIndices.add(validMsgs.length - 1);
+
+    const lines = Array.from(chosenIndices)
+      .sort((a, b) => a - b)
+      .map((i) => {
+        const m = validMsgs[i];
+        const label = m.role === "user" ? "Pengguna" : "Asisten";
+        const snippet = m.text.replace(/\s+/g, " ").trim().slice(0, 220);
+        return `${label}: ${snippet}`;
+      });
+
+    const excerpt = lines.join("\n").slice(0, Math.min(820, totalBudget));
+    if (!excerpt) continue;
+    totalBudget -= excerpt.length + 40;
+    result.push({
+      id: conv.id,
+      title: (conv.title || "Percakapan sebelumnya").slice(0, 120),
+      updatedAt: conv.updatedAt || conv.createdAt,
+      mode: conv.mode,
+      excerpt,
+    });
+  }
+
+  return result;
+}
+
 export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(() =>
     loadPreferences()
@@ -328,18 +540,25 @@ export default function App() {
   const [deepResearch, setDeepResearch] = useState(false);
   const [models, setModels] = useState<ModelOption[]>(INITIAL_MODELS);
   const [installedSkills, setInstalledSkills] = useState<InstalledSkill[]>([]);
-  const [thinkingLevel] = useState<ThinkingLevel>("high");
+  const [thinkingLevel] = useState<ThinkingLevel>("minimal");
   const [style] = useState<WritingStyle>(preferences.defaultStyle);
   const [streamingConvIds, setStreamingConvIds] = useState<
     Record<string, boolean>
   >({});
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isCallOpen, setIsCallOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
+  const callAudioCtxRef = useRef<AudioContext | null>(null);
   const activeStreamsRef = useRef<Map<string, AbortController>>(new Map());
+  const userRenamedIdsRef = useRef<Set<string>>(new Set());
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  conversationsRef.current = conversations;
+  const preferencesRef = useRef<UserPreferences>(preferences);
+  preferencesRef.current = preferences;
 
   const activeConversation =
     conversations.find((c) => c.id === activeId) || null;
@@ -476,6 +695,7 @@ export default function App() {
   const handleDeleteConversation = (id: string) => {
     activeStreamsRef.current.get(id)?.abort();
     activeStreamsRef.current.delete(id);
+    userRenamedIdsRef.current.delete(id);
     setStreamingConvIds((prev) => {
       if (!prev[id]) return prev;
       const next = { ...prev };
@@ -483,6 +703,12 @@ export default function App() {
       return next;
     });
     setConversations((prev) => prev.filter((c) => c.id !== id));
+    if (preferencesRef.current.memoryGroupId) {
+      fetch(`/api/memory/conversation/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { "X-Memory-Group": preferencesRef.current.memoryGroupId },
+      }).catch(() => undefined);
+    }
     if (activeId === id) {
       setActiveId(null);
       setActiveArtifact(null);
@@ -490,13 +716,27 @@ export default function App() {
   };
 
   const handleRenameConversation = (id: string, title: string) => {
+    const clean = title.replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    userRenamedIdsRef.current.add(id);
     setConversations((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, title } : c))
+      prev.map((c) => (c.id === id ? { ...c, title: clean } : c))
     );
+    if (preferencesRef.current.memoryGroupId) {
+      fetch(`/api/memory/conversation/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Memory-Group": preferencesRef.current.memoryGroupId,
+        },
+        body: JSON.stringify({ title: clean }),
+      }).catch(() => undefined);
+    }
   };
 
   const streamAssistantTurn = async ({
     convId,
+    conversationTitle,
     mode,
     taskId,
     phaseAction = "start",
@@ -508,17 +748,13 @@ export default function App() {
     assistantMsgId,
     turnThinking,
     turnStyle,
+    turnModel,
   }: {
     convId: string;
+    conversationTitle?: string;
     mode: WorkspaceMode;
     taskId?: string;
-    phaseAction?:
-      | "start"
-      | "clarify_answer"
-      | "approve"
-      | "revise"
-      | "reject"
-      | "followup";
+    phaseAction?: "start" | "clarify_answer" | "followup";
     existingPlan?: TaskPlan;
     userText: string;
     userAttachments: AttachmentItem[];
@@ -527,6 +763,7 @@ export default function App() {
     assistantMsgId: string;
     turnThinking: ThinkingLevel;
     turnStyle: WritingStyle;
+    turnModel?: string;
   }) => {
     activeStreamsRef.current.get(convId)?.abort();
     const controller = new AbortController();
@@ -534,7 +771,30 @@ export default function App() {
     setStreamingConvIds((prev) => ({ ...prev, [convId]: true }));
     shouldAutoScrollRef.current = true;
 
+    const currentPrefs = preferencesRef.current;
+    const effectiveModel = turnModel || currentPrefs.selectedModel;
+    const memoryEnabled = currentPrefs.memoryEnabled !== false;
+    const pastChats = memoryEnabled
+      ? buildPastChatsContext(conversationsRef.current, convId, userText)
+      : [];
+    const serializedHistory = priorHistory
+      .filter((m) => !m.isError)
+      .map((m) => ({
+        role: m.role,
+        content: formatHistoryMessageContent(m),
+        attachments: m.attachments
+          ?.filter((a) => Boolean(a.data))
+          .map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            data: a.data,
+            isText: a.isText,
+          })),
+      }))
+      .filter((m) => m.content.length > 0 || (m.attachments?.length ?? 0) > 0);
+
     const endpoint = mode === "task" ? "/api/task" : "/api/chat";
+    let collectedAssistantText = "";
 
     try {
       const response = await fetch(endpoint, {
@@ -545,6 +805,8 @@ export default function App() {
           ...(mode === "task"
             ? { taskId: taskId || convId, phaseAction, existingPlan }
             : {}),
+          conversationId: convId,
+          conversationTitle,
           message: userText,
           attachments: userAttachments.map((a) => ({
             name: a.name,
@@ -552,22 +814,17 @@ export default function App() {
             data: a.data,
             isText: a.isText,
           })),
-          history: priorHistory.map((m) => ({
-            role: m.role,
-            content: m.content,
-            attachments: m.attachments?.map((a) => ({
-              name: a.name,
-              mimeType: a.mimeType,
-              data: a.data,
-              isText: a.isText,
-            })),
-          })),
+          history: serializedHistory,
           previousInteractionId,
+          memoryEnabled,
+          memoryGroupId: currentPrefs.memoryGroupId,
+          userName: currentPrefs.userName,
+          pastChats,
           thinkingLevel: turnThinking,
           style: turnStyle,
           deepResearch,
-          customInstructions: preferences.customInstructions,
-          model: preferences.selectedModel,
+          customInstructions: currentPrefs.customInstructions,
+          model: effectiveModel,
         }),
       });
 
@@ -585,6 +842,7 @@ export default function App() {
       let pendingText = "";
       let pendingThought = "";
       let flushTimer: number | null = null;
+      let hasFlushedFirstDelta = false;
 
       const updateTaskData = (
         updater: (prev: TaskExecutionData) => TaskExecutionData,
@@ -626,6 +884,9 @@ export default function App() {
         const thoughtChunk = pendingThought;
         pendingText = "";
         pendingThought = "";
+        if (textChunk) {
+          collectedAssistantText += textChunk;
+        }
 
         setConversations((prev) =>
           prev.map((c) =>
@@ -655,6 +916,11 @@ export default function App() {
       };
 
       const scheduleFlush = () => {
+        if (!hasFlushedFirstDelta) {
+          hasFlushedFirstDelta = true;
+          flushBufferedDeltas();
+          return;
+        }
         if (flushTimer === null) {
           flushTimer = window.setTimeout(flushBufferedDeltas, 16);
         }
@@ -699,7 +965,6 @@ export default function App() {
               status?: TaskStepStatus;
               note?: string;
               clarification?: ClarificationRequest;
-              approval?: ApprovalRequest;
               skill?: InstalledSkill;
               files?: WorkspaceFileInfo[];
               previewEntryPath?: string;
@@ -728,7 +993,11 @@ export default function App() {
                         ...c,
                         messages: c.messages.map((m) =>
                           m.id === assistantMsgId
-                            ? { ...m, interactionId: payload.interactionId }
+                            ? {
+                                ...m,
+                                interactionId: payload.interactionId,
+                                interactionModel: effectiveModel,
+                              }
                             : m
                         ),
                       }
@@ -796,13 +1065,6 @@ export default function App() {
                   phase: "planning",
                   plan,
                 }));
-              } else if (payload.event === "approval" && payload.approval) {
-                const approval = payload.approval;
-                updateTaskData((prev) => ({
-                  ...prev,
-                  phase: "awaiting_approval",
-                  approval,
-                }));
               } else if (
                 payload.event === "plan_step" &&
                 payload.stepId &&
@@ -845,6 +1107,7 @@ export default function App() {
                 });
               } else if (payload.event === "workspace_files" && payload.files) {
                 const files = payload.files;
+                const hasPreviewEntry = "previewEntryPath" in payload;
                 const previewEntryPath = payload.previewEntryPath;
                 const pSlug = payload.projectSlug;
                 const pUrl = payload.projectUrl;
@@ -852,7 +1115,9 @@ export default function App() {
                 updateTaskData((prev) => ({
                   ...prev,
                   workspaceFiles: files,
-                  previewEntryPath: previewEntryPath || prev.previewEntryPath,
+                  previewEntryPath: hasPreviewEntry
+                    ? previewEntryPath || undefined
+                    : prev.previewEntryPath,
                   projectSlug: pSlug || prev.projectSlug,
                   projectUrl: pUrl || prev.projectUrl,
                   previewPath: pPath || prev.previewPath,
@@ -960,20 +1225,38 @@ export default function App() {
         });
       }
     }
+    return collectedAssistantText;
   };
 
-  const generateAutoTitle = async (convId: string, firstMessage: string) => {
+  const generateAutoTitle = async (
+    convId: string,
+    firstMessage: string,
+    assistantReply?: string,
+    recentMessages?: Array<{ role: "user" | "assistant"; content: string }>
+  ) => {
+    if (userRenamedIdsRef.current.has(convId)) return;
     try {
+      const memoryGroupId = preferencesRef.current.memoryGroupId;
       const res = await fetch("/api/title", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: firstMessage }),
+        headers: {
+          "Content-Type": "application/json",
+          ...(memoryGroupId ? { "X-Memory-Group": memoryGroupId } : {}),
+        },
+        body: JSON.stringify({
+          message: firstMessage,
+          assistantReply: assistantReply?.slice(0, 500),
+          recentMessages,
+          conversationId: convId,
+          memoryGroupId,
+        }),
       });
       if (!res.ok) return;
       const data = (await res.json()) as { title?: string };
-      if (data.title) {
+      const nextTitle = data.title?.trim();
+      if (nextTitle && !userRenamedIdsRef.current.has(convId)) {
         setConversations((prev) =>
-          prev.map((c) => (c.id === convId ? { ...c, title: data.title! } : c))
+          prev.map((c) => (c.id === convId ? { ...c, title: nextTitle } : c))
         );
       }
     } catch {
@@ -1035,14 +1318,14 @@ export default function App() {
     let priorHistory: ChatMessage[] = [];
     let prevInteractionId: string | undefined;
     let isFirstTurn = false;
+    let convTitle = makeInitialTitle(text, currentAttachments[0]?.name);
+    const turnModel = preferencesRef.current.selectedModel;
 
     if (isNewConv) {
       isFirstTurn = true;
-      const initialTitle =
-        text.slice(0, 42) || currentAttachments[0]?.name || "Sesi Baru";
       const newConv: Conversation = {
         id: targetConvId,
-        title: initialTitle,
+        title: convTitle,
         mode: effectiveMode,
         messages: [userMsg, assistantPlaceholder],
         createdAt: now,
@@ -1053,19 +1336,20 @@ export default function App() {
       setConversations((prev) => [newConv, ...prev]);
       setActiveId(targetConvId);
     } else {
-      const existing = conversations.find((c) => c.id === targetConvId);
+      const existing = conversationsRef.current.find((c) => c.id === targetConvId);
       priorHistory = existing?.messages || [];
       isFirstTurn = priorHistory.length === 0;
-      const lastAssistant = [...priorHistory]
-        .reverse()
-        .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
-      prevInteractionId = lastAssistant?.interactionId;
+      if (!isFirstTurn && existing?.title) {
+        convTitle = existing.title;
+      }
+      prevInteractionId = getValidPreviousInteractionId(priorHistory, turnModel);
 
       setConversations((prev) =>
         prev.map((c) =>
           c.id === targetConvId
             ? {
                 ...c,
+                ...(isFirstTurn ? { title: convTitle } : {}),
                 mode: effectiveMode,
                 updatedAt: now,
                 thinkingLevel,
@@ -1082,8 +1366,9 @@ export default function App() {
       setAttachments([]);
     }
 
-    await streamAssistantTurn({
+    const assistantReply = await streamAssistantTurn({
       convId: targetConvId,
+      conversationTitle: convTitle,
       mode: effectiveMode,
       taskId: targetConvId,
       phaseAction: isFirstTurn ? "start" : "followup",
@@ -1094,10 +1379,48 @@ export default function App() {
       assistantMsgId,
       turnThinking: thinkingLevel,
       turnStyle: style,
+      turnModel,
     });
 
-    if (isFirstTurn && text) {
-      generateAutoTitle(targetConvId, text);
+    const hasSubstantiveText = text.length > 0 && !isGenericGreetingOrPlaceholder(text);
+    const hasAttachments = currentAttachments.length > 0;
+    const titleSeedMessage =
+      text ||
+      (hasAttachments
+        ? `[Lampiran: ${currentAttachments.map((a) => a.name).join(", ")}]`
+        : "");
+    const shouldGenerateTitle =
+      !userRenamedIdsRef.current.has(targetConvId) &&
+      ((isFirstTurn && (hasSubstantiveText || hasAttachments)) ||
+        (!isFirstTurn &&
+          priorHistory.length <= 4 &&
+          isGenericGreetingOrPlaceholder(convTitle) &&
+          (hasSubstantiveText || hasAttachments)));
+
+    if (shouldGenerateTitle && (titleSeedMessage || assistantReply.trim())) {
+      const recentMessages = !isFirstTurn
+        ? [
+            ...priorHistory
+              .filter((m) => !m.isError && m.content.trim().length > 0)
+              .slice(-2)
+              .map((m) => ({
+                role: m.role,
+                content: m.content.trim().slice(0, 260),
+              })),
+            ...(titleSeedMessage
+              ? [{ role: "user" as const, content: titleSeedMessage.slice(0, 260) }]
+              : []),
+            ...(assistantReply.trim()
+              ? [{ role: "assistant" as const, content: assistantReply.trim().slice(0, 260) }]
+              : []),
+          ]
+        : undefined;
+      generateAutoTitle(
+        targetConvId,
+        titleSeedMessage,
+        assistantReply.trim() || undefined,
+        recentMessages
+      );
     }
   };
 
@@ -1156,9 +1479,8 @@ export default function App() {
         : m
     );
 
-    const lastAssistant = [...updatedPrior]
-      .reverse()
-      .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
+    const turnModel = preferencesRef.current.selectedModel;
+    const prevInteractionId = getValidPreviousInteractionId(updatedPrior, turnModel);
 
     setConversations((prev) =>
       prev.map((c) =>
@@ -1174,122 +1496,18 @@ export default function App() {
 
     await streamAssistantTurn({
       convId: activeConversation.id,
+      conversationTitle: activeConversation.title,
       mode: "task",
       taskId,
       phaseAction: "clarify_answer",
       userText: formattedAnswers,
       userAttachments: [],
       priorHistory: updatedPrior,
-      previousInteractionId: lastAssistant?.interactionId,
+      previousInteractionId: prevInteractionId,
       assistantMsgId: newAssistantId,
       turnThinking: thinkingLevel,
       turnStyle: style,
-    });
-  };
-
-  const handleRespondApproval = async (
-    taskId: string,
-    approvalId: string,
-    decision: "approved" | "revised" | "rejected",
-    note?: string
-  ) => {
-    if (!activeConversation || streamingConvIds[activeConversation.id]) return;
-
-    const targetMsg = activeConversation.messages.find(
-      (m) => m.taskData?.approval?.id === approvalId
-    );
-    const existingPlan = targetMsg?.taskData?.plan;
-
-    const updatedMessages = activeConversation.messages.map((m) =>
-      m.taskData?.approval?.id === approvalId
-        ? {
-            ...m,
-            taskData: {
-              ...m.taskData,
-              phase:
-                decision === "rejected"
-                  ? ("rejected" as const)
-                  : m.taskData.phase,
-              approval: {
-                ...m.taskData.approval,
-                status: decision,
-                userNote: note,
-              },
-            },
-          }
-        : m
-    );
-
-    if (decision === "rejected") {
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConversation.id
-            ? { ...c, updatedAt: Date.now(), messages: updatedMessages }
-            : c
-        )
-      );
-      return;
-    }
-
-    const userPrompt =
-      decision === "approved"
-        ? "Saya menyetujui rencana di atas. Silakan instal skill yang dibutuhkan, jalankan seluruh langkah secara mandiri, verifikasi hasil, dan susun laporan akhir."
-        : `Mohon revisi rencana dengan catatan berikut sebelum eksekusi: ${note || ""}`;
-
-    const now = Date.now();
-    const userMsg: ChatMessage = {
-      id: makeId(),
-      role: "user",
-      content:
-        decision === "approved"
-          ? "Setuju, silakan jalankan rencana ini."
-          : `Revisi rencana: ${note || ""}`,
-      createdAt: now,
-    };
-    const newAssistantId = makeId();
-    const assistantPlaceholder: ChatMessage = {
-      id: newAssistantId,
-      role: "assistant",
-      content: "",
-      thought: "",
-      createdAt: now + 1,
-      isStreaming: true,
-      taskData: {
-        taskId,
-        phase: decision === "approved" ? "executing" : "planning",
-        ...(existingPlan ? { plan: existingPlan } : {}),
-      },
-    };
-
-    const lastAssistant = [...updatedMessages]
-      .reverse()
-      .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
-
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === activeConversation.id
-          ? {
-              ...c,
-              updatedAt: now,
-              messages: [...updatedMessages, userMsg, assistantPlaceholder],
-            }
-          : c
-      )
-    );
-
-    await streamAssistantTurn({
-      convId: activeConversation.id,
-      mode: "task",
-      taskId,
-      phaseAction: decision === "approved" ? "approve" : "revise",
-      existingPlan,
-      userText: userPrompt,
-      userAttachments: [],
-      priorHistory: updatedMessages,
-      previousInteractionId: lastAssistant?.interactionId,
-      assistantMsgId: newAssistantId,
-      turnThinking: thinkingLevel,
-      turnStyle: style,
+      turnModel,
     });
   };
 
@@ -1314,7 +1532,7 @@ export default function App() {
         code: data.content,
         previewUrl:
           data.language === "html"
-            ? `/preview/${encodeURIComponent(taskId)}/${data.path}`
+            ? `/preview/${encodeURIComponent(taskId)}/${data.path.split("/").map(encodeURIComponent).join("/")}`
             : undefined,
       });
     } catch {
@@ -1343,7 +1561,7 @@ export default function App() {
       title: entryPath,
       language: "html",
       code,
-      previewUrl: `/preview/${encodeURIComponent(taskId)}/${entryPath}`,
+      previewUrl: `/preview/${encodeURIComponent(taskId)}/${entryPath.split("/").map(encodeURIComponent).join("/")}`,
     });
   };
 
@@ -1358,9 +1576,8 @@ export default function App() {
     if (!userMsg || userMsg.role !== "user") return;
 
     const priorHistory = activeConversation.messages.slice(0, idx - 1);
-    const prevAssistant = [...priorHistory]
-      .reverse()
-      .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
+    const turnModel = preferencesRef.current.selectedModel;
+    const prevInteractionId = getValidPreviousInteractionId(priorHistory, turnModel);
 
     const newAssistantId = makeId();
     const freshPlaceholder: ChatMessage = {
@@ -1370,6 +1587,14 @@ export default function App() {
       thought: "",
       createdAt: Date.now(),
       isStreaming: true,
+      ...(activeConversation.mode === "task"
+        ? {
+            taskData: {
+              taskId: activeConversation.id,
+              phase: "analyzing" as const,
+            },
+          }
+        : {}),
     };
 
     setConversations((prev) =>
@@ -1393,6 +1618,7 @@ export default function App() {
 
     await streamAssistantTurn({
       convId: activeConversation.id,
+      conversationTitle: activeConversation.title,
       mode: activeConversation.mode || "chat",
       taskId: activeConversation.id,
       phaseAction: idx <= 1 ? "start" : "followup",
@@ -1400,10 +1626,11 @@ export default function App() {
       userText: userMsg.content,
       userAttachments: userMsg.attachments || [],
       priorHistory,
-      previousInteractionId: prevAssistant?.interactionId,
+      previousInteractionId: prevInteractionId,
       assistantMsgId: newAssistantId,
       turnThinking: thinkingLevel,
       turnStyle: style,
+      turnModel,
     });
   };
 
@@ -1417,9 +1644,8 @@ export default function App() {
 
     const oldUserMsg = activeConversation.messages[idx];
     const priorHistory = activeConversation.messages.slice(0, idx);
-    const prevAssistant = [...priorHistory]
-      .reverse()
-      .find((m) => m.role === "assistant" && m.interactionId && !m.isError);
+    const turnModel = preferencesRef.current.selectedModel;
+    const prevInteractionId = getValidPreviousInteractionId(priorHistory, turnModel);
 
     const updatedUserMsg: ChatMessage = {
       ...oldUserMsg,
@@ -1434,6 +1660,14 @@ export default function App() {
       thought: "",
       createdAt: Date.now() + 1,
       isStreaming: true,
+      ...(activeConversation.mode === "task"
+        ? {
+            taskData: {
+              taskId: activeConversation.id,
+              phase: "analyzing" as const,
+            },
+          }
+        : {}),
     };
 
     setConversations((prev) =>
@@ -1450,16 +1684,18 @@ export default function App() {
 
     await streamAssistantTurn({
       convId: activeConversation.id,
+      conversationTitle: activeConversation.title,
       mode: activeConversation.mode || "chat",
       taskId: activeConversation.id,
       phaseAction: idx === 0 ? "start" : "followup",
       userText: newContent,
       userAttachments: oldUserMsg.attachments || [],
       priorHistory,
-      previousInteractionId: prevAssistant?.interactionId,
+      previousInteractionId: prevInteractionId,
       assistantMsgId: newAssistantId,
       turnThinking: thinkingLevel,
       turnStyle: style,
+      turnModel,
     });
   };
 
@@ -1487,6 +1723,95 @@ export default function App() {
     activeStreamsRef.current.get(activeId)?.abort();
   };
 
+  const handleOpenCall = () => {
+    setIsSettingsOpen(false);
+    const ctx = createUnlockedAudioContext(24000);
+    callAudioCtxRef.current = ctx;
+    playSoftChime(ctx, "connect");
+    setIsCallOpen(true);
+  };
+
+  const handleCallClose = useCallback(
+    (entries: CallTranscriptEntry[]) => {
+      setIsCallOpen(false);
+      callAudioCtxRef.current = null;
+
+      const cleaned = entries
+        .map((e) => ({ ...e, text: e.text.trim() }))
+        .filter((e) => e.text.length > 0);
+      const firstUser = cleaned.find((e) => e.role === "user");
+      if (!firstUser) return;
+
+      const firstAssistant =
+        cleaned.find(
+          (e) => e.role === "assistant" && e.createdAt >= firstUser.createdAt
+        ) || cleaned.find((e) => e.role === "assistant");
+      const now = Date.now();
+      const callMessages: ChatMessage[] = cleaned.map((e) => ({
+        id: makeId(),
+        role: e.role,
+        content: e.text,
+        createdAt: e.createdAt || now,
+        isStreaming: false,
+      }));
+      const recentForTitle = cleaned.slice(-4).map((e) => ({
+        role: e.role,
+        content: e.text,
+      }));
+      const initialTitle = makeInitialTitle(firstUser.text);
+
+      const existing = activeId
+        ? conversationsRef.current.find((c) => c.id === activeId)
+        : undefined;
+
+      if (existing) {
+        const wasEmpty = existing.messages.length === 0;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === existing.id
+              ? {
+                  ...c,
+                  ...(wasEmpty ? { title: initialTitle } : {}),
+                  messages: [...c.messages, ...callMessages],
+                  updatedAt: now,
+                }
+              : c
+          )
+        );
+        if (wasEmpty) {
+          void generateAutoTitle(
+            existing.id,
+            firstUser.text,
+            firstAssistant?.text,
+            recentForTitle
+          );
+        }
+      } else {
+        const newId = makeId();
+        const newConv: Conversation = {
+          id: newId,
+          title: initialTitle,
+          mode: "chat",
+          messages: callMessages,
+          createdAt: now,
+          updatedAt: now,
+          thinkingLevel,
+          style,
+        };
+        setConversations((prev) => [newConv, ...prev]);
+        setActiveId(newId);
+        setDraftMode("chat");
+        void generateAutoTitle(
+          newId,
+          firstUser.text,
+          firstAssistant?.text,
+          recentForTitle
+        );
+      }
+    },
+    [activeId, thinkingLevel, style]
+  );
+
   const isEmptyState =
     !activeConversation || activeConversation.messages.length === 0;
   const starterPrompts =
@@ -1501,12 +1826,6 @@ export default function App() {
         return {
           taskId: td.taskId,
           clarification: td.clarification,
-        };
-      }
-      if (td.approval?.status === "pending") {
-        return {
-          taskId: td.taskId,
-          approval: td.approval,
         };
       }
     }
@@ -1561,15 +1880,26 @@ export default function App() {
               </button>
             </div>
 
-            {activeArtifact && (
+            <div className="flex items-center gap-2 shrink-0">
+              {activeArtifact && (
+                <button
+                  type="button"
+                  onClick={() => setActiveArtifact(null)}
+                  className="lg:hidden px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-surface)] border border-[var(--claude-border)] text-[var(--claude-text)] whitespace-nowrap shrink-0"
+                >
+                  Tutup Artefak
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setActiveArtifact(null)}
-                className="lg:hidden px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-surface)] border border-[var(--claude-border)] text-[var(--claude-text)] whitespace-nowrap shrink-0"
+                onClick={handleOpenCall}
+                className="w-9 h-9 flex items-center justify-center rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[var(--claude-accent)] shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                title="Panggilan suara live"
+                aria-label="Mulai panggilan suara live"
               >
-                Tutup Artefak
+                <AudioLines className="w-[18px] h-[18px]" strokeWidth={2.1} />
               </button>
-            )}
+            </div>
           </header>
 
           {isEmptyState ? (
@@ -1606,7 +1936,9 @@ export default function App() {
                   onSelectModel={(modelId) =>
                     setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
                   }
-                  onSend={() => sendMessage()}
+                  onSend={(overrideText) =>
+                    sendMessage(overrideText, overrideText !== undefined ? [] : undefined)
+                  }
                   onStop={handleStop}
                   isGenerating={isCurrentGenerating}
                   autoFocus
@@ -1644,8 +1976,6 @@ export default function App() {
                   onEditUserMessage={handleEditUserMessage}
                   onFeedback={handleFeedback}
                   onOpenArtifact={setActiveArtifact}
-                  onSubmitClarification={handleSubmitClarification}
-                  onRespondApproval={handleRespondApproval}
                   onOpenWorkspaceFile={handleOpenWorkspaceFile}
                   onOpenWorkspacePreview={handleOpenWorkspacePreview}
                   isGenerating={isCurrentGenerating}
@@ -1673,7 +2003,9 @@ export default function App() {
                     onSelectModel={(modelId) =>
                       setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
                     }
-                    onSend={() => sendMessage()}
+                    onSend={(overrideText) =>
+                      sendMessage(overrideText, overrideText !== undefined ? [] : undefined)
+                    }
                     onStop={handleStop}
                     isGenerating={isCurrentGenerating}
                     placeholder={
@@ -1692,10 +2024,8 @@ export default function App() {
             <TaskBottomOverlay
               taskId={pendingTaskOverlay.taskId}
               clarification={pendingTaskOverlay.clarification}
-              approval={pendingTaskOverlay.approval}
               isGenerating={isCurrentGenerating}
               onSubmitClarification={handleSubmitClarification}
-              onRespondApproval={handleRespondApproval}
             />
           )}
         </main>
@@ -1732,6 +2062,48 @@ export default function App() {
           preferences={preferences}
           onSave={setPreferences}
           onClose={() => setIsSettingsOpen(false)}
+        />
+      )}
+
+      {isCallOpen && (
+        <LiveCallModal
+          initialVoiceId={preferences.callVoiceId || "gadis"}
+          initialPace={preferences.callPace || "normal"}
+          initialVoiceProvider={preferences.callVoiceProvider || "voxcpm"}
+          initialCustomStyle={preferences.callCustomStyle || ""}
+          initialCfgValue={
+            typeof preferences.callCfgValue === "number" ? preferences.callCfgValue : 2.0
+          }
+          initialDenoise={Boolean(preferences.callDenoise)}
+          userName={preferences.userName || ""}
+          customInstructions={preferences.customInstructions || ""}
+          memoryEnabled={preferences.memoryEnabled !== false}
+          memoryGroupId={preferences.memoryGroupId || ""}
+          conversationId={activeConversation?.id}
+          conversationTitle={activeConversation?.title}
+          initialHistory={(activeConversation?.messages || [])
+            .filter((m) => !m.isError && m.content.trim().length > 0)
+            .slice(-10)
+            .map((m) => ({
+              role: m.role,
+              content: m.content.trim().slice(0, 500),
+            }))}
+          pastChats={
+            preferences.memoryEnabled !== false
+              ? buildPastChatsContext(conversations, activeConversation?.id || "", "")
+              : []
+          }
+          preUnlockedAudioCtx={callAudioCtxRef.current}
+          onChangeVoice={(callVoiceId) =>
+            setPreferences((prev) => ({ ...prev, callVoiceId }))
+          }
+          onChangePace={(callPace: CallPace) =>
+            setPreferences((prev) => ({ ...prev, callPace }))
+          }
+          onChangeVoiceSettings={(patch) =>
+            setPreferences((prev) => ({ ...prev, ...patch }))
+          }
+          onClose={handleCallClose}
         />
       )}
     </div>

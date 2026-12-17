@@ -286,16 +286,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {/* Sidebar Bottom Footer: Settings on left (matching pill circle), New Chat taller in bottom-right */}
-          <div className="mt-auto px-3 py-3 border-t border-[var(--claude-border)] flex items-center justify-between gap-2 bg-[var(--claude-sidebar)]">
+          {/* Sidebar Bottom Footer */}
+          <div className="mt-auto shrink-0 px-4 pt-2.5 pb-[calc(1rem+env(safe-area-inset-bottom))] flex items-center justify-between gap-3 bg-transparent">
             <button
               type="button"
               onClick={onOpenSettings}
-              className="w-11 h-11 flex items-center justify-center rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[var(--claude-text)] shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] shrink-0"
+              className="w-11 h-11 p-0 flex items-center justify-center rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[var(--claude-text)] shadow-xs leading-none box-border transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] shrink-0"
               title="Pengaturan"
               aria-label="Pengaturan"
             >
-              <FontAwesomeIcon icon={faGear} className="text-[15px]" />
+              <FontAwesomeIcon icon={faGear} className="text-[16px]" />
             </button>
 
             <button
@@ -304,13 +304,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onNewChat();
                 onCloseMobile();
               }}
-              className="inline-flex items-center justify-center gap-2 min-h-[46px] h-[46px] px-5 py-2.5 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[13.5px] font-medium text-[var(--claude-text)] shadow-xs transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+              className="h-11 px-5 py-0 flex items-center justify-center gap-2 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] shadow-xs text-[14px] leading-none font-medium text-[var(--claude-text)] box-border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
               title="Mulai sesi baru"
               aria-label="New Chat"
             >
               <FontAwesomeIcon
                 icon={faPenToSquare}
-                className="text-[13.5px] text-[var(--claude-accent)] shrink-0"
+                className="text-[14px] text-[var(--claude-accent)] shrink-0"
               />
               <span>New Chat</span>
             </button>

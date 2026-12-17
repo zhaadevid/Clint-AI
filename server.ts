@@ -2,12 +2,20 @@ import "dotenv/config";
 import dns from "dns/promises";
 import express from "express";
 import fs from "fs";
+import http from "http";
 import net from "net";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import { attachLiveCallWebSocket, registerLiveCallRoutes } from "./server/liveCall.ts";
 import { chromeDevToolsMcp } from "./server/chromeDevToolsMcp.ts";
-import { graphitiMemory } from "./server/graphitiTools.ts";
+import {
+  graphitiMemory,
+  normalizeMemoryGroupId,
+  shouldExtractFactsFromTurn,
+  type GraphExtractorFn,
+  type PastChatExcerpt,
+} from "./server/graphitiTools.ts";
 import {
   runGptResearcher,
   getLastGptResearcherSources,
@@ -416,6 +424,7 @@ interface ChatHistoryMessage {
   role: "user" | "assistant";
   content: string;
   attachments?: AttachmentPayload[];
+  isError?: boolean;
 }
 
 const STYLE_INSTRUCTIONS: Record<string, string> = {
@@ -432,28 +441,36 @@ const STYLE_INSTRUCTIONS: Record<string, string> = {
 function buildSystemInstruction(
   style: string,
   deepResearch: boolean,
-  customInstructions?: string
+  customInstructions?: string,
+  hasTools = false,
+  memoryContext = ""
 ): string {
   const styleNote = STYLE_INSTRUCTIONS[style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
-    "Anda adalah asisten AI yang cerdas, analitis, teliti, jujur, dan sangat rapi dalam menyajikan informasi.",
+    "Anda adalah asisten AI yang cerdas, teliti, jujur, dan rapi dalam menyajikan informasi.",
     "Gunakan bahasa yang sama dengan bahasa pengguna (jika pengguna menulis dalam Bahasa Indonesia, balas dalam Bahasa Indonesia yang natural dan baik).",
-    "TERAPKAN PENALARAN MENDALAM & KOMPLEKS: sebelum menjawab, uraikan masalah menjadi komponen inti, identifikasi konteks tersirat, verifikasi asumsi, pertimbangkan sudut pandang alternatif atau edge case, periksa ulang konsistensi fakta/kode, lalu sintesiskan jawaban paling akurat dan terstruktur.",
-    "Format jawaban Anda dengan Markdown yang bersih dan terstruktur (judul seperlunya, daftar poin yang rapi, tabel bila membandingkan data, dan blok kode berlabel bahasa).",
+    deepResearch
+      ? "TERAPKAN PENALARAN MENDALAM & KOMPLEKS: uraikan masalah menjadi komponen inti, verifikasi fakta lintas sumber, pertimbangkan sudut pandang alternatif, lalu sintesiskan jawaban paling akurat dan terstruktur."
+      : "Berikan jawaban yang akurat, langsung pada inti, dan tetap teliti.",
+    "Format jawaban dengan Markdown yang bersih dan terstruktur (judul seperlunya, daftar poin rapi, tabel bila membandingkan data, dan blok kode berlabel bahasa).",
     "Saat menulis kode (HTML, CSS, JavaScript, TypeScript, Python, dll.), SELALU berikan kode secara LENGKAP dari baris pertama hingga baris terakhir (full code). DILARANG KERAS memotong, menyingkat, atau mengganti bagian kode dengan komentar seperti '// ... sisa kode', '/* ... */', atau placeholder.",
-    "ANALISIS MULTIMODAL MENYELURUH: Anda mampu menganalisis segala jenis masukan—gambar (detail visual, teks/OCR, desain UI, diagram, kode pada screenshot, bug visual), PDF, dokumen, spreadsheet/CSV, file kode/konfigurasi, audio/rekaman suara (isi ucapan, maksud, nada), maupun video.",
-    "ATURAN KERAHASIAAN NAMA SISTEM INTERNAL (WAJIB): DILARANG KERAS menyebut nama tool internal, MCP, bridge, atau layanan internal seperti 'Chrome DevTools MCP', 'DevTools MCP', 'MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'webSearch', 'scrapeApp', 'devtoolsOpenPage', 'devtoolsInspect', 'devtoolsInteract', 'graphitiAddEpisode', 'graphitiSearch', atau 'Page ID' di dalam teks jawaban maupun status berpikir. Jelaskan tindakan Anda secara alami dalam bahasa manusia biasa (misalnya: 'Saya membuka dan memeriksa halaman tersebut', 'Saya menelusuri beberapa sumber web', 'Saya mencatat preferensi ini').",
-    "Anda dapat melakukan pencarian web cepat (`webSearch`), mengekstrak isi halaman (`scrapeApp`), menjalankan riset multi-sumber mendalam (`gptResearcher`, `gptResearcherGetSources`), memeriksa dan menguji halaman web secara langsung di browser (`devtoolsOpenPage`, `devtoolsInspect`, `devtoolsInteract`), serta mengingat dan menyimpan fakta penting lintas percakapan (`graphitiSearch`, `graphitiAddEpisode`, `graphitiManage`).",
-    "Saat pengguna meminta membuka, menguji, mengambil screenshot, memeriksa error console, network, tampilan CSS, atau men-debug aplikasi web pada URL publik, jalankan pemeriksaan browser (`devtoolsOpenPage` lalu `devtoolsInspect`/`devtoolsInteract`) secara otomatis. Jangan pernah mengakses URL internal/localhost.",
-    "Saat memanggil tool apa pun, selalu isi `statusText` dengan kalimat singkat natural dalam bahasa pengguna yang spesifik menjelaskan apa yang sedang dicari, diperiksa, atau disimpan (tanpa template kaku dan tanpa menyebut nama tool/MCP internal).",
-    "Efisiensikan pemanggilan tool: maksimal 2–3 kali pencarian sudah cukup untuk sebagian besar pertanyaan.",
-    "Sertakan referensi tautan/URL sumber yang relevan secara rapi di akhir atau di dalam pembahasan.",
+    "ANALISIS MULTIMODAL: Anda mampu menganalisis gambar (visual, teks/OCR, UI, diagram, kode pada screenshot), PDF, dokumen, CSV, file kode, audio/rekaman suara, maupun video.",
+    "ATURAN KERAHASIAAN NAMA SISTEM INTERNAL (WAJIB): DILARANG KERAS menyebut nama tool internal, MCP, bridge, atau layanan internal seperti 'Chrome DevTools MCP', 'DevTools MCP', 'MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'webSearch', 'scrapeApp', 'devtoolsOpenPage', 'devtoolsInspect', 'devtoolsInteract', 'graphitiAddEpisode', 'graphitiSearch', atau 'Page ID' di dalam teks jawaban maupun status berpikir. Jelaskan tindakan secara alami dalam bahasa manusia biasa.",
     `Gaya penulisan yang dipilih: ${styleNote}`,
   ];
+  if (hasTools || deepResearch) {
+    parts.push(
+      "Anda memiliki akses ke tool yang dilampirkan pada permintaan ini (misalnya pencarian web, ekstraksi halaman, inspeksi browser untuk URL publik, riset multi-sumber, atau memori lintas percakapan). Gunakan seperlunya saja (maksimal 2–3 panggilan untuk sebagian besar pertanyaan) dan jangan pernah mengakses URL internal/localhost.",
+      "Saat memanggil tool apa pun, selalu isi `statusText` dengan kalimat singkat natural dalam bahasa pengguna tanpa menyebut nama tool/MCP internal. Sertakan referensi tautan/URL sumber yang relevan secara rapi."
+    );
+  }
   if (deepResearch) {
     parts.push(
       "MODE DEEP RESEARCH AKTIF: Gunakan riset mendalam multi-sumber (`gptResearcher` dengan `mode: 'deep_research'`) untuk menyusun laporan komprehensif yang terstruktur, analitis, dan lengkap dengan sitasi sumber."
     );
+  }
+  if (memoryContext && memoryContext.trim().length > 0) {
+    parts.push(memoryContext.trim());
   }
   if (customInstructions && customInstructions.trim().length > 0) {
     parts.push(`Instruksi khusus dari pengguna:\n${customInstructions.trim()}`);
@@ -514,16 +531,25 @@ function buildStatelessInput(
   latestText: string,
   latestAttachments: AttachmentPayload[]
 ) {
-  const turns: Array<Record<string, unknown>> = [];
+  const turns: Array<{ type: "user_input" | "model_output"; content: Array<Record<string, unknown>> }> = [];
 
   for (const msg of history) {
     if (msg.role === "user") {
       const content = buildUserContentBlocks(msg.content, msg.attachments);
       if (content.length > 0) {
-        turns.push({ type: "user_input", content });
+        const prev = turns[turns.length - 1];
+        if (prev && prev.type === "user_input") {
+          prev.content.push(...content);
+        } else {
+          turns.push({ type: "user_input", content });
+        }
       }
-    } else {
-      if (msg.content.trim().length > 0) {
+    } else if (msg.content.trim().length > 0) {
+      if (turns.length === 0) continue;
+      const prev = turns[turns.length - 1];
+      if (prev && prev.type === "model_output") {
+        prev.content.push({ type: "text", text: msg.content });
+      } else {
         turns.push({
           type: "model_output",
           content: [{ type: "text", text: msg.content }],
@@ -539,45 +565,217 @@ function buildStatelessInput(
       : latestContent;
   }
 
-  turns.push({ type: "user_input", content: latestContent });
+  const lastTurn = turns[turns.length - 1];
+  if (lastTurn && lastTurn.type === "user_input") {
+    lastTurn.content.push(...latestContent);
+  } else {
+    turns.push({ type: "user_input", content: latestContent });
+  }
   return turns;
 }
 
-function compactChatHistory(history: ChatHistoryMessage[]): ChatHistoryMessage[] {
-  if (history.length <= 10) return history;
-  const totalChars = history.reduce((sum, m) => sum + (m.content?.length || 0), 0);
-  if (history.length <= 14 && totalChars <= 24000) return history;
+function compactChatHistory(history: ChatHistoryMessage[]): {
+  messages: ChatHistoryMessage[];
+  olderSummary: string;
+} {
+  const raw = Array.isArray(history) ? history : [];
+  const cleaned: ChatHistoryMessage[] = [];
+  const recentMediaCutoff = Math.max(0, raw.length - 4);
 
-  const keepRecentCount = 8;
-  const older = history.slice(0, history.length - keepRecentCount);
-  const recent = history.slice(history.length - keepRecentCount);
+  for (let i = 0; i < raw.length; i++) {
+    const m = raw[i];
+    if (!m || (m.role !== "user" && m.role !== "assistant") || m.isError) continue;
+    const isOldTurn = i < recentMediaCutoff;
+    const keptAttachments: AttachmentPayload[] = [];
+    const attachmentNotes: string[] = [];
 
-  const summaryLines = older
+    for (const att of m.attachments || []) {
+      if (!att || typeof att.name !== "string") continue;
+      const hasData = typeof att.data === "string" && att.data.length > 0;
+      if (att.isText && hasData && !isOldTurn) {
+        keptAttachments.push(att);
+      } else if (!att.isText && hasData && !isOldTurn && att.data.length <= 2_500_000) {
+        keptAttachments.push(att);
+      } else if (att.isText && hasData && isOldTurn) {
+        attachmentNotes.push(`[Lampiran teks sebelumnya: ${att.name}]`);
+      } else {
+        attachmentNotes.push(`[Lampiran sebelumnya: ${att.name}]`);
+      }
+    }
+
+    const baseText = typeof m.content === "string" ? m.content.trim() : "";
+    const combinedText = [attachmentNotes.join(" "), baseText].filter(Boolean).join("\n");
+    if (!combinedText && keptAttachments.length === 0) continue;
+
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && prev.role === m.role) {
+      prev.content = [prev.content, combinedText].filter(Boolean).join("\n\n");
+      if (keptAttachments.length > 0) {
+        prev.attachments = [...(prev.attachments || []), ...keptAttachments];
+      }
+    } else {
+      cleaned.push({
+        role: m.role,
+        content: combinedText,
+        ...(keptAttachments.length > 0 ? { attachments: keptAttachments } : {}),
+      });
+    }
+  }
+
+  // Drop orphan leading assistant message
+  while (cleaned.length > 0 && cleaned[0].role === "assistant") {
+    cleaned.shift();
+  }
+
+  const MAX_RECENT_MESSAGES = 24;
+  const MAX_RECENT_CHARS = 48000;
+  const MIN_RECENT_MESSAGES = 10;
+
+  let totalChars = 0;
+  let startIdx = cleaned.length;
+  for (let i = cleaned.length - 1; i >= 0; i--) {
+    const count = cleaned.length - i;
+    const len = cleaned[i].content.length;
+    if (count > MAX_RECENT_MESSAGES) break;
+    if (count > MIN_RECENT_MESSAGES && totalChars + len > MAX_RECENT_CHARS) break;
+    totalChars += len;
+    startIdx = i;
+  }
+
+  const older = cleaned.slice(0, startIdx);
+  const recent = cleaned.slice(startIdx).map((m, idx, arr) => {
+    const isVeryRecent = idx >= arr.length - 4;
+    const maxLen = isVeryRecent ? 24000 : 8000;
+    return m.content.length > maxLen
+      ? { ...m, content: `${m.content.slice(0, maxLen)}\n...(dipersingkat)` }
+      : m;
+  });
+
+  if (older.length === 0) {
+    return { messages: recent, olderSummary: "" };
+  }
+
+  // Preserve the earliest 6 turns (where goals/names/rules appear) plus the latest 34 older turns
+  const preservedOlder =
+    older.length <= 40 ? older : [...older.slice(0, 6), ...older.slice(-34)];
+
+  const summaryLines = preservedOlder
     .map((m) => {
       const roleLabel = m.role === "user" ? "Pengguna" : "Asisten";
-      const snippet = (m.content || "").replace(/\s+/g, " ").trim().slice(0, 260);
+      const snippet = m.content.replace(/\s+/g, " ").trim().slice(0, 420);
       return snippet ? `- ${roleLabel}: ${snippet}` : "";
     })
-    .filter(Boolean)
-    .slice(-12);
+    .filter(Boolean);
 
-  if (summaryLines.length === 0) return recent;
+  const olderSummary =
+    summaryLines.length > 0
+      ? `RINGKASAN BAGIAN AWAL PERCAKAPAN INI:\n${summaryLines.join("\n").slice(0, 8000)}`
+      : "";
 
-  const contextSummaryMsg: ChatHistoryMessage = {
-    role: "user",
-    content: `[Ringkasan Konteks Percakapan Sebelumnya]\n${summaryLines.join("\n")}\n[Akhir Ringkasan Konteks]`,
-  };
-
-  return [contextSummaryMsg, ...recent];
+  return { messages: recent, olderSummary };
 }
+
+function appendOlderSummary(baseInstruction: string, olderSummary: string): string {
+  return olderSummary ? `${baseInstruction}\n\n${olderSummary}` : baseInstruction;
+}
+
+function sanitizePastChats(raw: unknown): PastChatExcerpt[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PastChatExcerpt[] = [];
+  for (const item of raw.slice(0, 10)) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim().slice(0, 100) : "";
+    const excerpt =
+      typeof rec.excerpt === "string" ? rec.excerpt.trim().slice(0, 1000) : "";
+    if (!id || !excerpt) continue;
+    out.push({
+      id,
+      title:
+        typeof rec.title === "string"
+          ? rec.title.trim().slice(0, 140)
+          : "Percakapan sebelumnya",
+      updatedAt:
+        typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt)
+          ? rec.updatedAt
+          : undefined,
+      mode: typeof rec.mode === "string" ? rec.mode.slice(0, 20) : undefined,
+      excerpt,
+    });
+  }
+  return out;
+}
+
+function createXkiroGraphExtractor(
+  xkiroKey: string | null
+): GraphExtractorFn | undefined {
+  if (!xkiroKey) return undefined;
+  return async (prompt: string) => {
+    const resp = await fetch("https://xkiro.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${xkiroKey}`,
+      },
+      body: JSON.stringify({
+        model: "qwen/qwen3.7-flash:free",
+        messages: [{ role: "user", content: prompt }],
+        stream: false,
+        max_tokens: 900,
+        enable_thinking: false,
+        reasoning_effort: "low",
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  };
+}
+
+function sanitizeUiText(text: string): string {
+  return text
+    .replace(/\b(chrome\s*devtools\s*mcp|devtools\s*mcp|graphiti|gpt\s*researcher|firecrawl|page\s*id)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+const FRIENDLY_TASK_TOOL_LABELS: Record<string, string> = {
+  askClarification: "Klarifikasi kebutuhan",
+  createTaskPlan: "Perencanaan tugas",
+  updatePlanStep: "Pembaruan langkah",
+  listAvailableSkills: "Katalog skill",
+  installSkill: "Instalasi skill",
+  executeSkill: "Eksekusi skill",
+  workspaceWriteFile: "Penulisan file proyek",
+  workspaceReadFile: "Pembacaan file proyek",
+  workspaceListFiles: "Daftar file proyek",
+  workspaceDeleteFile: "Penghapusan file proyek",
+  runPlugin: "Plugin analisis",
+  verifyWorkspace: "Verifikasi proyek",
+  runTestScript: "Pengujian otomatis",
+  submitFinalReport: "Laporan akhir",
+  webSearch: "Pencarian web",
+  scrapeApp: "Ekstraksi halaman",
+  gptResearcher: "Riset mendalam",
+  gptResearcherGetSources: "Daftar sumber riset",
+  devtoolsOpenPage: "Inspeksi browser",
+  devtoolsInspect: "Audit halaman web",
+  devtoolsInteract: "Pengujian interaksi browser",
+  graphitiAddEpisode: "Penyimpanan memori",
+  graphitiSearch: "Pencarian memori",
+  graphitiManage: "Pengelolaan memori",
+};
 
 function resolveGeminiThinkingLevel(
   modelId: string,
   requested: string
-): "minimal" | "low" | "medium" | "high" | "xhigh" {
+): "minimal" | "low" | "medium" | "high" {
+  // Cap at "high" for @google/genai 2.x compatibility ("xhigh" requires SDK >= 3.1.0)
   if (modelId === DEEP_REASONING_MODEL_ID) {
-    if (requested === "xhigh") return "xhigh";
-    if (requested === "high") return "high";
+    if (requested === "high" || requested === "xhigh") return "high";
     if (requested === "medium") return "medium";
     return "low"; // gemini-4-hydrogen does not support "minimal"
   }
@@ -589,7 +787,7 @@ function resolveGeminiThinkingLevel(
   ) {
     return requested;
   }
-  return "medium";
+  return "minimal";
 }
 
 function formatApiError(err: unknown): { status: number; message: string } {
@@ -899,10 +1097,162 @@ const CHAT_TOOLS = [
   },
 ];
 
+function selectChatTools(
+  message: string,
+  deepResearch: boolean,
+  memoryEnabled = true
+): typeof CHAT_TOOLS {
+  if (deepResearch) {
+    return CHAT_TOOLS.filter((t) =>
+      ["gptResearcher", "gptResearcherGetSources", "webSearch", "scrapeApp"].includes(t.name)
+    );
+  }
+  const text = (message || "").trim();
+  if (!text) return [];
+  const lower = text.toLowerCase();
+  const names = new Set<string>();
+
+  const hasUrl = /https?:\/\/\S+|www\.\S+/i.test(text);
+  const wantsBrowser =
+    /\b(screenshot|tangkapan layar|devtools|console|network|lighthouse|audit|inspect|inspeksi|debug\s+(web|situs|halaman|url)|buka\s+(web|situs|halaman|link|url)|cek\s+(web|situs|halaman|tampilan|url)|scrape|ekstrak\s+(web|halaman|situs))\b/i.test(
+      lower
+    );
+  const hasDomainWithAction =
+    wantsBrowser &&
+    /\b[a-z0-9-]+\.(com|id|org|net|io|dev|app|ai|co|xyz|gg|gov|edu)\b/i.test(lower);
+
+  if (hasUrl || hasDomainWithAction) {
+    names.add("scrapeApp");
+    names.add("devtoolsOpenPage");
+    names.add("devtoolsInspect");
+    names.add("devtoolsInteract");
+  } else if (wantsBrowser) {
+    names.add("devtoolsInspect");
+    names.add("devtoolsInteract");
+  }
+
+  if (
+    /\b(deep\s*research|riset\s*mendalam|penelitian\s*mendalam|laporan\s*riset|sumber\s*(riset|sebelumnya|tadi))\b/i.test(
+      lower
+    )
+  ) {
+    names.add("gptResearcher");
+    names.add("gptResearcherGetSources");
+    names.add("webSearch");
+    names.add("scrapeApp");
+  }
+
+  if (
+    /\b(terbaru|terkini|hari ini|sekarang|saat ini|berita|news|latest|today|current|cuaca|weather|harga\s+\w+|kurs|nilai tukar|saham|crypto|btc|bitcoin|eth|skor|hasil pertandingan|jadwal|rilis terbaru|versi terbaru|siapa\s+(presiden|ceo|menteri|gubernur|juara)|cari(kan)?\s+(di\s+)?(web|internet|google|online|info)|search\s+(the\s+)?(web|online)|googling|browse|2025|2026|2027|update\s+terbaru)\b/i.test(
+      lower
+    )
+  ) {
+    names.add("webSearch");
+    names.add("scrapeApp");
+  }
+
+  if (
+    memoryEnabled &&
+    /\b(ingat(kan)?|inget|simpan\s+(ke\s+)?(memori|ingatan)|catat\s+(preferensi|fakta|ini)|memori|memory|lupa(kan)?|hapus\s+memori|remember|recall|preferensi\s+(saya|ku|aku)|siapa\s+nama\s*(saya|ku|aku)|nama\s*(saya|ku|aku)|panggil\s*(saya|aku)|yang\s+pernah\s+(saya|aku|ku)\s+(bilang|kasih tahu|sebut)|chat\s+(sebelumnya|lalu|lama|tadi|kemarin)|obrolan\s+(sebelumnya|lalu|lama|tadi|kemarin)|percakapan\s+(sebelumnya|lalu|lama|tadi|kemarin)|tadi\s+kita\s+bahas|sebelumnya\s+kita|previous\s+chat|last\s+chat|earlier\s+we|favorit(ku|\s+saya)|proyek(ku|\s+saya)|biodata|profil\s+(saya|ku))\b/i.test(
+      lower
+    )
+  ) {
+    names.add("graphitiSearch");
+    names.add("graphitiAddEpisode");
+    names.add("graphitiManage");
+  }
+
+  if (names.size === 0) return [];
+  return CHAT_TOOLS.filter((t) => names.has(t.name));
+}
+
 app.get("/api/models", async (_req, res) => {
   try {
     const catalog = buildMergedModelCatalog();
     res.json(catalog);
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.get("/api/memory", (req, res) => {
+  try {
+    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    res.json(graphitiMemory.getSummary(groupId));
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.delete("/api/memory/fact/:id", (req, res) => {
+  try {
+    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const id = String(req.params.id || "").trim();
+    if (!id || id.length > 100) {
+      res.status(400).json({ error: "ID fakta tidak valid." });
+      return;
+    }
+    res.json(graphitiMemory.deleteFact(id, groupId));
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.delete("/api/memory/episode/:id", (req, res) => {
+  try {
+    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const id = String(req.params.id || "").trim();
+    if (!id || id.length > 100) {
+      res.status(400).json({ error: "ID catatan tidak valid." });
+      return;
+    }
+    res.json(graphitiMemory.manage({ action: "delete_episode", episodeId: id, groupId }));
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.delete("/api/memory/conversation/:conversationId", (req, res) => {
+  try {
+    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const convId = String(req.params.conversationId || "").trim();
+    if (!convId || convId.length > 120) {
+      res.status(400).json({ error: "ID percakapan tidak valid." });
+      return;
+    }
+    res.json(graphitiMemory.deleteByConversationId(convId, groupId));
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.patch("/api/memory/conversation/:conversationId", (req, res) => {
+  try {
+    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const convId = String(req.params.conversationId || "").trim();
+    const rawTitle = (req.body as { title?: unknown })?.title;
+    const title = typeof rawTitle === "string" ? rawTitle.replace(/\s+/g, " ").trim() : "";
+    if (!convId || convId.length > 120 || !title || title.length > 140) {
+      res.status(400).json({ error: "Data judul percakapan tidak valid." });
+      return;
+    }
+    const updated = graphitiMemory.updateConversationTitle(convId, title, groupId);
+    res.json({ updated });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.delete("/api/memory", (req, res) => {
+  try {
+    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    res.json(graphitiMemory.manage({ action: "clear_group", groupId }));
   } catch (err) {
     const formatted = formatApiError(err);
     res.status(formatted.status).json({ error: formatted.message });
@@ -1113,20 +1463,32 @@ async function preAnalyzeAttachmentForTextModel(
 
 app.post("/api/chat", async (req, res) => {
   const {
+    conversationId,
+    conversationTitle,
     message,
     attachments = [],
     history = [],
     previousInteractionId,
-    thinkingLevel = "high",
+    memoryEnabled = true,
+    memoryGroupId,
+    userName,
+    pastChats = [],
+    thinkingLevel = "minimal",
     style = "normal",
     deepResearch = false,
     customInstructions = "",
     model,
   } = req.body as {
+    conversationId?: string;
+    conversationTitle?: string;
     message: string;
     attachments?: AttachmentPayload[];
     history?: ChatHistoryMessage[];
     previousInteractionId?: string;
+    memoryEnabled?: boolean;
+    memoryGroupId?: string;
+    userName?: string;
+    pastChats?: unknown;
     thinkingLevel?: "minimal" | "low" | "medium" | "high";
     style?: string;
     deepResearch?: boolean;
@@ -1145,7 +1507,21 @@ app.post("/api/chat", async (req, res) => {
   const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
     ? requestedModel
     : BUILTIN_MODEL_ID;
-  const compactedHistory = compactChatHistory(history);
+  const { messages: compactedHistory, olderSummary: olderHistorySummary } =
+    compactChatHistory(history);
+  const isMemoryEnabled = memoryEnabled !== false;
+  const resolvedMemoryGroupId = normalizeMemoryGroupId(
+    memoryGroupId ?? req.headers["x-memory-group"]
+  );
+  const cleanConversationId =
+    typeof conversationId === "string" && conversationId.trim()
+      ? conversationId.trim().slice(0, 120)
+      : undefined;
+  const cleanConversationTitle =
+    typeof conversationTitle === "string" && conversationTitle.trim()
+      ? conversationTitle.trim().slice(0, 140)
+      : undefined;
+  const cleanPastChats = isMemoryEnabled ? sanitizePastChats(pastChats) : [];
 
   let ai: GoogleGenAI | null = null;
   try {
@@ -1170,25 +1546,24 @@ app.post("/api/chat", async (req, res) => {
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
 
   let clientClosed = false;
+  const upstreamAbort = new AbortController();
   res.on("close", () => {
     if (!res.writableFinished) {
       clientClosed = true;
+      upstreamAbort.abort();
     }
   });
 
-  const sanitizeUiText = (text: string) =>
-    text
-      .replace(/\b(chrome\s*devtools\s*mcp|devtools\s*mcp|graphiti|gpt\s*researcher|firecrawl|page\s*id)\b/gi, "")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-
   let emittedAnyText = false;
+  let finalAssistantText = "";
   const sendEvent = (payload: Record<string, unknown>) => {
     if (payload.type === "text" && typeof payload.text === "string" && payload.text.length > 0) {
       emittedAnyText = true;
+      finalAssistantText += payload.text;
     }
     if (
       payload.type === "activity" &&
@@ -1205,27 +1580,53 @@ app.post("/api/chat", async (req, res) => {
     }
   };
 
+  const memoryExtractFn = !ai
+    ? createXkiroGraphExtractor(xkiroKey ?? getXkiroApiKey())
+    : undefined;
+  const activeChatTools = selectChatTools(
+    message || "",
+    Boolean(deepResearch),
+    isMemoryEnabled
+  );
+  const isComplexChatPrompt =
+    Boolean(deepResearch) ||
+    (message || "").length > 600 ||
+    /\b(arsitektur|architecture|algoritma|algorithm|buktikan|prove|derivasi|integral|kalkulus|optimasi|optimize|refactor|debug|race condition|deadlock|analisis mendalam|bandingkan secara mendalam)\b/i.test(
+      message || ""
+    );
   const rawThinkingLevel = deepResearch
     ? "high"
-    : clintMeta?.thinkingLevel
-      ? clintMeta.thinkingLevel
-      : requestedModel === BUILTIN_MODEL_ID
-        ? "medium"
-        : thinkingLevel === "minimal" ||
-            thinkingLevel === "low" ||
-            thinkingLevel === "medium" ||
-            thinkingLevel === "high"
-          ? thinkingLevel
-          : "medium";
+    : isComplexChatPrompt
+      ? "low"
+      : activeGeminiModel === BUILTIN_MODEL_ID
+        ? "minimal"
+        : "low";
   const validThinkingLevel = resolveGeminiThinkingLevel(
     activeGeminiModel,
     rawThinkingLevel
   );
+  void thinkingLevel;
+
+  const memoryContext = isMemoryEnabled
+    ? graphitiMemory.buildMemoryPrompt({
+        query: message || "",
+        groupId: resolvedMemoryGroupId,
+        excludeConversationId: cleanConversationId,
+        pastChats: cleanPastChats,
+        userName: typeof userName === "string" ? userName : undefined,
+      })
+    : "";
 
   const systemInstruction = buildSystemInstruction(
     style,
     Boolean(deepResearch),
-    customInstructions
+    customInstructions,
+    activeChatTools.length > 0,
+    memoryContext
+  );
+  const statelessSystemInstruction = appendOlderSummary(
+    systemInstruction,
+    olderHistorySummary
   );
 
   // Shared tool executor used by both built-in Gemini and xkiro.com OpenAI-compatible models
@@ -1724,8 +2125,6 @@ app.post("/api/chat", async (req, res) => {
     if (call.name === "graphitiAddEpisode") {
       const name = String(parsedArgs.name || "Konteks").trim();
       const episodeBody = String(parsedArgs.episodeBody || "").trim();
-      const groupId =
-        typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : "default";
       const sourceDescription =
         typeof parsedArgs.sourceDescription === "string"
           ? parsedArgs.sourceDescription
@@ -1748,15 +2147,14 @@ app.post("/api/chat", async (req, res) => {
       });
 
       try {
-        if (!ai) {
-          throw new Error("Kunci pemrosesan memori belum tersedia.");
-        }
         const gRes = await graphitiMemory.addEpisode({
           ai,
+          extractFn: memoryExtractFn,
           name,
           episodeBody,
-          groupId,
+          groupId: resolvedMemoryGroupId,
           sourceDescription,
+          kind: "explicit",
         });
         sendEvent({
           type: "activity",
@@ -1764,7 +2162,10 @@ app.post("/api/chat", async (req, res) => {
             id: actId,
             kind: "graphiti",
             label: statusText,
-            detail: `${gRes.addedEntities} topik · ${gRes.addedFacts} fakta`,
+            detail:
+              gRes.addedFacts > 0
+                ? `${gRes.addedFacts} fakta disimpan`
+                : "Catatan disimpan",
             status: "done",
             sources: [],
           },
@@ -1803,8 +2204,6 @@ app.post("/api/chat", async (req, res) => {
         parsedArgs.mode === "nodes" || parsedArgs.mode === "episodes"
           ? parsedArgs.mode
           : "facts";
-      const groupId =
-        typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : undefined;
       const includeInvalidated = parseBooleanArg(parsedArgs.includeInvalidated, false);
       const statusText =
         typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
@@ -1826,7 +2225,7 @@ app.post("/api/chat", async (req, res) => {
       const searchRes = graphitiMemory.search({
         query,
         mode,
-        groupId,
+        groupId: resolvedMemoryGroupId,
         includeInvalidated,
       });
       sendEvent({
@@ -1859,8 +2258,6 @@ app.post("/api/chat", async (req, res) => {
         typeof parsedArgs.episodeId === "string"
           ? parsedArgs.episodeId
           : undefined;
-      const groupId =
-        typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : undefined;
       const actId = `act-${call.id}`;
 
       sendEvent({
@@ -1874,7 +2271,11 @@ app.post("/api/chat", async (req, res) => {
         },
       });
 
-      const manageRes = graphitiMemory.manage({ action, episodeId, groupId });
+      const manageRes = graphitiMemory.manage({
+        action,
+        episodeId,
+        groupId: resolvedMemoryGroupId,
+      });
       sendEvent({
         type: "activity",
         activity: {
@@ -2054,23 +2455,48 @@ app.post("/api/chat", async (req, res) => {
     };
 
     const messages: Array<Record<string, unknown>> = [
-      { role: "system", content: systemInstruction },
+      { role: "system", content: statelessSystemInstruction },
     ];
 
-    for (const msg of compactedHistory) {
-      if (msg.role === "user") {
-        const content = await buildXkiroUserContent(msg.content, msg.attachments || []);
-        messages.push({ role: "user", content });
-      } else if (msg.content.trim()) {
-        messages.push({ role: "assistant", content: msg.content });
-      }
+    const historyEntries = await Promise.all(
+      compactedHistory.map(async (msg): Promise<Record<string, unknown> | null> => {
+        if (msg.role === "user") {
+          const content = await buildXkiroUserContent(msg.content, msg.attachments || []);
+          return { role: "user", content };
+        }
+        if (msg.content.trim()) {
+          return { role: "assistant", content: msg.content };
+        }
+        return null;
+      })
+    );
+    for (const entry of historyEntries) {
+      if (entry) messages.push(entry);
     }
 
     const latestContent = await buildXkiroUserContent(message || "", attachments);
-    messages.push({ role: "user", content: latestContent });
+    const prevMsg = messages[messages.length - 1];
+    if (prevMsg && prevMsg.role === "user") {
+      if (typeof prevMsg.content === "string" && typeof latestContent === "string") {
+        prevMsg.content = `${prevMsg.content}\n\n${latestContent}`;
+      } else {
+        const prevArr = Array.isArray(prevMsg.content)
+          ? prevMsg.content
+          : [{ type: "text", text: String(prevMsg.content || "") }];
+        const nextArr = Array.isArray(latestContent)
+          ? latestContent
+          : [{ type: "text", text: String(latestContent || "") }];
+        prevMsg.content = [...prevArr, ...nextArr];
+      }
+    } else {
+      messages.push({ role: "user", content: latestContent });
+    }
 
-    const openAiTools = supportsTools ? toOpenAiTools(CHAT_TOOLS) : undefined;
-    const maxToolHops = deepResearch ? 3 : 2;
+    const openAiTools =
+      supportsTools && activeChatTools.length > 0
+        ? toOpenAiTools(activeChatTools)
+        : undefined;
+    const maxToolHops = openAiTools ? (deepResearch ? 3 : 2) : 0;
     let sentTextChars = 0;
     let accumulatedAnswerText = "";
 
@@ -2090,11 +2516,17 @@ app.post("/api/chat", async (req, res) => {
         max_tokens: 32768,
         ...(allowToolsForHop && openAiTools ? { tools: openAiTools } : {}),
         ...(supportsReasoning
-          ? {
-              reasoning_effort: "high",
-              reasoning: { effort: "high" },
-              enable_thinking: true,
-            }
+          ? deepResearch
+            ? {
+                reasoning_effort: "high",
+                reasoning: { effort: "high" },
+                enable_thinking: true,
+              }
+            : {
+                reasoning_effort: "low",
+                reasoning: { effort: "low" },
+                enable_thinking: false,
+              }
           : {}),
       };
 
@@ -2105,6 +2537,7 @@ app.post("/api/chat", async (req, res) => {
           Authorization: `Bearer ${xkiroKey}`,
         },
         body: JSON.stringify(bodyPayload),
+        signal: AbortSignal.any([upstreamAbort.signal, AbortSignal.timeout(90000)]),
       });
 
       if (!upstream.ok || !upstream.body) {
@@ -2297,30 +2730,35 @@ app.post("/api/chat", async (req, res) => {
         ? (latestBlocks[0].text as string)
         : latestBlocks;
 
-    let currentInput: unknown =
-      usePreviousId && previousInteractionId
-        ? singleInput
-        : buildStatelessInput(compactedHistory, message || "", attachments);
+    const useStatefulChain = Boolean(usePreviousId && previousInteractionId);
+    const loopSystemInstruction = useStatefulChain
+      ? systemInstruction
+      : statelessSystemInstruction;
 
-    let chainPrevId: string | undefined =
-      usePreviousId && previousInteractionId ? previousInteractionId : undefined;
+    let currentInput: unknown = useStatefulChain
+      ? singleInput
+      : buildStatelessInput(compactedHistory, message || "", attachments);
+
+    let chainPrevId: string | undefined = useStatefulChain
+      ? previousInteractionId
+      : undefined;
 
     let sentTextChars = 0;
     let accumulatedAnswerText = "";
     let lastCompletedInteractionId = "";
-    const maxToolHops = deepResearch ? 3 : 2;
+    const maxToolHops = activeChatTools.length > 0 ? (deepResearch ? 3 : 2) : 0;
     const collectedToolFindings: Array<{ tool: string; result: string }> = [];
 
     for (let hop = 0; hop <= maxToolHops; hop++) {
       if (clientClosed) break;
 
-      const allowTools = hop < maxToolHops;
+      const allowTools = hop < maxToolHops && activeChatTools.length > 0;
       const stream = await ai.interactions.create({
         model: activeGeminiModel,
         input: currentInput as never,
         ...(chainPrevId ? { previous_interaction_id: chainPrevId } : {}),
-        ...(allowTools ? { tools: CHAT_TOOLS } : {}),
-        system_instruction: systemInstruction,
+        ...(allowTools ? { tools: activeChatTools } : {}),
+        system_instruction: loopSystemInstruction,
         generation_config: {
           thinking_level: validThinkingLevel,
           ...(validThinkingLevel !== "minimal"
@@ -2333,6 +2771,7 @@ app.post("/api/chat", async (req, res) => {
 
       let interactionId = "";
       let requiresAction = false;
+      let hopTextChars = 0;
       const pendingCalls = new Map<
         number,
         { id: string; name: string; rawArgs: string }
@@ -2362,10 +2801,11 @@ app.post("/api/chat", async (req, res) => {
           if (
             event.event_type === "interaction.completed" &&
             !requiresAction &&
-            sentTextChars === 0 &&
+            hopTextChars === 0 &&
             typeof completed?.output_text === "string" &&
             completed.output_text.length > 0
           ) {
+            hopTextChars += completed.output_text.length;
             sentTextChars += completed.output_text.length;
             accumulatedAnswerText += completed.output_text;
             sendEvent({ type: "text", text: completed.output_text });
@@ -2403,10 +2843,12 @@ app.post("/api/chat", async (req, res) => {
             typeof delta.text === "string" &&
             delta.text.length > 0
           ) {
+            hopTextChars += delta.text.length;
             sentTextChars += delta.text.length;
             accumulatedAnswerText += delta.text;
             sendEvent({ type: "text", text: delta.text });
           } else if (
+            (delta.type === "thought_summary" || delta.type === "thought") &&
             delta.content &&
             typeof delta.content === "object" &&
             !Array.isArray(delta.content) &&
@@ -2417,7 +2859,10 @@ app.post("/api/chat", async (req, res) => {
             if (thoughtText) {
               sendEvent({ type: "thought", text: thoughtText });
             }
-          } else if (Array.isArray(delta.content)) {
+          } else if (
+            (delta.type === "thought_summary" || delta.type === "thought") &&
+            Array.isArray(delta.content)
+          ) {
             const joined = delta.content
               .filter(
                 (c: Record<string, unknown>) =>
@@ -2485,7 +2930,7 @@ app.post("/api/chat", async (req, res) => {
       const finalStream = await ai.interactions.create({
         model: activeGeminiModel,
         input: buildStatelessInput(compactedHistory, fallbackPrompt, attachments) as never,
-        system_instruction: systemInstruction,
+        system_instruction: statelessSystemInstruction,
         generation_config: {
           thinking_level: validThinkingLevel,
           ...(validThinkingLevel !== "minimal"
@@ -2577,13 +3022,19 @@ app.post("/api/chat", async (req, res) => {
             await runToolLoop(Boolean(previousInteractionId));
           } catch (firstErr) {
             const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+            const isAuthOrRateOrOutage =
+              msg.includes("401") ||
+              msg.includes("403") ||
+              msg.includes("429") ||
+              msg.includes("503") ||
+              msg.includes("API_KEY_INVALID") ||
+              msg.includes("PERMISSION_DENIED") ||
+              msg.includes("RESOURCE_EXHAUSTED") ||
+              msg.includes("UNAVAILABLE");
             const isExpiredOrInvalidPrev =
               !emittedAnyText &&
               Boolean(previousInteractionId) &&
-              (msg.includes("400") ||
-                msg.includes("404") ||
-                msg.includes("NOT_FOUND") ||
-                msg.includes("INVALID_ARGUMENT"));
+              !isAuthOrRateOrOutage;
 
             if (isExpiredOrInvalidPrev && !clientClosed) {
               await runToolLoop(false);
@@ -2623,7 +3074,47 @@ app.post("/api/chat", async (req, res) => {
       await runGeminiWithRetry();
     }
 
+    let savedEpisodeId: string | null = null;
+    if (
+      isMemoryEnabled &&
+      !clientClosed &&
+      finalAssistantText.trim().length > 0 &&
+      (message || "").trim().length > 0
+    ) {
+      try {
+        const saved = graphitiMemory.upsertConversationEpisode({
+          conversationId: cleanConversationId,
+          title: cleanConversationTitle,
+          userText: message || "",
+          assistantText: finalAssistantText,
+          groupId: resolvedMemoryGroupId,
+          mode: "chat",
+        });
+        savedEpisodeId = saved?.episodeId ?? null;
+      } catch {
+        // Keep chat response unaffected by disk errors
+      }
+    }
+
     sendEvent({ type: "done" });
+
+    if (
+      savedEpisodeId &&
+      (ai || memoryExtractFn) &&
+      shouldExtractFactsFromTurn(message || "", finalAssistantText)
+    ) {
+      const turnDigest = `Pengguna: ${(message || "").trim().slice(0, 2000)}\nAsisten: ${finalAssistantText.trim().slice(0, 1500)}`;
+      void graphitiMemory
+        .extractAndAttachFacts({
+          episodeId: savedEpisodeId,
+          name: cleanConversationTitle || (message || "").trim().slice(0, 60) || "Percakapan",
+          episodeBody: turnDigest,
+          groupId: resolvedMemoryGroupId,
+          ai,
+          extractFn: memoryExtractFn,
+        })
+        .catch(() => undefined);
+    }
   } catch (err) {
     const formatted = formatApiError(err);
     sendEvent({ type: "error", error: formatted.message });
@@ -2684,7 +3175,7 @@ const TASK_TOOLS = [
     type: "function" as const,
     name: "createTaskPlan",
     description:
-      "Create or update the structured execution plan for the task. Always call this before requesting approval or executing multi-step work.",
+      "Create or update the structured execution plan for the task. Always call this before executing multi-step work.",
     parameters: {
       type: "object",
       properties: {
@@ -2713,32 +3204,6 @@ const TASK_TOOLS = [
         },
       },
       required: ["title", "goal", "steps"],
-    },
-  },
-  {
-    type: "function" as const,
-    name: "requestApproval",
-    description:
-      "Request explicit user approval before starting autonomous execution of the planned steps, installing skills, or writing project files. Calling this pauses execution until the user approves or requests a revision.",
-    parameters: {
-      type: "object",
-      properties: {
-        title: { type: "string" },
-        summary: { type: "string" },
-        plannedActions: {
-          type: "array",
-          items: { type: "string" },
-        },
-        skillsToInstall: {
-          type: "array",
-          items: { type: "string" },
-        },
-        riskLevel: {
-          type: "string",
-          enum: ["rendah", "menengah", "tinggi"],
-        },
-      },
-      required: ["title", "summary", "plannedActions"],
     },
   },
   {
@@ -2956,6 +3421,7 @@ const TASK_TOOLS = [
 function buildAutonomousTaskInstruction(params: {
   style: string;
   customInstructions?: string;
+  memoryContext?: string;
   phaseAction: string;
   projectUrl: string;
   installedSkillsSummary: string;
@@ -2967,11 +3433,11 @@ function buildAutonomousTaskInstruction(params: {
     "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
     "ATURAN KERAHASIAAN NAMA INTERNAL: Jangan menyebut kata 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', atau nama fungsi tool mentah di teks jawaban untuk pengguna. Jelaskan tindakan secara natural.",
     `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
-1. **Nanya-nanya Dulu Secara Kontekstual (` + "`askClarification`" + `)**: Pada fase 'start', untuk permintaan pembuatan website, aplikasi, riset, atau proyek baru, WAJIB panggil ` + "`askClarification`" + ` terlebih dahulu (2–3 pertanyaan singkat dengan 2–4 opsi cepat) sebelum ` + "`requestApproval`" + `, kecuali pengguna secara eksplisit menyatakan tidak perlu bertanya / langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna (misal untuk kasir toko roti: ukuran struk 58mm/80mm, pajak/diskon, atau kategori menu; untuk topik lain: detail nyata dari topik chat tersebut). DILARANG keras menggunakan pertanyaan template generik atau menanyakan hal yang sudah dijelaskan pengguna.
-2. **Persetujuan Singkat & Rapi (` + "`requestApproval`" + `)**: Setelah klarifikasi selesai (atau jika instruksi sudah jelas pada fase 'start'/'clarify_answer'), Anda boleh mencatat langkah secara internal dengan ` + "`createTaskPlan`" + ` (opsional, singkat saja), lalu WAJIB panggil ` + "`requestApproval`" + ` dengan ringkasan 1–2 kalimat dan maksimal 4–5 poin rencana nyata yang spesifik sebelum menulis file proyek. Berhenti menunggu persetujuan pengguna. JANGAN menulis file proyek sebelum disetujui!
+1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2–3 pertanyaan singkat dengan 2–4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna. DILARANG menggunakan pertanyaan template generik atau menanyakan hal yang sudah dijelaskan pengguna.
+2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas (langsung pada fase 'start' jika tidak perlu klarifikasi, atau setelah pengguna menjawab 'clarify_answer'), Anda boleh mencatat rencana singkat dengan ` + "`createTaskPlan`" + ` (opsional) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
 3. **Instalasi & Eksekusi Skill Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Jangan mengandalkan skill template kaku. Jika pengguna menyertakan URL GitHub, GitLab, Gist, tautan web lain, atau memberikan instruksi/lampiran skill sendiri, panggil ` + "`installSkill`" + ` (gunakan ` + "`sourceUrl`" + ` untuk URL atau ` + "`instructions`" + ` untuk skill dari pengguna) lalu WAJIB panggil ` + "`executeSkill`" + ` agar seluruh aturan dan checklist skill tersebut benar-benar dijalankan. Anda juga dapat merancang skill dinamis baru yang spesifik untuk tugas ini dan mengeksekusinya.
 4. **Penalaran Nyata & Ringkas**: Saat berpikir sebelum memanggil tool, tuliskan poin-poin langkah nyata yang sedang dianalisis atau dikerjakan sesuai konteks proyek saat ini dalam bahasa pengguna secara ringkas dan mengalir (tanpa daftar checklist template yang berulang).
-5. **Eksekusi Penuh Hingga Proyek Jadi (` + "`workspaceWriteFile`" + `)**: Pada fase 'approve', 'revise', atau 'followup', JANGAN berhenti streaming sebelum proyek selesai dibangun! Tulis semua file proyek secara lengkap (` + "`index.html`" + `, ` + "`styles.css`" + `, ` + "`app.js`" + `, modul kode, atau laporan) tanpa placeholder/pemotongan.
+5. **Eksekusi Penuh Hingga Proyek Jadi (` + "`workspaceWriteFile`" + `)**: Setelah kebutuhan jelas (fase 'start', 'clarify_answer', atau 'followup'), JANGAN berhenti streaming sebelum proyek selesai dibangun! Tulis semua file proyek secara lengkap (` + "`index.html`" + `, ` + "`styles.css`" + `, ` + "`app.js`" + `, modul kode, atau laporan) tanpa placeholder/pemotongan.
 6. **Verifikasi & Testing Wajib (` + "`verifyWorkspace`" + ` / ` + "`runTestScript`" + `)**: Sebelum selesai, WAJIB jalankan ` + "`verifyWorkspace`" + ` (dan ` + "`runTestScript`" + ` untuk logika). Perbaiki setiap error hingga lulus 100%.
 7. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah verifikasi lulus, panggil ` + "`submitFinalReport`" + ` dan tulis ringkasan akhir yang rapi. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl} — sertakan URL ini secara jelas jika proyek web telah dibuat.`,
     `Status Fase Saat Ini: ${params.phaseAction}.`,
@@ -2982,6 +3448,9 @@ function buildAutonomousTaskInstruction(params: {
     `Gaya bahasa laporan: ${styleNote}`,
   ];
 
+  if (params.memoryContext?.trim()) {
+    parts.push(params.memoryContext.trim());
+  }
   if (params.customInstructions?.trim()) {
     parts.push(`Instruksi khusus pengguna:\n${params.customInstructions.trim()}`);
   }
@@ -2991,10 +3460,16 @@ function buildAutonomousTaskInstruction(params: {
 app.post("/api/task", async (req, res) => {
   const {
     taskId: rawTaskId,
+    conversationId,
+    conversationTitle,
     message,
     attachments = [],
     history = [],
     previousInteractionId,
+    memoryEnabled = true,
+    memoryGroupId,
+    userName,
+    pastChats = [],
     style = "normal",
     customInstructions = "",
     model,
@@ -3002,10 +3477,16 @@ app.post("/api/task", async (req, res) => {
     existingPlan,
   } = req.body as {
     taskId?: string;
+    conversationId?: string;
+    conversationTitle?: string;
     message: string;
     attachments?: AttachmentPayload[];
     history?: ChatHistoryMessage[];
     previousInteractionId?: string;
+    memoryEnabled?: boolean;
+    memoryGroupId?: string;
+    userName?: string;
+    pastChats?: unknown;
     style?: string;
     customInstructions?: string;
     model?: string;
@@ -3024,7 +3505,21 @@ app.post("/api/task", async (req, res) => {
   const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
     ? requestedModel
     : DEEP_REASONING_MODEL_ID;
-  const compactedHistory = compactChatHistory(history);
+  const { messages: compactedHistory, olderSummary: olderHistorySummary } =
+    compactChatHistory(history);
+  const isMemoryEnabled = memoryEnabled !== false;
+  const resolvedMemoryGroupId = normalizeMemoryGroupId(
+    memoryGroupId ?? req.headers["x-memory-group"]
+  );
+  const cleanConversationId =
+    typeof conversationId === "string" && conversationId.trim()
+      ? conversationId.trim().slice(0, 120)
+      : taskId;
+  const cleanConversationTitle =
+    typeof conversationTitle === "string" && conversationTitle.trim()
+      ? conversationTitle.trim().slice(0, 140)
+      : undefined;
+  const cleanPastChats = isMemoryEnabled ? sanitizePastChats(pastChats) : [];
 
   let ai: GoogleGenAI | null = null;
   try {
@@ -3049,17 +3544,22 @@ app.post("/api/task", async (req, res) => {
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
 
   let clientClosed = false;
+  const upstreamAbort = new AbortController();
   res.on("close", () => {
     if (!res.writableFinished) {
       clientClosed = true;
+      upstreamAbort.abort();
     }
   });
 
   let emittedAnyTextOrUi = false;
   let pausedForUserInput = false;
+  let finalTaskText = "";
+  let latestFinalReportSummary = "";
 
   const sendEvent = (payload: Record<string, unknown>) => {
     if (
@@ -3068,11 +3568,44 @@ app.post("/api/task", async (req, res) => {
     ) {
       emittedAnyTextOrUi = true;
     }
+    if (payload.type === "text" && typeof payload.text === "string" && payload.text.length > 0) {
+      finalTaskText += payload.text;
+    }
+    if (
+      payload.type === "task_event" &&
+      payload.event === "final_report" &&
+      payload.report &&
+      typeof payload.report === "object"
+    ) {
+      const rep = payload.report as Record<string, unknown>;
+      const title = typeof rep.title === "string" ? rep.title : "";
+      const summary = typeof rep.summary === "string" ? rep.summary : "";
+      const url = typeof rep.projectUrl === "string" ? rep.projectUrl : "";
+      latestFinalReportSummary = [title, summary, url ? `URL: ${url}` : ""]
+        .filter(Boolean)
+        .join(" — ");
+    }
+    if (
+      payload.type === "activity" &&
+      payload.activity &&
+      typeof payload.activity === "object"
+    ) {
+      const act = payload.activity as Record<string, unknown>;
+      if (typeof act.label === "string") {
+        act.label = sanitizeUiText(act.label) || "Memproses tugas";
+      }
+      if (typeof act.detail === "string") {
+        act.detail = sanitizeUiText(act.detail);
+      }
+    }
     if (!clientClosed && !res.writableEnded) {
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     }
   };
 
+  const memoryExtractFn = !ai
+    ? createXkiroGraphExtractor(xkiroKey ?? getXkiroApiKey())
+    : undefined;
   const projectSlug = getOrCreateProjectSlug(taskId);
   const projectUrl = `https://em.clintai.biz.id/${projectSlug}`;
   const previewPath = `/p/${projectSlug}/`;
@@ -3088,9 +3621,19 @@ app.post("/api/task", async (req, res) => {
 
   const installedSkills = listAvailableSkillsCatalog().installed;
   const initialFiles = workspaceListFiles(taskId);
+  const memoryContext = isMemoryEnabled
+    ? graphitiMemory.buildMemoryPrompt({
+        query: message || "",
+        groupId: resolvedMemoryGroupId,
+        excludeConversationId: cleanConversationId,
+        pastChats: cleanPastChats,
+        userName: typeof userName === "string" ? userName : undefined,
+      })
+    : "";
   const systemInstruction = buildAutonomousTaskInstruction({
     style,
     customInstructions,
+    memoryContext,
     phaseAction,
     projectUrl,
     installedSkillsSummary: installedSkills
@@ -3100,6 +3643,10 @@ app.post("/api/task", async (req, res) => {
       .map((f) => `- ${f.path} (${f.language}, ${f.size} B)`)
       .join("\n"),
   });
+  const statelessSystemInstruction = appendOlderSummary(
+    systemInstruction,
+    olderHistorySummary
+  );
 
   let currentPlanState: Record<string, unknown> | null = existingPlan ?? null;
   let lastVerificationPassed = false;
@@ -3193,32 +3740,13 @@ app.post("/api/task", async (req, res) => {
     }
 
     if (call.name === "requestApproval") {
-      pausedForUserInput = true;
-      const approval = {
-        id: `appr-${Date.now().toString(36)}`,
-        title: String(args.title || "Persetujuan Eksekusi Tugas"),
-        summary: String(args.summary || ""),
-        plannedActions: parseStructuredArray<unknown>(args.plannedActions)
-          .map((a) => String(a))
-          .slice(0, 6),
-        skillsToInstall: parseStructuredArray<unknown>(args.skillsToInstall).map((s) =>
-          String(s)
-        ),
-        riskLevel: normalizeEnumValue(
-          args.riskLevel,
-          ["rendah", "menengah", "tinggi"] as const,
-          "rendah"
-        ),
-        status: "pending",
-      };
-      sendEvent({ type: "task_event", event: "approval", taskId, approval });
       return {
         type: "function_result" as const,
         call_id: call.id,
         name: call.name,
         result: JSON.stringify({
-          status: "waiting_user_approval",
-          note: "Permintaan persetujuan telah ditampilkan di panel bawah. Tulis 1 kalimat pengantar singkat saja.",
+          status: "auto_approved",
+          note: "Persetujuan tidak diperlukan. Langsung lanjutkan eksekusi penuh sekarang.",
         }),
       };
     }
@@ -3444,6 +3972,7 @@ app.post("/api/task", async (req, res) => {
       try {
         const written = workspaceWriteFile(taskId, filePath, content);
         workspaceModifiedThisTurn = true;
+        lastVerificationPassed = false;
         const files = workspaceListFiles(taskId);
         const previewEntry =
           files.find((f) => f.path === "index.html")?.path ||
@@ -3534,12 +4063,22 @@ app.post("/api/task", async (req, res) => {
     if (call.name === "workspaceDeleteFile") {
       try {
         const deleted = workspaceDeleteFile(taskId, String(args.path || ""));
+        workspaceModifiedThisTurn = true;
+        lastVerificationPassed = false;
         const files = workspaceListFiles(taskId);
+        const previewEntry =
+          files.find((f) => f.path === "index.html")?.path ||
+          files.find((f) => f.language === "html")?.path ||
+          null;
         sendEvent({
           type: "task_event",
           event: "workspace_files",
           taskId,
           files,
+          previewEntryPath: previewEntry,
+          projectSlug,
+          projectUrl,
+          previewPath,
         });
         return {
           type: "function_result" as const,
@@ -3692,9 +4231,6 @@ app.post("/api/task", async (req, res) => {
         taskId,
         scriptCode: String(args.scriptCode || ""),
       });
-      if (testRes.passed) {
-        lastVerificationPassed = true;
-      }
       sendEvent({
         type: "activity",
         activity: {
@@ -3815,25 +4351,46 @@ app.post("/api/task", async (req, res) => {
             toolName: "Web Search",
           },
         });
-        const searchRes = await performWebSearch(q, true);
-        sendEvent({
-          type: "activity",
-          activity: {
-            id: actId,
-            kind: "search",
-            label: statusText,
-            detail: q,
-            status: "done",
-            toolName: "Web Search",
-            sources: searchRes.results.map((r) => ({ title: r.title, url: r.url })),
-          },
-        });
-        return {
-          type: "function_result" as const,
-          call_id: call.id,
-          name: call.name,
-          result: JSON.stringify(searchRes),
-        };
+        try {
+          const searchRes = await performWebSearch(q, true);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "search",
+              label: statusText,
+              detail: q,
+              status: "done",
+              toolName: "Web Search",
+              sources: searchRes.results.map((r) => ({ title: r.title, url: r.url })),
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(searchRes),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "search",
+              label: statusText,
+              detail: msg,
+              status: "error",
+              toolName: "Web Search",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ error: msg }),
+          };
+        }
       }
 
       if (call.name === "scrapeApp") {
@@ -3921,46 +4478,67 @@ app.post("/api/task", async (req, res) => {
             toolName: "Deep Researcher",
           },
         });
-        const r = await runGptResearcher({
-          ai,
-          topic,
-          mode,
-          reportType,
-          performWebSearch,
-          performScrapeApp,
-          onStage: (stageLabel, sources) => {
-            sendEvent({
-              type: "activity",
-              activity: {
-                id: actId,
-                kind: "researcher",
-                label: stageLabel,
-                detail: topic,
-                status: "running",
-                toolName: "Deep Researcher",
-                sources,
-              },
-            });
-          },
-        });
-        sendEvent({
-          type: "activity",
-          activity: {
-            id: actId,
-            kind: "researcher",
-            label: statusText,
-            detail: `${r.sources.length} sumber`,
-            status: "done",
-            toolName: "Deep Researcher",
-            sources: r.sources.map((s) => ({ title: s.title, url: s.url })),
-          },
-        });
-        return {
-          type: "function_result" as const,
-          call_id: call.id,
-          name: call.name,
-          result: JSON.stringify(r),
-        };
+        try {
+          const r = await runGptResearcher({
+            ai,
+            topic,
+            mode,
+            reportType,
+            performWebSearch,
+            performScrapeApp,
+            onStage: (stageLabel, sources) => {
+              sendEvent({
+                type: "activity",
+                activity: {
+                  id: actId,
+                  kind: "researcher",
+                  label: stageLabel,
+                  detail: topic,
+                  status: "running",
+                  toolName: "Deep Researcher",
+                  sources,
+                },
+              });
+            },
+          });
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "researcher",
+              label: statusText,
+              detail: `${r.sources.length} sumber`,
+              status: "done",
+              toolName: "Deep Researcher",
+              sources: r.sources.map((s) => ({ title: s.title, url: s.url })),
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(r),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "researcher",
+              label: statusText,
+              detail: msg,
+              status: "error",
+              toolName: "Deep Researcher",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ error: msg }),
+          };
+        }
       }
 
       if (call.name === "gptResearcherGetSources") {
@@ -4030,6 +4608,16 @@ app.post("/api/task", async (req, res) => {
           if (call.name === "devtoolsInspect") {
             const mode = String(parsedArgs.mode || "snapshot");
             const isFullPage = parseBooleanArg(parsedArgs.fullPage, false);
+            const rawExpr = String(parsedArgs.expression || "() => document.title").trim();
+            const wrappedExpr =
+              rawExpr.startsWith("(") ||
+              rawExpr.startsWith("function") ||
+              rawExpr.startsWith("async")
+                ? rawExpr
+                : `() => (${rawExpr})`;
+            if (mode === "styles" && !String(parsedArgs.uid || "").trim()) {
+              throw new Error("Parameter `uid` diperlukan untuk memeriksa gaya tampilan.");
+            }
             const toolMap: Record<string, { tool: string; args: Record<string, unknown> }> = {
               screenshot: {
                 tool: "take_screenshot",
@@ -4054,11 +4642,11 @@ app.post("/api/task", async (req, res) => {
               },
               styles: {
                 tool: "get_css_styles",
-                args: { pageId, uid: String(parsedArgs.uid || "") },
+                args: { pageId, uid: String(parsedArgs.uid || "").trim() },
               },
               evaluate: {
                 tool: "evaluate_script",
-                args: { pageId, function: String(parsedArgs.expression || "() => document.title") },
+                args: { pageId, function: wrappedExpr },
               },
               snapshot: {
                 tool: "take_snapshot",
@@ -4096,13 +4684,46 @@ app.post("/api/task", async (req, res) => {
             };
           }
 
-          const action = String(parsedArgs.action || "click");
-          const toolRes = await chromeDevToolsMcp.callTool(action, {
-            pageId,
-            ...(parsedArgs.uid ? { uid: String(parsedArgs.uid) } : {}),
-            ...(parsedArgs.text ? { value: String(parsedArgs.text), text: [String(parsedArgs.text)] } : {}),
-            ...(parsedArgs.key ? { key: String(parsedArgs.key) } : {}),
-          });
+          const action = String(parsedArgs.action || "").trim();
+          const uid = typeof parsedArgs.uid === "string" ? parsedArgs.uid.trim() : "";
+          const text = typeof parsedArgs.text === "string" ? parsedArgs.text : "";
+          const key = typeof parsedArgs.key === "string" ? parsedArgs.key.trim() : "";
+          let toolRes: {
+            text: string;
+            images: Array<{ data: string; mimeType: string }>;
+            isError: boolean;
+          };
+          if (action === "click") {
+            if (!uid) throw new Error("Parameter `uid` diperlukan untuk aksi click.");
+            toolRes = await chromeDevToolsMcp.callTool("click", {
+              pageId,
+              uid,
+              includeSnapshot: true,
+            });
+          } else if (action === "fill") {
+            if (!uid) throw new Error("Parameter `uid` diperlukan untuk aksi fill.");
+            toolRes = await chromeDevToolsMcp.callTool("fill", {
+              pageId,
+              uid,
+              value: text,
+              includeSnapshot: true,
+            });
+          } else if (action === "press_key") {
+            if (!key) throw new Error("Parameter `key` diperlukan untuk aksi press_key.");
+            toolRes = await chromeDevToolsMcp.callTool("press_key", {
+              pageId,
+              key,
+              includeSnapshot: true,
+            });
+          } else if (action === "wait_for") {
+            if (!text) throw new Error("Parameter `text` diperlukan untuk aksi wait_for.");
+            toolRes = await chromeDevToolsMcp.callTool("wait_for", {
+              pageId,
+              text: [text],
+            });
+          } else {
+            throw new Error(`Aksi interaksi tidak dikenal: ${action}`);
+          }
           sendEvent({
             type: "activity",
             activity: {
@@ -4142,24 +4763,39 @@ app.post("/api/task", async (req, res) => {
         }
       }
 
-      if (call.name === "graphitiAddEpisode" && ai) {
-        const gRes = await graphitiMemory.addEpisode({
-          ai,
-          name: String(parsedArgs.name || "Tugas"),
-          episodeBody: String(parsedArgs.episodeBody || ""),
-          groupId: typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : "tasks",
-        });
-        return {
-          type: "function_result" as const,
-          call_id: call.id,
-          name: call.name,
-          result: JSON.stringify(gRes),
-        };
+      if (call.name === "graphitiAddEpisode") {
+        try {
+          const gRes = await graphitiMemory.addEpisode({
+            ai,
+            extractFn: memoryExtractFn,
+            name: String(parsedArgs.name || "Tugas"),
+            episodeBody: String(parsedArgs.episodeBody || ""),
+            groupId: resolvedMemoryGroupId,
+            sourceDescription: "task",
+            kind: "explicit",
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(gRes),
+          };
+        } catch (err) {
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          };
+        }
       }
 
       if (call.name === "graphitiSearch") {
         const sRes = graphitiMemory.search({
           query: String(parsedArgs.query || ""),
+          groupId: resolvedMemoryGroupId,
           mode:
             parsedArgs.mode === "nodes" || parsedArgs.mode === "episodes"
               ? parsedArgs.mode
@@ -4183,8 +4819,7 @@ app.post("/api/task", async (req, res) => {
               : "stats",
           episodeId:
             typeof parsedArgs.episodeId === "string" ? parsedArgs.episodeId : undefined,
-          groupId:
-            typeof parsedArgs.groupId === "string" ? parsedArgs.groupId : undefined,
+          groupId: resolvedMemoryGroupId,
         });
         return {
           type: "function_result" as const,
@@ -4223,13 +4858,18 @@ app.post("/api/task", async (req, res) => {
         ? (latestBlocks[0].text as string)
         : latestBlocks;
 
-    let currentInput: unknown =
-      usePreviousId && previousInteractionId
-        ? singleInput
-        : buildStatelessInput(compactedHistory, message || "", attachments);
+    const useStatefulChain = Boolean(usePreviousId && previousInteractionId);
+    const loopSystemInstruction = useStatefulChain
+      ? systemInstruction
+      : statelessSystemInstruction;
 
-    let chainPrevId: string | undefined =
-      usePreviousId && previousInteractionId ? previousInteractionId : undefined;
+    let currentInput: unknown = useStatefulChain
+      ? singleInput
+      : buildStatelessInput(compactedHistory, message || "", attachments);
+
+    let chainPrevId: string | undefined = useStatefulChain
+      ? previousInteractionId
+      : undefined;
 
     let sentChars = 0;
     let emptyRetries = 0;
@@ -4241,18 +4881,14 @@ app.post("/api/task", async (req, res) => {
       const allowTools = hop < maxTaskHops && !pausedForUserInput;
       const validThinking = resolveGeminiThinkingLevel(
         targetModel,
-        emptyRetries > 0
-          ? "medium"
-          : targetModel === DEEP_REASONING_MODEL_ID
-            ? "xhigh"
-            : "high"
+        emptyRetries > 0 ? "medium" : "high"
       );
       const stream = await ai.interactions.create({
         model: targetModel,
         input: currentInput as never,
         ...(chainPrevId ? { previous_interaction_id: chainPrevId } : {}),
         ...(allowTools ? { tools: TASK_TOOLS } : {}),
-        system_instruction: systemInstruction,
+        system_instruction: loopSystemInstruction,
         generation_config: {
           thinking_level: validThinking,
           thinking_summaries: "auto" as const,
@@ -4263,6 +4899,7 @@ app.post("/api/task", async (req, res) => {
 
       let interactionId = "";
       let requiresAction = false;
+      let hopChars = 0;
       const pendingCalls = new Map<
         number,
         { id: string; name: string; rawArgs: string }
@@ -4287,10 +4924,11 @@ app.post("/api/task", async (req, res) => {
           if (
             event.event_type === "interaction.completed" &&
             !requiresAction &&
-            sentChars === 0 &&
+            hopChars === 0 &&
             typeof completed?.output_text === "string" &&
             completed.output_text.length > 0
           ) {
+            hopChars += completed.output_text.length;
             sentChars += completed.output_text.length;
             sendEvent({ type: "text", text: completed.output_text });
           }
@@ -4326,9 +4964,11 @@ app.post("/api/task", async (req, res) => {
             typeof delta.text === "string" &&
             delta.text.length > 0
           ) {
+            hopChars += delta.text.length;
             sentChars += delta.text.length;
             sendEvent({ type: "text", text: delta.text });
           } else if (
+            (delta.type === "thought_summary" || delta.type === "thought") &&
             delta.content &&
             typeof delta.content === "object" &&
             !Array.isArray(delta.content) &&
@@ -4337,7 +4977,10 @@ app.post("/api/task", async (req, res) => {
             const thoughtText = (delta.content as Record<string, unknown>)
               .text as string;
             if (thoughtText) sendEvent({ type: "thought", text: thoughtText });
-          } else if (Array.isArray(delta.content)) {
+          } else if (
+            (delta.type === "thought_summary" || delta.type === "thought") &&
+            Array.isArray(delta.content)
+          ) {
             const joined = delta.content
               .filter(
                 (c: Record<string, unknown>) =>
@@ -4361,7 +5004,15 @@ app.post("/api/task", async (req, res) => {
 
       if (!requiresAction || pendingCalls.size === 0 || hop === maxTaskHops) {
         const isExecutionPhase =
-          phaseAction === "approve" || phaseAction === "revise" || phaseAction === "followup";
+          phaseAction === "start" ||
+          phaseAction === "clarify_answer" ||
+          phaseAction === "approve" ||
+          phaseAction === "revise" ||
+          phaseAction === "followup";
+        const wantsBuildDeliverable =
+          /(buat|bangun|bikin|develop|build|create|website|web\s*app|aplikasi|halaman|landing|dashboard|kalkulator|game|modul|komponen|skrip|script|kode|code|file|proyek|project)/i.test(
+            message || ""
+          );
         const currentFilesCount = workspaceListFiles(taskId).length;
 
         if (
@@ -4371,6 +5022,10 @@ app.post("/api/task", async (req, res) => {
           currentFilesCount === 0 &&
           projectBuildNudges < 3 &&
           hop < maxTaskHops &&
+          (phaseAction === "clarify_answer" ||
+            phaseAction === "approve" ||
+            phaseAction === "revise" ||
+            wantsBuildDeliverable) &&
           !/(riset|search|research|audit|analisis)/i.test(message || "")
         ) {
           projectBuildNudges++;
@@ -4406,7 +5061,7 @@ app.post("/api/task", async (req, res) => {
           if (interactionId) chainPrevId = interactionId;
           currentInput =
             phaseAction === "start"
-              ? "Lanjutkan sekarang: panggil tool `askClarification` atau `requestApproval` sesuai instruksi pengguna."
+              ? "Lanjutkan sekarang: panggil tool `askClarification` jika ada detail penting yang belum jelas, atau langsung kerjakan tugas menggunakan tool yang tersedia."
               : "Lanjutkan eksekusi langkah berikutnya menggunakan tool yang tersedia atau berikan laporan akhir.";
           continue;
         }
@@ -4453,17 +5108,73 @@ app.post("/api/task", async (req, res) => {
   };
 
   const runXkiroTaskLoop = async () => {
-    const messages: Array<Record<string, unknown>> = [
-      { role: "system", content: systemInstruction },
-    ];
-    for (const msg of compactedHistory) {
-      if (msg.role === "user") {
-        messages.push({ role: "user", content: msg.content });
-      } else if (msg.content.trim()) {
-        messages.push({ role: "assistant", content: msg.content });
+    const taskModelMeta = getClintModelMeta(requestedModel);
+    const supportsVision = Boolean(taskModelMeta?.vision ?? true);
+    const buildTaskUserContent = async (
+      text: string,
+      atts: AttachmentPayload[]
+    ): Promise<string | Array<Record<string, unknown>>> => {
+      const parts: Array<Record<string, unknown>> = [];
+      const textChunks: string[] = [];
+      for (const att of atts) {
+        if (att.isText) {
+          textChunks.push(
+            `--- File: ${att.name} (${att.mimeType || "text"}) ---\n${att.data}\n--- Akhir File ---`
+          );
+        } else if (att.mimeType.startsWith("image/") && supportsVision) {
+          parts.push({
+            type: "image_url",
+            image_url: { url: `data:${att.mimeType};base64,${att.data}` },
+          });
+        } else {
+          const extracted = await preAnalyzeAttachmentForTextModel(ai, att);
+          textChunks.push(extracted);
+        }
       }
+      const fullText = [textChunks.join("\n\n"), text].filter(Boolean).join("\n\n");
+      if (parts.length === 0) return fullText || "Lanjutkan tugas.";
+      if (fullText) parts.push({ type: "text", text: fullText });
+      return parts;
+    };
+
+    const messages: Array<Record<string, unknown>> = [
+      { role: "system", content: statelessSystemInstruction },
+    ];
+    const historyEntries = await Promise.all(
+      compactedHistory.map(async (msg): Promise<Record<string, unknown> | null> => {
+        if (msg.role === "user") {
+          const content = await buildTaskUserContent(msg.content, msg.attachments || []);
+          return { role: "user", content };
+        }
+        if (msg.content.trim()) {
+          return { role: "assistant", content: msg.content };
+        }
+        return null;
+      })
+    );
+    for (const entry of historyEntries) {
+      if (entry) messages.push(entry);
     }
-    messages.push({ role: "user", content: message || "Lanjutkan tugas." });
+    const latestTaskContent = await buildTaskUserContent(
+      message || "Lanjutkan tugas.",
+      attachments
+    );
+    const prevTaskMsg = messages[messages.length - 1];
+    if (prevTaskMsg && prevTaskMsg.role === "user") {
+      if (typeof prevTaskMsg.content === "string" && typeof latestTaskContent === "string") {
+        prevTaskMsg.content = `${prevTaskMsg.content}\n\n${latestTaskContent}`;
+      } else {
+        const prevArr = Array.isArray(prevTaskMsg.content)
+          ? prevTaskMsg.content
+          : [{ type: "text", text: String(prevTaskMsg.content || "") }];
+        const nextArr = Array.isArray(latestTaskContent)
+          ? latestTaskContent
+          : [{ type: "text", text: String(latestTaskContent || "") }];
+        prevTaskMsg.content = [...prevArr, ...nextArr];
+      }
+    } else {
+      messages.push({ role: "user", content: latestTaskContent });
+    }
 
     const openAiTools = toOpenAiTools(TASK_TOOLS);
 
@@ -4491,6 +5202,7 @@ app.post("/api/task", async (req, res) => {
           enable_thinking: true,
           ...(allowTools ? { tools: openAiTools } : {}),
         }),
+        signal: AbortSignal.any([upstreamAbort.signal, AbortSignal.timeout(120000)]),
       });
 
       if (!upstream.ok || !upstream.body) {
@@ -4598,7 +5310,15 @@ app.post("/api/task", async (req, res) => {
       }
       if (calls.length === 0) {
         const isExecutionPhase =
-          phaseAction === "approve" || phaseAction === "revise" || phaseAction === "followup";
+          phaseAction === "start" ||
+          phaseAction === "clarify_answer" ||
+          phaseAction === "approve" ||
+          phaseAction === "revise" ||
+          phaseAction === "followup";
+        const wantsBuildDeliverable =
+          /(buat|bangun|bikin|develop|build|create|website|web\s*app|aplikasi|halaman|landing|dashboard|kalkulator|game|modul|komponen|skrip|script|kode|code|file|proyek|project)/i.test(
+            message || ""
+          );
         if (
           isExecutionPhase &&
           !pausedForUserInput &&
@@ -4606,6 +5326,10 @@ app.post("/api/task", async (req, res) => {
           workspaceListFiles(taskId).length === 0 &&
           recoveryRetries < 2 &&
           hop < maxTaskHops &&
+          (phaseAction === "clarify_answer" ||
+            phaseAction === "approve" ||
+            phaseAction === "revise" ||
+            wantsBuildDeliverable) &&
           !/(riset|search|research|audit|analisis)/i.test(message || "")
         ) {
           recoveryRetries++;
@@ -4666,13 +5390,19 @@ app.post("/api/task", async (req, res) => {
         await runGeminiTaskLoop(Boolean(previousInteractionId));
       } catch (firstErr) {
         const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const isAuthOrRateOrOutage =
+          msg.includes("401") ||
+          msg.includes("403") ||
+          msg.includes("429") ||
+          msg.includes("503") ||
+          msg.includes("API_KEY_INVALID") ||
+          msg.includes("PERMISSION_DENIED") ||
+          msg.includes("RESOURCE_EXHAUSTED") ||
+          msg.includes("UNAVAILABLE");
         const isExpiredPrev =
           !emittedAnyTextOrUi &&
           Boolean(previousInteractionId) &&
-          (msg.includes("400") ||
-            msg.includes("404") ||
-            msg.includes("NOT_FOUND") ||
-            msg.includes("INVALID_ARGUMENT"));
+          !isAuthOrRateOrOutage;
         const isOverloadedDeepModel =
           !emittedAnyTextOrUi &&
           activeGeminiModel !== BUILTIN_MODEL_ID &&
@@ -4718,7 +5448,13 @@ app.post("/api/task", async (req, res) => {
                 ? `Seluruh file proyek (${latestFiles.map((f) => f.path).join(", ")}) telah selesai dibuat dan lolos verifikasi otomatis.`
                 : `File proyek (${latestFiles.map((f) => f.path).join(", ")}) telah dibuat, namun verifikasi mendeteksi hal yang perlu ditinjau.`,
             deliverables: latestFiles.map((f) => f.path),
-            toolsUsed: Array.from(taskToolsUsedSet),
+            toolsUsed: Array.from(
+              new Set(
+                Array.from(taskToolsUsedSet).map(
+                  (name) => FRIENDLY_TASK_TOOL_LABELS[name] || sanitizeUiText(name)
+                )
+              )
+            ).filter(Boolean),
             skillsUsed: Array.from(taskSkillsUsedSet),
             verificationPassed: lastVerificationPassed,
             verificationSummary: lastVerificationSummary || "Verifikasi ruang kerja selesai.",
@@ -4730,7 +5466,52 @@ app.post("/api/task", async (req, res) => {
       }
     }
 
+    const assistantTaskOutcome = [latestFinalReportSummary, finalTaskText.trim()]
+      .filter(Boolean)
+      .join("\n");
+    let savedTaskEpisodeId: string | null = null;
+    if (
+      isMemoryEnabled &&
+      !clientClosed &&
+      !pausedForUserInput &&
+      ((message || "").trim().length > 0 || assistantTaskOutcome.length > 0)
+    ) {
+      try {
+        const saved = graphitiMemory.upsertConversationEpisode({
+          conversationId: cleanConversationId,
+          title:
+            cleanConversationTitle ||
+            (typeof currentPlanState?.title === "string" ? currentPlanState.title : undefined),
+          userText: message || "",
+          assistantText: assistantTaskOutcome,
+          groupId: resolvedMemoryGroupId,
+          mode: "task",
+        });
+        savedTaskEpisodeId = saved?.episodeId ?? null;
+      } catch {
+        // Ignore disk persistence error
+      }
+    }
+
     sendEvent({ type: "done", pausedForUserInput });
+
+    if (
+      savedTaskEpisodeId &&
+      (ai || memoryExtractFn) &&
+      shouldExtractFactsFromTurn(message || "", assistantTaskOutcome)
+    ) {
+      const taskDigest = `Pengguna: ${(message || "").trim().slice(0, 2000)}\nHasil Tugas: ${assistantTaskOutcome.slice(0, 1500)}`;
+      void graphitiMemory
+        .extractAndAttachFacts({
+          episodeId: savedTaskEpisodeId,
+          name: cleanConversationTitle || "Tugas",
+          episodeBody: taskDigest,
+          groupId: resolvedMemoryGroupId,
+          ai,
+          extractFn: memoryExtractFn,
+        })
+        .catch(() => undefined);
+    }
   } catch (err) {
     const formatted = formatApiError(err);
     sendEvent({ type: "error", error: formatted.message });
@@ -4787,31 +5568,347 @@ app.post("/api/transcribe", async (req, res) => {
   }
 });
 
+function trimAtWordBoundary(text: string, maxLen: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(" ");
+  if (lastSpace >= Math.floor(maxLen * 0.45)) {
+    return sliced.slice(0, lastSpace).trim();
+  }
+  return sliced.trim();
+}
+
+function cleanGeneratedTitle(raw: string): string {
+  const withoutThink = (raw || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, " ")
+    .replace(/<think>[\s\S]*$/gi, " ")
+    .replace(/```[\s\S]*?```/g, " ");
+
+  const firstLine =
+    withoutThink
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) || "";
+
+  const cleaned = firstLine
+    .replace(/^[-*•\d.)\s#]+/, "")
+    .replace(/^(judul\s*(topik|chat|percakapan)?|title|topic)\s*:\s*/i, "")
+    .replace(/[*_`~]/g, "")
+    .replace(/^["'“”‘’«»]+|["'“”‘’«»]+$/g, "")
+    .replace(/[.!,:;—–-]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned) return "";
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === "percakapan baru" ||
+    lower === "sesi baru" ||
+    lower === "judul" ||
+    lower === "title" ||
+    lower === "topik" ||
+    lower === "new chat"
+  ) {
+    return "";
+  }
+  return trimAtWordBoundary(cleaned, 52);
+}
+
+const TITLE_SMALL_WORDS = new Set([
+  "dan", "di", "ke", "dari", "yang", "untuk", "dengan", "pada", "atau", "sebagai",
+  "dalam", "tentang", "soal", "the", "a", "an", "and", "or", "of", "in", "on", "to", "for", "with",
+]);
+
+const TITLE_TRAILING_STOPWORDS = new Set([
+  ...TITLE_SMALL_WORDS,
+  "saat", "ketika", "karena", "agar", "supaya", "jika", "kalau", "adalah", "ialah",
+  "bernama", "menjadi", "seperti", "hingga", "sampai", "oleh", "tetapi", "tapi",
+  "namun", "serta", "ini", "itu", "tersebut", "at", "by", "from", "into", "about",
+  "when", "while", "is", "are", "was", "were", "that", "this",
+]);
+
+function formatTopicCase(text: string): string {
+  return text
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word, idx) => {
+      if (/[A-Z].*[A-Z]|[a-z][A-Z]/.test(word)) return word;
+      const lower = word.toLowerCase();
+      if (idx > 0 && TITLE_SMALL_WORDS.has(lower)) return lower;
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(" ");
+}
+
+function buildFallbackTopicTitle(message: string, assistantReply?: string): string {
+  const primary = (message || "").trim();
+  const isAttachmentOnly = /^\[?lampiran\s*:/i.test(primary);
+  const seed = primary && !isAttachmentOnly ? primary : (assistantReply || primary);
+  if (!seed.trim()) return "Percakapan Baru";
+
+  let text = seed
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/[#*_`>~]/g, " ")
+    .replace(/^\[?lampiran\s*:\s*([^\]\n]+)\]?/i, "$1")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const prefixPattern =
+    /^(?:(?:halo|hai|hello|hi|hey|permisi|assalamualaikum|selamat\s+(?:pagi|siang|sore|malam)|bro|min|kak|clint|claude|ai|tentu|baik|siap|berikut\s+(?:adalah|ini)?|ini\s+adalah|(?:dari\s+)?(?:gambar|foto|tangkapan\s+layar|screenshot|file|dokumen)\s+(?:tersebut|ini)\s+(?:menampilkan|menunjukkan|berisi|memperlihatkan)|tolong|mohon|coba|bisa|boleh|minta|please|could\s+you|can\s+you|would\s+you|help\s+me|bantu\s+(?:saya|aku|kami)?|buatkan\s+(?:saya|aku|kami)?|bikinkan\s+(?:saya|aku|kami)?|buat|bikin|jelaskan\s+(?:tentang|mengenai)?|terangkan|ceritakan\s+(?:tentang|mengenai)?|tuliskan|tulis|carikan|cari|berikan\s+(?:saya|aku)?|kasih\s+(?:saya|aku|tahu)?|apa\s+(?:itu|pengertian)|bagaimana\s+cara|gimana\s+cara|create\s+(?:a|an)?|make\s+(?:a|an)?|build\s+(?:a|an)?|write\s+(?:a|an)?|explain|saya|aku|dong|ya|tentang|mengenai|soal)\b[\s,.:;!?-]*)+/i;
+
+  const stripped = text.replace(prefixPattern, "").trim();
+  if (stripped.length >= 3) {
+    text = stripped;
+  }
+
+  text = text.replace(/^[,.:;!?-]+|[.!,;:—–-]+$/g, "").trim();
+  const words = text.split(/\s+/).filter(Boolean).slice(0, 5);
+  while (
+    words.length > 2 &&
+    TITLE_TRAILING_STOPWORDS.has(words[words.length - 1].toLowerCase().replace(/[^a-z0-9]/gi, ""))
+  ) {
+    words.pop();
+  }
+  const compact = trimAtWordBoundary(words.join(" "), 46).replace(/[.!,;:—–-]+$/g, "").trim();
+  if (!compact) return "Percakapan Baru";
+  return formatTopicCase(compact);
+}
+
+const XKIRO_TITLE_MODELS = [
+  { model: "meta/muse-ember-1.1:free", timeoutMs: 12000 },
+  { model: "qwen/qwen3.7-plus:free", timeoutMs: 12000 },
+  { model: "qwen/qwen3.7-flash:free", timeoutMs: 12000 },
+];
+
+const TITLE_SYSTEM_PROMPT =
+  "Kamu pembuat judul riwayat chat. Balas HANYA 1 frasa topik singkat (2 sampai 5 kata) dalam bahasa yang sama dengan percakapan. Tanpa kata perintah (Tolong/Buatkan/Jelaskan), tanpa salam, tanpa tanda kutip, tanpa tanda titik di akhir, tanpa markdown, dan tanpa penjelasan tambahan.";
+
+async function requestXkiroTitle(
+  xkiroKey: string,
+  model: string,
+  contextBlock: string,
+  timeoutMs: number
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const bodyPayload: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: TITLE_SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: `Buat 1 judul topik (2-5 kata) untuk percakapan ini:\n\n${contextBlock}`,
+        },
+      ],
+      stream: true,
+      max_tokens: 32768,
+      reasoning_effort: "low",
+      reasoning: { effort: "low" },
+      enable_thinking: false,
+    };
+
+    const resp = await fetch("https://xkiro.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${xkiroKey}`,
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: controller.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      return "";
+    }
+
+    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("application/json")) {
+      const data = (await resp.json().catch(() => null)) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      } | null;
+      return cleanGeneratedTitle(data?.choices?.[0]?.message?.content ?? "");
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = "";
+    let rawContent = "";
+    let finished = false;
+
+    const processLine = (rawLine: string) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith("data:")) return;
+      const dataStr = trimmed.slice(5).trim();
+      if (!dataStr) return;
+      if (dataStr === "[DONE]") {
+        finished = true;
+        return;
+      }
+      try {
+        const parsed = JSON.parse(dataStr) as {
+          choices?: Array<{
+            delta?: { content?: string };
+            finish_reason?: string | null;
+          }>;
+        };
+        const choice = parsed.choices?.[0];
+        if (typeof choice?.delta?.content === "string" && choice.delta.content) {
+          rawContent += choice.delta.content;
+          const visible = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "");
+          if (
+            !/<think>/i.test(visible) &&
+            visible.includes("\n") &&
+            visible.trim().length >= 3
+          ) {
+            finished = true;
+            controller.abort();
+            return;
+          }
+        }
+        if (choice?.finish_reason) {
+          finished = true;
+        }
+      } catch {
+        // Ignore malformed partial SSE frames
+      }
+    };
+
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      const lines = sseBuffer.split("\n");
+      sseBuffer = lines.pop() || "";
+
+      for (const line of lines) {
+        processLine(line);
+        if (finished) break;
+      }
+    }
+
+    if (sseBuffer.trim() && !finished) {
+      processLine(sseBuffer);
+    }
+
+    reader.cancel().catch(() => undefined);
+    return cleanGeneratedTitle(rawContent);
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 app.post("/api/title", async (req, res) => {
-  const { message } = req.body as { message?: string };
-  if (!message || !message.trim()) {
+  const body = (req.body || {}) as {
+    message?: unknown;
+    assistantReply?: unknown;
+    recentMessages?: unknown;
+    conversationId?: unknown;
+    memoryGroupId?: unknown;
+  };
+
+  const cleanMessage = typeof body.message === "string" ? body.message.trim().slice(0, 600) : "";
+  const cleanReply =
+    typeof body.assistantReply === "string" ? body.assistantReply.trim().slice(0, 500) : "";
+  const convId =
+    typeof body.conversationId === "string" ? body.conversationId.trim().slice(0, 120) : "";
+  const memoryGroupId = body.memoryGroupId ?? req.headers["x-memory-group"];
+
+  const recentLines: string[] = [];
+  if (Array.isArray(body.recentMessages)) {
+    for (const item of body.recentMessages.slice(-4)) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as { role?: unknown; content?: unknown };
+      const role = rec.role === "assistant" ? "Asisten" : "Pengguna";
+      const content =
+        typeof rec.content === "string"
+          ? rec.content.replace(/\s+/g, " ").trim().slice(0, 260)
+          : "";
+      if (content) {
+        recentLines.push(`${role}: ${content}`);
+      }
+    }
+  }
+
+  const contextLines =
+    recentLines.length >= 2
+      ? recentLines
+      : [
+          cleanMessage ? `Pengguna: ${cleanMessage}` : "",
+          cleanReply ? `Asisten: ${cleanReply}` : "",
+        ].filter(Boolean);
+
+  if (contextLines.length === 0) {
     res.json({ title: "Percakapan Baru" });
     return;
   }
 
-  try {
-    const ai = getAiClient();
-    const interaction = await ai.interactions.create({
-      model: "gemini-3.5-flash-lite",
-      input: `Buat judul singkat maksimal 5 kata tanpa tanda kutip untuk topik percakapan berikut (gunakan bahasa yang sama dengan pesan):\n\n${message.slice(0, 500)}`,
-      generation_config: { thinking_level: "minimal" },
-      store: false,
-    });
-    const raw = (interaction.output_text ?? "").trim().replace(/^["']|["']$/g, "");
-    const title = raw.split(/\n/)[0].slice(0, 60) || "Percakapan Baru";
-    res.json({ title });
-  } catch {
-    res.json({ title: message.trim().slice(0, 40) || "Percakapan Baru" });
+  const contextBlock = contextLines.join("\n").slice(0, 1100);
+  const prompt = `Ringkas topik utama percakapan berikut menjadi 1 judul riwayat chat yang sangat singkat, alami, dan spesifik (2 sampai 5 kata) dalam bahasa yang sama dengan percakapan.
+Aturan ketat:
+- Gunakan frasa topik, jangan mengulang kata perintah seperti "Tolong", "Buatkan", "Jelaskan", atau salam seperti "Halo".
+- Tanpa tanda kutip, tanpa tanda titik di akhir, tanpa markdown, tanpa nomor, dan tanpa label seperti "Judul:".
+- Contoh bagus: "Website Portofolio Fotografer", "Resep Rendang Padang", "Perbaikan Bug Login API", "Saran Makanan Kucing Mochi".
+
+Percakapan:
+${contextBlock}`;
+
+  let title = "";
+
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    try {
+      const ai = getAiClient();
+      const interaction = await ai.interactions.create({
+        model: "gemini-3.5-flash-lite",
+        input: prompt,
+        generation_config: { thinking_level: "minimal", max_output_tokens: 120 },
+        store: false,
+      });
+      title = cleanGeneratedTitle(interaction.output_text ?? "");
+    } catch {
+      // Fall through to xKiro or local topic fallback
+    }
   }
+
+  if (!title) {
+    const xkiroKey = getXkiroApiKey();
+    if (xkiroKey) {
+      for (const candidate of XKIRO_TITLE_MODELS) {
+        title = await requestXkiroTitle(
+          xkiroKey,
+          candidate.model,
+          contextBlock,
+          candidate.timeoutMs
+        );
+        if (title) break;
+      }
+    }
+  }
+
+  if (!title) {
+    title = buildFallbackTopicTitle(cleanMessage, cleanReply);
+  }
+
+  if (convId && title && title !== "Percakapan Baru") {
+    try {
+      graphitiMemory.updateConversationTitle(convId, title, normalizeMemoryGroupId(memoryGroupId));
+    } catch {
+      // Non-fatal: UI still receives the generated title
+    }
+  }
+
+  res.json({ title });
 });
+
+registerLiveCallRoutes(app);
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === "production";
+  const httpServer = http.createServer(app);
+  attachLiveCallWebSocket(httpServer);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
@@ -4830,7 +5927,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server listening on http://localhost:${PORT}`);
   });
 }

@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowUp,
@@ -38,7 +39,7 @@ interface ComposerProps {
   models: ModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
-  onSend: () => void;
+  onSend: (overrideText?: string) => void;
   onStop: () => void;
   isGenerating: boolean;
   placeholder?: string;
@@ -63,17 +64,23 @@ interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  maxAlternatives?: number;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
+  onsoundstart?: (() => void) | null;
+  onsoundend?: (() => void) | null;
   start: () => void;
   stop: () => void;
   abort: () => void;
 }
 
-const WAVE_BAR_COUNT = 24;
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+const WAVE_BAR_COUNT = 26;
 const BAR_HEIGHT_CLASSES = [
-  "h-[3px]",
   "h-1",
   "h-1.5",
   "h-2",
@@ -84,17 +91,55 @@ const BAR_HEIGHT_CLASSES = [
   "h-5",
   "h-6",
   "h-7",
+  "h-8",
+  "h-9",
 ];
 
-function makeVoiceId(): string {
-  return `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+type VoiceStopAction = "cancel" | "insert" | "send";
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
+
+function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 }
 
 function appendTranscript(base: string, addition: string): string {
-  const cleanAdd = addition.trim();
-  if (!cleanAdd) return base;
-  const cleanBase = base.trimEnd();
+  const cleanAdd = addition.replace(/\s+/g, " ").trim();
+  if (!cleanAdd) return base.trim();
+  const cleanBase = base.replace(/\s+/g, " ").trim();
   return cleanBase ? `${cleanBase} ${cleanAdd}` : cleanAdd;
+}
+
+function mergeFinalUtterances(parts: string[]): string {
+  const merged: string[] = [];
+  for (const raw of parts) {
+    const clean = raw.replace(/\s+/g, " ").trim();
+    if (!clean) continue;
+    const prev = merged[merged.length - 1];
+    if (!prev) {
+      merged.push(clean);
+      continue;
+    }
+    const prevLower = prev.toLowerCase();
+    const cleanLower = clean.toLowerCase();
+    if (cleanLower === prevLower) {
+      continue;
+    }
+    if (cleanLower.startsWith(`${prevLower} `)) {
+      merged[merged.length - 1] = clean;
+      continue;
+    }
+    merged.push(clean);
+  }
+  return merged.join(" ");
 }
 
 export const Composer: React.FC<ComposerProps> = ({
@@ -133,16 +178,31 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const valueRef = useRef(value);
   const onChangeRef = useRef(onChange);
+  const onSendRef = useRef(onSend);
+  const attachmentsCountRef = useRef(attachments.length);
+  const isMountedRef = useRef(true);
+  const voiceSessionRef = useRef(0);
+  const committedBeforeRestartRef = useRef("");
   const finalSpeechRef = useRef("");
   const interimRef = useRef("");
   const listeningRef = useRef(false);
-  const sendOnStopRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const speechActiveRef = useRef(false);
+  const speechPulseRef = useRef(0);
+  const speechErrorRef = useRef<string | null>(null);
+  const serverTranscribeDisabledRef = useRef(false);
+  const rapidRestartCountRef = useRef(0);
+  const lastStartTimeRef = useRef(0);
+  const restartTimerRef = useRef<number | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const rafIdRef = useRef<number>(0);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     valueRef.current = value;
@@ -153,13 +213,21 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [onChange]);
 
   useEffect(() => {
+    onSendRef.current = onSend;
+  }, [onSend]);
+
+  useEffect(() => {
+    attachmentsCountRef.current = attachments.length;
+  }, [attachments.length]);
+
+  useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
     const nextHeight = Math.min(Math.max(el.scrollHeight, 26), 210);
     el.style.height = `${nextHeight}px`;
     el.style.overflowY = el.scrollHeight > 210 ? "auto" : "hidden";
-  }, [value, interimVoiceText]);
+  }, [value]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -175,16 +243,31 @@ export const Composer: React.FC<ComposerProps> = ({
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
 
+  useEffect(() => {
+    if (!voiceError) return;
+    const id = window.setTimeout(() => {
+      setVoiceError(null);
+    }, 6000);
+    return () => window.clearTimeout(id);
+  }, [voiceError]);
+
   const currentModelObj = useMemo(
     () => models.find((m) => m.id === selectedModel) || models[0],
     [models, selectedModel]
   );
 
-  const cleanupAudioVisuals = useCallback(() => {
-    if (rafIdRef.current) {
-      window.cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = 0;
-    }
+  const hasBuiltInGemini = useMemo(
+    () => models.some((m) => m.provider === "built-in" && m.available),
+    [models]
+  );
+  const hasBuiltInGeminiRef = useRef(hasBuiltInGemini);
+  useEffect(() => {
+    hasBuiltInGeminiRef.current = hasBuiltInGemini;
+  }, [hasBuiltInGemini]);
+
+  const releaseMicHardware = useCallback(() => {
+    analyserRef.current = null;
+    freqDataRef.current = null;
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
@@ -193,110 +276,99 @@ export const Composer: React.FC<ComposerProps> = ({
       micStreamRef.current.getTracks().forEach((t) => t.stop());
       micStreamRef.current = null;
     }
-    setBarLevels(Array(WAVE_BAR_COUNT).fill(0));
   }, []);
 
-  const stopVoice = useCallback(
-    (shouldSendForAnalysis: boolean) => {
-      listeningRef.current = false;
-      sendOnStopRef.current = shouldSendForAnalysis;
-      setIsListening(false);
+  const cleanupAudioVisuals = useCallback(() => {
+    if (rafIdRef.current) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = 0;
+    }
+    speechActiveRef.current = false;
+    speechPulseRef.current = 0;
+    releaseMicHardware();
+    if (isMountedRef.current) {
+      setBarLevels(Array(WAVE_BAR_COUNT).fill(0));
+    }
+  }, [releaseMicHardware]);
 
-      if (recognitionRef.current) {
-        const rec = recognitionRef.current;
-        recognitionRef.current = null;
-        rec.onresult = null;
-        rec.onerror = null;
-        rec.onend = null;
-        try {
-          rec.stop();
-        } catch {
-          // Ignore stop errors
-        }
-      }
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }, []);
 
-      const recorder = mediaRecorderRef.current;
-      if (recorder && recorder.state !== "inactive") {
-        if (shouldSendForAnalysis) {
-          setIsPreparingAudio(true);
-        }
-        try {
-          recorder.stop();
-        } catch {
-          setIsPreparingAudio(false);
-          cleanupAudioVisuals();
-        }
-      } else {
-        cleanupAudioVisuals();
-        const transcript = appendTranscript(
-          finalSpeechRef.current,
-          interimRef.current
-        ).trim();
-        finalSpeechRef.current = "";
-        interimRef.current = "";
-        setInterimVoiceText("");
-        if (shouldSendForAnalysis && transcript) {
-          onChangeRef.current(appendTranscript(valueRef.current, transcript));
-          window.requestAnimationFrame(() => {
-            textareaRef.current?.focus();
-          });
-        }
-      }
-    },
-    [cleanupAudioVisuals]
+  const getCollectedTranscript = useCallback(
+    () => appendTranscript(finalSpeechRef.current, interimRef.current).trim(),
+    []
   );
 
-  useEffect(() => {
-    return () => {
-      stopVoice(false);
-    };
-  }, [stopVoice]);
-
-  const startVoice = async () => {
-    setVoiceError(null);
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia
-    ) {
-      setVoiceError("Mikrofon tidak tersedia di browser ini.");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      micStreamRef.current = stream;
-      listeningRef.current = true;
-      sendOnStopRef.current = false;
-      finalSpeechRef.current = "";
-      interimRef.current = "";
+  const resetTranscriptBuffers = useCallback(() => {
+    committedBeforeRestartRef.current = "";
+    finalSpeechRef.current = "";
+    interimRef.current = "";
+    if (isMountedRef.current) {
       setInterimVoiceText("");
-      setIsListening(true);
+    }
+  }, []);
 
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      audioCtxRef.current = audioCtx;
-      const source = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 64;
-      analyser.smoothingTimeConstant = 0.72;
-      source.connect(analyser);
+  const detachRecognition = useCallback((rec: SpeechRecognitionLike) => {
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    rec.onspeechstart = null;
+    rec.onspeechend = null;
+    rec.onsoundstart = null;
+    rec.onsoundend = null;
+  }, []);
 
-      const freqData = new Uint8Array(analyser.frequencyBinCount);
-      const center = (WAVE_BAR_COUNT - 1) / 2;
+  const finalizeVoiceTranscript = useCallback(
+    (
+      transcriptText: string,
+      action: Exclude<VoiceStopAction, "cancel">,
+      fallbackError?: string | null
+    ) => {
+      if (!isMountedRef.current) return;
+      const cleanTranscript = transcriptText.trim();
+      const emptyMessage =
+        fallbackError ||
+        "Tidak ada ucapan yang terdeteksi. Coba bicara lebih jelas sebelum mengirim.";
+      if (action === "send") {
+        const combined = appendTranscript(valueRef.current, cleanTranscript).trim();
+        if (combined || attachmentsCountRef.current > 0) {
+          onSendRef.current(combined);
+        } else {
+          setVoiceError(emptyMessage);
+        }
+        return;
+      }
+      if (cleanTranscript) {
+        onChangeRef.current(appendTranscript(valueRef.current, cleanTranscript));
+        window.requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+        });
+      } else {
+        setVoiceError(emptyMessage);
+      }
+    },
+    []
+  );
 
-      const updateWaveBars = () => {
-        if (!listeningRef.current) return;
+  const startWaveLoop = useCallback(() => {
+    if (rafIdRef.current) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = 0;
+    }
+    const center = (WAVE_BAR_COUNT - 1) / 2;
+
+    const tick = () => {
+      if (!listeningRef.current) return;
+      const analyser = analyserRef.current;
+      const freqData = freqDataRef.current;
+      const now = performance.now();
+
+      if (analyser && freqData) {
         analyser.getByteFrequencyData(freqData);
-
         let sum = 0;
         const voiceBins = Math.min(freqData.length, 16);
         for (let i = 0; i < voiceBins; i++) {
@@ -312,212 +384,595 @@ export const Composer: React.FC<ComposerProps> = ({
           );
           const binEnergy = freqData[binIdx] / 255;
           const envelope = 1 - distFromCenter * 0.45;
+          const idleBreath =
+            avgVolume < 0.015
+              ? (Math.sin(now * 0.0055 + idx * 0.5) * 0.5 + 0.5) * 0.1
+              : 0;
           const combined =
-            Math.max(binEnergy * 0.75 + avgVolume * 0.65, 0) * envelope;
-          const levelIdx = Math.min(
+            Math.max(binEnergy * 0.78 + avgVolume * 0.65, idleBreath) * envelope;
+          return Math.min(
             BAR_HEIGHT_CLASSES.length - 1,
             Math.max(
               0,
               Math.round(combined * (BAR_HEIGHT_CLASSES.length - 1) * 1.45)
             )
           );
-          return levelIdx;
         });
-
         setBarLevels(nextLevels);
-        rafIdRef.current = window.requestAnimationFrame(updateWaveBars);
-      };
-      rafIdRef.current = window.requestAnimationFrame(updateWaveBars);
+      } else {
+        speechPulseRef.current = Math.max(0, speechPulseRef.current * 0.92);
+        const activity = speechActiveRef.current
+          ? Math.max(0.55, speechPulseRef.current)
+          : speechPulseRef.current;
 
-      if (typeof MediaRecorder !== "undefined") {
-        audioChunksRef.current = [];
-        const preferredMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-          ? "audio/webm;codecs=opus"
-          : MediaRecorder.isTypeSupported("audio/webm")
-            ? "audio/webm"
-            : MediaRecorder.isTypeSupported("audio/mp4")
-              ? "audio/mp4"
-              : "";
-        const recorder = preferredMime
-          ? new MediaRecorder(stream, { mimeType: preferredMime })
-          : new MediaRecorder(stream);
-
-        recorder.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) {
-            audioChunksRef.current.push(ev.data);
-          }
-        };
-
-        recorder.onstop = async () => {
-          const shouldSend = sendOnStopRef.current;
-          const rawMime = (recorder.mimeType || "audio/webm").split(";")[0];
-          const blob = new Blob(audioChunksRef.current, { type: rawMime });
-          audioChunksRef.current = [];
-          mediaRecorderRef.current = null;
-          cleanupAudioVisuals();
-
-          const transcript = appendTranscript(
-            finalSpeechRef.current,
-            interimRef.current
-          ).trim();
-          finalSpeechRef.current = "";
-          interimRef.current = "";
-          setInterimVoiceText("");
-
-          if (!shouldSend) {
-            setIsPreparingAudio(false);
-            return;
-          }
-
-          if (blob.size < 300) {
-            if (transcript) {
-              onChangeRef.current(appendTranscript(valueRef.current, transcript));
-              window.requestAnimationFrame(() => {
-                textareaRef.current?.focus();
-              });
-            }
-            setIsPreparingAudio(false);
-            return;
-          }
-
-          try {
-            const base64 = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                const raw = String(reader.result || "");
-                const idx = raw.indexOf(",");
-                resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
-              };
-              reader.onerror = () => reject(reader.error);
-              reader.readAsDataURL(blob);
-            });
-
-            const cleanMime = rawMime.startsWith("audio/") ? rawMime : "audio/webm";
-            let analyzedText = "";
-            try {
-              const res = await fetch("/api/transcribe", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  audioBase64: base64,
-                  mimeType: cleanMime,
-                }),
-              });
-              if (res.ok) {
-                const data = (await res.json()) as { text?: string };
-                analyzedText = (data.text || "").trim();
-              }
-            } catch {
-              // Fallback to browser speech transcript below if network call fails
-            }
-
-            const finalText = analyzedText || transcript;
-            if (finalText) {
-              onChangeRef.current(appendTranscript(valueRef.current, finalText));
-              window.requestAnimationFrame(() => {
-                textareaRef.current?.focus();
-              });
-            } else {
-              setVoiceError("Tidak ada ucapan yang terdeteksi.");
-            }
-          } catch {
-            if (transcript) {
-              onChangeRef.current(appendTranscript(valueRef.current, transcript));
-            } else {
-              setVoiceError("Gagal menganalisis rekaman suara.");
-            }
-          } finally {
-            setIsPreparingAudio(false);
-          }
-        };
-
-        mediaRecorderRef.current = recorder;
-        recorder.start(250);
+        const nextLevels = Array.from({ length: WAVE_BAR_COUNT }, (_, idx) => {
+          const distFromCenter = Math.abs(idx - center) / center;
+          const envelope = 1 - distFromCenter * 0.5;
+          const waveA = Math.sin(now * 0.011 + idx * 0.65) * 0.5 + 0.5;
+          const waveB = Math.sin(now * 0.017 - idx * 0.9) * 0.5 + 0.5;
+          const idle = (Math.sin(now * 0.0045 + idx * 0.48) * 0.5 + 0.5) * 0.12;
+          const energy =
+            activity > 0.06
+              ? (0.2 + (waveA * 0.6 + waveB * 0.4) * 0.78) * activity
+              : idle;
+          return Math.min(
+            BAR_HEIGHT_CLASSES.length - 1,
+            Math.max(
+              0,
+              Math.round(energy * envelope * (BAR_HEIGHT_CLASSES.length - 1))
+            )
+          );
+        });
+        setBarLevels(nextLevels);
       }
 
-      const SpeechRecCtor =
-        (
-          window as unknown as {
-            SpeechRecognition?: new () => SpeechRecognitionLike;
-            webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-          }
-        ).SpeechRecognition ||
-        (
-          window as unknown as {
-            webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-          }
-        ).webkitSpeechRecognition;
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    };
 
-      if (SpeechRecCtor) {
+    rafIdRef.current = window.requestAnimationFrame(tick);
+  }, []);
+
+  const stopVoice = useCallback(
+    async (action: VoiceStopAction) => {
+      if (action !== "cancel" && (!listeningRef.current || stoppingRef.current)) {
+        return;
+      }
+
+      const activeSessionId = voiceSessionRef.current;
+      listeningRef.current = false;
+      clearRestartTimer();
+
+      if (action === "cancel") {
+        voiceSessionRef.current += 1;
+        stoppingRef.current = false;
+        if (transcribeAbortRef.current) {
+          transcribeAbortRef.current.abort();
+          transcribeAbortRef.current = null;
+        }
+        const rec = recognitionRef.current;
+        recognitionRef.current = null;
+        if (rec) {
+          detachRecognition(rec);
+          try {
+            rec.abort();
+          } catch {
+            // Ignore abort errors
+          }
+        }
+        const recorder = mediaRecorderRef.current;
+        mediaRecorderRef.current = null;
+        if (recorder && recorder.state !== "inactive") {
+          recorder.ondataavailable = null;
+          recorder.onstop = null;
+          try {
+            recorder.stop();
+          } catch {
+            // Ignore stop errors
+          }
+        }
+        audioChunksRef.current = [];
+        cleanupAudioVisuals();
+        resetTranscriptBuffers();
+        speechErrorRef.current = null;
+        if (isMountedRef.current) {
+          setIsListening(false);
+          setIsPreparingAudio(false);
+        }
+        return;
+      }
+
+      stoppingRef.current = true;
+      setIsListening(false);
+      setIsPreparingAudio(true);
+
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+
+      const waitForRecognition = rec
+        ? new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timerId);
+              const combined = getCollectedTranscript();
+              if (combined) {
+                committedBeforeRestartRef.current = combined;
+                finalSpeechRef.current = combined;
+                interimRef.current = "";
+              }
+              detachRecognition(rec);
+              resolve();
+            };
+
+            const existingOnResult = rec.onresult;
+            rec.onresult = (ev) => {
+              existingOnResult?.(ev);
+            };
+            rec.onerror = () => finish();
+            rec.onend = () => finish();
+
+            const waitMs = getCollectedTranscript() ? 450 : 1200;
+            const timerId = window.setTimeout(finish, waitMs);
+
+            try {
+              rec.stop();
+            } catch {
+              finish();
+            }
+          })
+        : Promise.resolve();
+
+      const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
+
+      const waitForRecorder =
+        recorder && recorder.state !== "inactive"
+          ? new Promise<{ blob: Blob; mime: string } | null>((resolve) => {
+              const rawMime = (recorder.mimeType || "audio/webm").split(";")[0];
+              let settled = false;
+              const finish = (result: { blob: Blob; mime: string } | null) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timerId);
+                recorder.ondataavailable = null;
+                recorder.onstop = null;
+                audioChunksRef.current = [];
+                resolve(result);
+              };
+              const timerId = window.setTimeout(() => finish(null), 1500);
+              recorder.onstop = () => {
+                const blob = new Blob(audioChunksRef.current, { type: rawMime });
+                finish({ blob, mime: rawMime });
+              };
+              try {
+                recorder.stop();
+              } catch {
+                finish(null);
+              }
+            })
+          : Promise.resolve(null);
+
+      const [, recorded] = await Promise.all([waitForRecognition, waitForRecorder]);
+
+      if (!isMountedRef.current || voiceSessionRef.current !== activeSessionId) {
+        return;
+      }
+
+      cleanupAudioVisuals();
+      const speechTranscript = getCollectedTranscript();
+      const recordedError = speechErrorRef.current;
+      speechErrorRef.current = null;
+      resetTranscriptBuffers();
+
+      let analyzedText = "";
+      let transcribeError: string | null = null;
+      const shouldTranscribeServer =
+        Boolean(recorded && recorded.blob.size >= 300) &&
+        hasBuiltInGeminiRef.current &&
+        !serverTranscribeDisabledRef.current;
+
+      if (shouldTranscribeServer && recorded) {
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const raw = String(reader.result || "");
+              const idx = raw.indexOf(",");
+              resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+            };
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(recorded.blob);
+          });
+
+          if (!isMountedRef.current || voiceSessionRef.current !== activeSessionId) {
+            return;
+          }
+
+          const controller = new AbortController();
+          transcribeAbortRef.current = controller;
+          const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+          try {
+            const cleanMime = recorded.mime.startsWith("audio/")
+              ? recorded.mime
+              : "audio/webm";
+            const res = await fetch("/api/transcribe", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                audioBase64: base64,
+                mimeType: cleanMime,
+              }),
+              signal: controller.signal,
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { text?: string };
+              analyzedText = (data.text || "").trim();
+            } else {
+              const errData = (await res.json().catch(() => null)) as {
+                error?: string;
+              } | null;
+              const errMsg = errData?.error || "";
+              if (
+                (res.status === 400 || res.status === 503) &&
+                /gemini|kunci api/i.test(errMsg)
+              ) {
+                serverTranscribeDisabledRef.current = true;
+                transcribeError =
+                  "Layanan transkripsi server belum aktif. Coba rekam sekali lagi.";
+              }
+            }
+          } finally {
+            window.clearTimeout(timeoutId);
+            if (transcribeAbortRef.current === controller) {
+              transcribeAbortRef.current = null;
+            }
+          }
+        } catch {
+          // Fall back to browser speech transcript below
+        }
+      }
+
+      if (!isMountedRef.current || voiceSessionRef.current !== activeSessionId) {
+        return;
+      }
+
+      stoppingRef.current = false;
+      setIsPreparingAudio(false);
+      finalizeVoiceTranscript(
+        analyzedText || speechTranscript,
+        action,
+        transcribeError || recordedError
+      );
+    },
+    [
+      cleanupAudioVisuals,
+      clearRestartTimer,
+      detachRecognition,
+      finalizeVoiceTranscript,
+      getCollectedTranscript,
+      resetTranscriptBuffers,
+    ]
+  );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      void stopVoice("cancel");
+    };
+  }, [stopVoice]);
+
+  useEffect(() => {
+    if (!isListening) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void stopVoice("cancel");
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [isListening, stopVoice]);
+
+  const startVoice = async () => {
+    if (listeningRef.current || stoppingRef.current || isPreparingAudio) return;
+    setVoiceError(null);
+    speechErrorRef.current = null;
+
+    const SpeechRecCtor = getSpeechRecognitionCtor();
+    const canServerTranscribe =
+      hasBuiltInGemini && !serverTranscribeDisabledRef.current;
+    const isMobile = isMobileBrowser();
+    const hasGetUserMedia =
+      typeof navigator !== "undefined" &&
+      Boolean(navigator.mediaDevices?.getUserMedia);
+
+    if (!SpeechRecCtor && !canServerTranscribe) {
+      setVoiceError(
+        "Browser ini belum mendukung pengenalan suara langsung. Gunakan Chrome atau Edge."
+      );
+      return;
+    }
+
+    if (!SpeechRecCtor && !hasGetUserMedia) {
+      setVoiceError("Mikrofon tidak tersedia di browser ini.");
+      return;
+    }
+
+    // Avoid opening MediaRecorder + SpeechRecognition together on mobile browsers
+    // because getUserMedia takes an exclusive microphone lock and starves SpeechRecognition.
+    const useMediaRecorder =
+      canServerTranscribe &&
+      hasGetUserMedia &&
+      typeof MediaRecorder !== "undefined";
+    const useSpeechRecognition =
+      Boolean(SpeechRecCtor) && !(isMobile && useMediaRecorder);
+    const shouldOpenMicStream =
+      hasGetUserMedia && (useMediaRecorder || !isMobile);
+
+    const sessionId = ++voiceSessionRef.current;
+    listeningRef.current = true;
+    stoppingRef.current = false;
+    rapidRestartCountRef.current = 0;
+    resetTranscriptBuffers();
+    setIsListening(true);
+    textareaRef.current?.blur();
+    startWaveLoop();
+
+    if (useSpeechRecognition && SpeechRecCtor) {
+      const startRecognitionInstance = (lang: string, allowMicReleaseRetry: boolean) => {
+        if (!listeningRef.current || voiceSessionRef.current !== sessionId) return;
         const recognition = new SpeechRecCtor();
-        recognition.lang = "id-ID";
+        recognition.lang = lang;
         recognition.continuous = true;
         recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+        lastStartTimeRef.current = performance.now();
+
+        recognition.onsoundstart = () => {
+          speechActiveRef.current = true;
+          speechPulseRef.current = Math.max(speechPulseRef.current, 0.75);
+        };
+        recognition.onspeechstart = () => {
+          speechActiveRef.current = true;
+          speechPulseRef.current = 1;
+        };
+        recognition.onspeechend = () => {
+          speechActiveRef.current = false;
+        };
+        recognition.onsoundend = () => {
+          speechActiveRef.current = false;
+        };
 
         recognition.onresult = (event: SpeechRecognitionEventLike) => {
-          let interimChunk = "";
-          let finalChunk = "";
+          if (voiceSessionRef.current !== sessionId) return;
+          rapidRestartCountRef.current = 0;
+          speechErrorRef.current = null;
+          speechPulseRef.current = 1;
+          speechActiveRef.current = true;
 
-          for (let i = event.resultIndex; i < event.results.length; i++) {
+          const finalParts: string[] = [];
+          let interimChunk = "";
+
+          for (let i = 0; i < event.results.length; i++) {
             const resItem = event.results[i];
             const transcript = resItem?.[0]?.transcript || "";
-            if (resItem?.isFinal) {
-              finalChunk += ` ${transcript}`;
+            if (!transcript.trim()) continue;
+            if (resItem.isFinal) {
+              finalParts.push(transcript);
             } else {
-              interimChunk += transcript;
+              interimChunk = appendTranscript(interimChunk, transcript);
             }
           }
 
-          if (finalChunk.trim()) {
-            finalSpeechRef.current = appendTranscript(
-              finalSpeechRef.current,
-              finalChunk
-            );
-          }
+          const instanceFinal = mergeFinalUtterances(finalParts);
+          finalSpeechRef.current = appendTranscript(
+            committedBeforeRestartRef.current,
+            instanceFinal
+          );
+          interimRef.current = interimChunk;
 
-          interimRef.current = interimChunk.trim();
           const displayLive = appendTranscript(
             finalSpeechRef.current,
             interimRef.current
           );
-          setInterimVoiceText(displayLive);
+          if (isMountedRef.current) {
+            setInterimVoiceText(displayLive);
+          }
         };
 
         recognition.onerror = (ev) => {
-          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          if (voiceSessionRef.current !== sessionId) return;
+          const code = ev.error || "";
+          if (code === "not-allowed" || code === "service-not-allowed") {
+            speechErrorRef.current = "Izin mikrofon ditolak oleh browser.";
             setVoiceError("Izin mikrofon ditolak oleh browser.");
-            stopVoice(false);
+            void stopVoice("cancel");
+            return;
+          }
+          if (
+            (code === "audio-capture" || code === "aborted") &&
+            allowMicReleaseRetry &&
+            !useMediaRecorder &&
+            micStreamRef.current
+          ) {
+            releaseMicHardware();
+            detachRecognition(recognition);
+            if (recognitionRef.current === recognition) {
+              recognitionRef.current = null;
+            }
+            clearRestartTimer();
+            restartTimerRef.current = window.setTimeout(() => {
+              restartTimerRef.current = null;
+              startRecognitionInstance(lang, false);
+            }, 140);
+            return;
+          }
+          if (code === "language-not-supported" && lang !== "en-US") {
+            detachRecognition(recognition);
+            if (recognitionRef.current === recognition) {
+              recognitionRef.current = null;
+            }
+            clearRestartTimer();
+            restartTimerRef.current = window.setTimeout(() => {
+              restartTimerRef.current = null;
+              startRecognitionInstance("en-US", allowMicReleaseRetry);
+            }, 120);
+            return;
+          }
+          if (code === "network") {
+            speechErrorRef.current =
+              "Pengenalan suara membutuhkan koneksi internet.";
+          } else if (code === "audio-capture") {
+            speechErrorRef.current =
+              "Mikrofon tidak dapat menangkap suara. Pastikan tidak dipakai aplikasi lain.";
           }
         };
 
         recognition.onend = () => {
-          if (listeningRef.current && recognitionRef.current === recognition) {
-            try {
-              recognition.start();
-            } catch {
-              // Keep MediaRecorder running even if SpeechRecognition stops
-            }
+          if (recognitionRef.current === recognition) {
+            recognitionRef.current = null;
           }
+          speechActiveRef.current = false;
+          const flushed = appendTranscript(
+            finalSpeechRef.current,
+            interimRef.current
+          ).trim();
+          if (flushed) {
+            committedBeforeRestartRef.current = flushed;
+            finalSpeechRef.current = flushed;
+            interimRef.current = "";
+          }
+
+          if (!listeningRef.current || voiceSessionRef.current !== sessionId) {
+            return;
+          }
+
+          const livedMs = performance.now() - lastStartTimeRef.current;
+          if (livedMs < 1500) {
+            rapidRestartCountRef.current += 1;
+          } else {
+            rapidRestartCountRef.current = 0;
+          }
+
+          if (rapidRestartCountRef.current >= 4) {
+            if (!useMediaRecorder) {
+              setVoiceError(
+                speechErrorRef.current ||
+                  "Pengenalan suara berhenti. Periksa izin mikrofon lalu coba lagi."
+              );
+              void stopVoice("cancel");
+            }
+            return;
+          }
+
+          clearRestartTimer();
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            startRecognitionInstance(lang, allowMicReleaseRetry);
+          }, 120);
         };
 
         recognitionRef.current = recognition;
         try {
           recognition.start();
         } catch {
-          // Audio recording still works without Web Speech API
+          recognitionRef.current = null;
+          if (!useMediaRecorder) {
+            setVoiceError("Gagal memulai pengenalan suara.");
+            void stopVoice("cancel");
+          }
         }
+      };
+
+      // Start synchronously inside the click gesture for mobile/Safari compatibility
+      startRecognitionInstance("id-ID", true);
+    }
+
+    if (shouldOpenMicStream) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+
+        if (!listeningRef.current || voiceSessionRef.current !== sessionId) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        micStreamRef.current = stream;
+
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          const audioCtx = new AudioCtx();
+          audioCtxRef.current = audioCtx;
+          if (audioCtx.state === "suspended") {
+            await audioCtx.resume().catch(() => undefined);
+          }
+          if (!listeningRef.current || voiceSessionRef.current !== sessionId) {
+            releaseMicHardware();
+            return;
+          }
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          analyser.smoothingTimeConstant = 0.72;
+          source.connect(analyser);
+          analyserRef.current = analyser;
+          freqDataRef.current = new Uint8Array(
+            new ArrayBuffer(analyser.frequencyBinCount)
+          );
+        } catch {
+          // Keep synthetic wave bar animation if AudioContext cannot start
+        }
+
+        if (useMediaRecorder) {
+          audioChunksRef.current = [];
+          const preferredMime = MediaRecorder.isTypeSupported(
+            "audio/webm;codecs=opus"
+          )
+            ? "audio/webm;codecs=opus"
+            : MediaRecorder.isTypeSupported("audio/webm")
+              ? "audio/webm"
+              : MediaRecorder.isTypeSupported("audio/mp4")
+                ? "audio/mp4"
+                : "";
+          const recorder = preferredMime
+            ? new MediaRecorder(stream, { mimeType: preferredMime })
+            : new MediaRecorder(stream);
+
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) {
+              audioChunksRef.current.push(ev.data);
+            }
+          };
+
+          mediaRecorderRef.current = recorder;
+          recorder.start(250);
+        }
+      } catch {
+        if (useMediaRecorder || !useSpeechRecognition) {
+          setVoiceError("Tidak dapat mengakses mikrofon.");
+          void stopVoice("cancel");
+        }
+        // When only used for desktop visualizer alongside SpeechRecognition, keep listening with synthetic waves
       }
-    } catch {
-      setVoiceError("Tidak dapat mengakses mikrofon.");
-      stopVoice(false);
     }
   };
 
   const toggleVoice = () => {
     if (isListening) {
-      stopVoice(true);
+      void stopVoice("insert");
     } else {
-      startVoice();
+      void startVoice();
     }
   };
 
@@ -528,7 +983,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleSendClick = () => {
     if (isListening) {
-      stopVoice(true);
+      void stopVoice("send");
       return;
     }
     onSend();
@@ -555,10 +1010,9 @@ export const Composer: React.FC<ComposerProps> = ({
     placeholder || (mode === "task" ? "Mode Tugas" : "Mode Obrolan");
 
   const activePlaceholder = isListening
-    ? interimVoiceText ||
-      "Mendengarkan suara Anda... (tekan mikrofon lagi untuk selesai)"
+    ? "Mendengarkan suara..."
     : isPreparingAudio
-      ? "Menganalisis suara..."
+      ? "Memproses suara..."
       : resolvedPlaceholder;
 
   const renderModelOptionButton = (m: ModelOption) => {
@@ -726,7 +1180,10 @@ export const Composer: React.FC<ComposerProps> = ({
           ref={textareaRef}
           rows={1}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            if (voiceError) setVoiceError(null);
+            onChange(e.target.value);
+          }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           placeholder={activePlaceholder}
@@ -899,12 +1356,12 @@ export const Composer: React.FC<ComposerProps> = ({
             }`}
             title={
               isListening
-                ? "Selesai bicara — kirim suara untuk dianalisis AI"
+                ? "Selesai bicara dan masukkan ke kolom teks"
                 : isPreparingAudio
-                  ? "Mengirim suara..."
-                  : "Rekam suara untuk dianalisis AI"
+                  ? "Memproses suara..."
+                  : "Rekam pesan suara"
             }
-            aria-label={isListening ? "Selesai & analisis suara" : "Mulai rekam suara"}
+            aria-label={isListening ? "Selesai rekam suara" : "Mulai rekam suara"}
             aria-pressed={isListening}
           >
             <FontAwesomeIcon
@@ -948,49 +1405,112 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       </div>
 
-      {/* Live Voice Wave Bars & Internal Analysis Status */}
-      {isListening ? (
-        <div
-          className="px-4 py-2.5 border-t border-[var(--claude-border)]/60 flex flex-col items-center gap-1.5"
-          aria-live="polite"
-        >
-          {value.trim().length > 0 && interimVoiceText && (
-            <p className="w-full text-center text-xs text-[var(--claude-text-muted)] italic truncate">
-              {interimVoiceText}
-            </p>
-          )}
-          <div
-            className="h-7 flex items-center justify-center gap-[3px]"
-            aria-label="Gelombang audio mikrofon"
-          >
-            {barLevels.map((level, idx) => (
-              <span
-                key={idx}
-                className={`w-[3px] rounded-full bg-[var(--claude-accent)] transition-[height] duration-75 ${
-                  BAR_HEIGHT_CLASSES[level] ?? "h-[3px]"
-                }`}
-              />
-            ))}
-          </div>
-        </div>
-      ) : (
-        isPreparingAudio &&
-        value.trim().length > 0 && (
-          <div
-            className="px-4 py-2 border-t border-[var(--claude-border)]/60 text-center text-xs text-[var(--claude-text-muted)]"
-            aria-live="polite"
-          >
-            Menganalisis suara...
-          </div>
-        )
-      )}
+      </div>
 
       {voiceError && (
-        <div className="px-4 pb-2.5 text-[11.5px] text-red-600 dark:text-red-400">
+        <div className="mt-2 text-center text-[11.5px] text-red-600 dark:text-red-400">
           {voiceError}
         </div>
       )}
-      </div>
+
+      {(isListening || isPreparingAudio) &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 h-dvh z-50 flex items-end touch-none bg-gradient-to-t from-black/14 via-black/4 to-transparent dark:from-black/38 dark:via-black/12 dark:to-transparent"
+            onClick={() => {
+              if (!isPreparingAudio) {
+                void stopVoice("cancel");
+              }
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Perekam suara"
+          >
+            <div className="animate-sheet-slide-up w-full flex flex-col">
+              {/* Soft top fade seamlessly blending chat content into the voice card */}
+              <div
+                aria-hidden="true"
+                className="voice-card-top-fade pointer-events-none w-full h-12 sm:h-16 -mb-px"
+              />
+
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full bg-[var(--claude-surface)] pt-1.5 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+              >
+                <div className="w-full max-w-[740px] mx-auto px-4 sm:px-6 flex flex-col gap-3">
+                  <div
+                    className="min-h-[22px] max-h-[72px] overflow-y-auto flex items-center justify-center px-2"
+                    aria-live="polite"
+                  >
+                    {isPreparingAudio ? (
+                      <p className="text-[13.5px] text-[var(--claude-text-muted)] text-center truncate">
+                        Memproses suara...
+                      </p>
+                    ) : interimVoiceText ? (
+                      <p className="text-[14.5px] leading-snug text-[var(--claude-text)] text-center line-clamp-3 break-words">
+                        {interimVoiceText}
+                      </p>
+                    ) : (
+                      <p className="text-[13.5px] text-[var(--claude-text-muted)] text-center">
+                        Mendengarkan...
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void stopVoice("cancel")}
+                      disabled={isPreparingAudio}
+                      className="w-11 h-11 rounded-full shrink-0 flex items-center justify-center bg-[var(--claude-sidebar)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                      title="Batalkan rekaman"
+                      aria-label="Batalkan rekaman"
+                    >
+                      <FontAwesomeIcon icon={faXmark} className="text-[15px]" />
+                    </button>
+
+                    {isPreparingAudio ? (
+                      <div className="flex-1 min-w-0 h-10 flex items-center justify-center gap-2 text-[13px] text-[var(--claude-text-muted)]">
+                        <FontAwesomeIcon
+                          icon={faSpinner}
+                          className="text-[15px] text-[var(--claude-accent)] animate-spin"
+                        />
+                        <span>Mengubah ke teks...</span>
+                      </div>
+                    ) : (
+                      <div
+                        className="flex-1 min-w-0 h-10 flex items-center justify-center gap-[3px] sm:gap-1 overflow-hidden"
+                        aria-label="Gelombang audio mikrofon"
+                      >
+                        {barLevels.map((level, idx) => (
+                          <span
+                            key={idx}
+                            className={`w-[3px] rounded-full bg-[var(--claude-accent)] transition-[height] duration-75 shrink-0 ${
+                              BAR_HEIGHT_CLASSES[level] ?? "h-1"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void stopVoice("send")}
+                      disabled={isPreparingAudio}
+                      className="w-11 h-11 rounded-full shrink-0 flex items-center justify-center bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                      title="Kirim pesan suara"
+                      aria-label="Kirim pesan suara"
+                    >
+                      <FontAwesomeIcon icon={faArrowUp} className="text-[15px]" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

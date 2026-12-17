@@ -25,19 +25,6 @@ import {
 
 interface TaskAgentCardsProps {
   taskData: TaskExecutionData;
-  isGenerating: boolean;
-  onSubmitClarification: (
-    taskId: string,
-    clarificationId: string,
-    answers: Record<string, string>,
-    skipped?: boolean
-  ) => void;
-  onRespondApproval: (
-    taskId: string,
-    approvalId: string,
-    decision: "approved" | "revised" | "rejected",
-    note?: string
-  ) => void;
   onOpenWorkspaceFile: (taskId: string, file: WorkspaceFileInfo) => void;
   onOpenWorkspacePreview: (taskId: string, entryPath: string) => void;
 }
@@ -382,12 +369,9 @@ export const TaskAgentCards: React.FC<TaskAgentCardsProps> = ({
 }) => {
   const showResolvedClarification =
     taskData.clarification && taskData.clarification.status !== "waiting";
-  const showResolvedApproval =
-    taskData.approval && taskData.approval.status !== "pending";
 
   const hasVisibleContent = Boolean(
     showResolvedClarification ||
-      showResolvedApproval ||
       (taskData.installedSkills && taskData.installedSkills.length > 0) ||
       (taskData.workspaceFiles && taskData.workspaceFiles.length > 0) ||
       taskData.verification ||
@@ -408,27 +392,6 @@ export const TaskAgentCards: React.FC<TaskAgentCardsProps> = ({
             {taskData.clarification.status === "skipped"
               ? "Klarifikasi dilewati"
               : `Klarifikasi: ${taskData.clarification.title}`}
-          </span>
-        </div>
-      )}
-
-      {showResolvedApproval && taskData.approval && (
-        <div className="flex items-center gap-2 text-xs text-[var(--claude-text-muted)] py-0.5">
-          <FontAwesomeIcon
-            icon={taskData.approval.status === "rejected" ? faXmark : faCheck}
-            className={`text-[11px] ${
-              taskData.approval.status === "rejected"
-                ? "text-red-600 dark:text-red-400"
-                : "text-emerald-600 dark:text-emerald-400"
-            }`}
-          />
-          <span>
-            Persetujuan:{" "}
-            {taskData.approval.status === "approved"
-              ? "Disetujui"
-              : taskData.approval.status === "revised"
-                ? "Direvisi"
-                : "Ditolak"}
           </span>
         </div>
       )}

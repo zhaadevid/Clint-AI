@@ -301,7 +301,7 @@ export function listInstalledSkills(): AgentSkillRecord[] {
       // Skip corrupted skill record
     }
   }
-  return list.sort((a, b) => b.installedAt.localeCompare(a.installedAt));
+  return list.sort((a, b) => (b.installedAt || "").localeCompare(a.installedAt || ""));
 }
 
 export function getInstalledSkill(skillIdOrName: string): AgentSkillRecord | null {
@@ -803,6 +803,32 @@ export function workspaceListFiles(taskId: string): WorkspaceFileSummary[] {
 // Built-in Plugins & Code/Web/Test Verification Engine
 // ============================================================================
 
+function normalizeLocalHtmlRef(ref: string): string | null {
+  const trimmed = ref.trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    !trimmed ||
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    trimmed.startsWith("//") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("blob:") ||
+    trimmed.startsWith("#") ||
+    lower.startsWith("mailto:") ||
+    lower.startsWith("tel:") ||
+    lower.startsWith("javascript:")
+  ) {
+    return null;
+  }
+  const withoutQueryOrHash = trimmed.split(/[?#]/, 1)[0].trim();
+  if (!withoutQueryOrHash) return null;
+  try {
+    return decodeURIComponent(withoutQueryOrHash);
+  } catch {
+    return withoutQueryOrHash;
+  }
+}
+
 export async function runWorkspacePlugin(params: {
   taskId: string;
   plugin: "code_metrics" | "html_audit" | "json_csv_analyzer" | "dependency_check";
@@ -910,18 +936,10 @@ export async function runWorkspacePlugin(params: {
     const refMatches = content.matchAll(/(?:src|href)=["']([^"']+)["']/gi);
     for (const m of refMatches) {
       const ref = m[1].trim();
-      if (
-        !ref ||
-        ref.startsWith("http://") ||
-        ref.startsWith("https://") ||
-        ref.startsWith("data:") ||
-        ref.startsWith("#") ||
-        ref.startsWith("mailto:")
-      ) {
-        continue;
-      }
+      const cleanedRef = normalizeLocalHtmlRef(ref);
+      if (!cleanedRef) continue;
       const resolvedRel = path.posix
-        .normalize(path.posix.join(path.posix.dirname(f.path), ref))
+        .normalize(path.posix.join(path.posix.dirname(f.path), cleanedRef))
         .replace(/^\.\//, "");
       if (!fileSet.has(resolvedRel)) {
         missingRefs.push(`${f.path} -> ${ref}`);
@@ -1051,15 +1069,46 @@ export async function verifyWorkspace(
         htmlIssues.push(`${hf.path}: Tag <body> tidak lengkap`);
       }
 
-      // Check inline scripts with esbuild
+      // Check inline scripts with esbuild (validate JSON/importmap scripts as JSON, skip other non-JS types)
       const scriptBlocks = content.matchAll(
-        /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi
+        /<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi
       );
       let scriptIdx = 0;
       for (const m of scriptBlocks) {
         scriptIdx++;
-        const scriptCode = m[1]?.trim();
+        const attrs = m[1] || "";
+        const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const scriptType = (typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || "")
+          .trim()
+          .toLowerCase();
+        const scriptCode = m[2]?.trim();
         if (!scriptCode) continue;
+
+        if (
+          scriptType === "application/json" ||
+          scriptType === "application/ld+json" ||
+          scriptType === "importmap" ||
+          scriptType === "speculationrules"
+        ) {
+          try {
+            JSON.parse(scriptCode);
+          } catch (err) {
+            htmlIssues.push(
+              `${hf.path} (script #${scriptIdx} JSON): ${(err as Error).message}`
+            );
+          }
+          continue;
+        }
+
+        const isJsScript =
+          !scriptType ||
+          scriptType === "module" ||
+          scriptType === "text/javascript" ||
+          scriptType === "application/javascript" ||
+          scriptType === "text/ecmascript" ||
+          scriptType === "application/ecmascript";
+        if (!isJsScript) continue;
+
         try {
           await esbuild.transform(scriptCode, { loader: "js" });
         } catch (err) {
@@ -1073,18 +1122,10 @@ export async function verifyWorkspace(
       const refMatches = content.matchAll(/(?:src|href)=["']([^"']+)["']/gi);
       for (const m of refMatches) {
         const ref = m[1].trim();
-        if (
-          !ref ||
-          ref.startsWith("http://") ||
-          ref.startsWith("https://") ||
-          ref.startsWith("data:") ||
-          ref.startsWith("#") ||
-          ref.startsWith("mailto:")
-        ) {
-          continue;
-        }
+        const cleanedRef = normalizeLocalHtmlRef(ref);
+        if (!cleanedRef) continue;
         const resolvedRel = path.posix
-          .normalize(path.posix.join(path.posix.dirname(hf.path), ref))
+          .normalize(path.posix.join(path.posix.dirname(hf.path), cleanedRef))
           .replace(/^\.\//, "");
         if (!fileSet.has(resolvedRel)) {
           htmlIssues.push(`${hf.path}: Referensi lokal tidak ditemukan (${ref})`);

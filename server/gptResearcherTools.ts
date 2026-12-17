@@ -114,9 +114,16 @@ export async function runGptResearcher(params: {
   );
 
   const scrapedByUrl = new Map<string, ResearcherScrapeItem>();
-  for (const res of scrapeBatch) {
+  for (let i = 0; i < scrapeBatch.length; i++) {
+    const res = scrapeBatch[i];
     if (res.status === "fulfilled") {
-      scrapedByUrl.set(res.value.url, res.value);
+      const requestedUrl = targetsToScrape[i]?.url;
+      if (requestedUrl) {
+        scrapedByUrl.set(requestedUrl, res.value);
+      }
+      if (res.value.url) {
+        scrapedByUrl.set(res.value.url, res.value);
+      }
     }
   }
 

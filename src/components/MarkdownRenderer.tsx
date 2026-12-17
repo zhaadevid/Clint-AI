@@ -16,7 +16,7 @@ interface MarkdownRendererProps {
 
 function isPreviewableLanguage(lang: string): boolean {
   const normalized = lang.toLowerCase();
-  return ["html", "htm", "svg", "xml", "markdown", "md"].includes(normalized);
+  return ["html", "htm", "svg", "markdown", "md"].includes(normalized);
 }
 
 function inferArtifactTitle(lang: string, code: string): string {

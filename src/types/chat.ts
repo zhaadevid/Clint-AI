@@ -98,17 +98,6 @@ export interface ClarificationRequest {
   answers?: Record<string, string>;
 }
 
-export interface ApprovalRequest {
-  id: string;
-  title: string;
-  summary: string;
-  plannedActions: string[];
-  skillsToInstall?: string[];
-  riskLevel?: "rendah" | "menengah" | "tinggi";
-  status: "pending" | "approved" | "revised" | "rejected";
-  userNote?: string;
-}
-
 export interface InstalledSkill {
   id: string;
   name: string;
@@ -160,7 +149,6 @@ export interface TaskExecutionData {
     | "analyzing"
     | "clarifying"
     | "planning"
-    | "awaiting_approval"
     | "executing"
     | "verifying"
     | "completed"
@@ -168,7 +156,6 @@ export interface TaskExecutionData {
     | "error";
   plan?: TaskPlan;
   clarification?: ClarificationRequest;
-  approval?: ApprovalRequest;
   installedSkills?: InstalledSkill[];
   workspaceFiles?: WorkspaceFileInfo[];
   previewEntryPath?: string;
@@ -188,6 +175,7 @@ export interface ChatMessage {
   activities?: SearchActivity[];
   attachments?: AttachmentItem[];
   interactionId?: string;
+  interactionModel?: string;
   createdAt: number;
   isStreaming?: boolean;
   isError?: boolean;
@@ -214,6 +202,37 @@ export interface ArtifactItem {
   previewUrl?: string;
 }
 
+export type CallPace = "relaxed" | "normal" | "brisk";
+
+export type CallEngine = "gemini-live" | "neural";
+
+export type CallVoiceProvider = "voxcpm" | "fast";
+
+export interface CallClonedVoice {
+  cloneId: string;
+  name: string;
+  transcript: string;
+  usePromptText: boolean;
+}
+
+export interface CallVoiceOption {
+  id: string;
+  name: string;
+  gender: "female" | "male";
+  tone: string;
+  accent: string;
+  sampleText: string;
+  isNativeId?: boolean;
+  isDynamic?: boolean;
+}
+
+export interface CallTranscriptEntry {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: number;
+}
+
 export interface UserPreferences {
   theme: "light" | "dark";
   readingFont: ReadingFont;
@@ -222,4 +241,39 @@ export interface UserPreferences {
   defaultThinkingLevel: ThinkingLevel;
   defaultStyle: WritingStyle;
   selectedModel: string;
+  memoryEnabled: boolean;
+  memoryGroupId: string;
+  callVoiceId?: string;
+  callPace?: CallPace;
+  callVoiceProvider?: CallVoiceProvider;
+  callCustomStyle?: string;
+  callCfgValue?: number;
+  callDenoise?: boolean;
+}
+
+export interface MemoryFactItem {
+  id: string;
+  fact: string;
+  source: string;
+  relation: string;
+  target: string;
+  validAt: string;
+}
+
+export interface MemoryEpisodeItem {
+  id: string;
+  name: string;
+  preview: string;
+  kind: "explicit" | "conversation";
+  conversationId?: string;
+  updatedAt: string;
+}
+
+export interface MemorySummaryResponse {
+  stats: {
+    facts: number;
+    episodes: number;
+  };
+  facts: MemoryFactItem[];
+  episodes: MemoryEpisodeItem[];
 }

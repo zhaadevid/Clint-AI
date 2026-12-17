@@ -3,14 +3,33 @@ import { Conversation, UserPreferences } from "../types/chat";
 const CONVERSATIONS_KEY = "claude_workspace_conversations_v1";
 const PREFERENCES_KEY = "claude_workspace_preferences_v1";
 
+function createMemoryGroupId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: "light",
   readingFont: "serif",
   customInstructions: "",
   userName: "Pengguna",
-  defaultThinkingLevel: "high",
+  defaultThinkingLevel: "minimal",
   defaultStyle: "normal",
   selectedModel: "gemini-3.5-flash-lite",
+  memoryEnabled: true,
+  memoryGroupId: "",
+  callVoiceId: "gadis",
+  callPace: "normal",
+  callVoiceProvider: "voxcpm",
+  callCustomStyle: "",
+  callCfgValue: 2.0,
+  callDenoise: false,
 };
 
 export function loadConversations(): Conversation[] {
@@ -67,7 +86,25 @@ export function saveConversations(conversations: Conversation[]): void {
       }));
       localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(compact));
     } catch {
-      // Ignore storage quota errors gracefully
+      // Tier-3 fallback: strip raw binary attachment payloads while keeping all text history
+      try {
+        const textOnly = sanitized.map((conv) => ({
+          ...conv,
+          messages: conv.messages.map((m) => ({
+            ...m,
+            attachments: m.attachments?.map((att) =>
+              !att.isText && att.data.length > 0 ? { ...att, data: "" } : att
+            ),
+            activities: m.activities?.map((act) => ({
+              ...act,
+              screenshot: undefined,
+            })),
+          })),
+        }));
+        localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(textOnly));
+      } catch {
+        // Ignore storage quota errors gracefully
+      }
     }
   }
 }
@@ -75,10 +112,26 @@ export function saveConversations(conversations: Conversation[]): void {
 export function loadPreferences(): UserPreferences {
   try {
     const raw = localStorage.getItem(PREFERENCES_KEY);
-    if (!raw) return DEFAULT_PREFERENCES;
-    return { ...DEFAULT_PREFERENCES, ...JSON.parse(raw) };
+    const parsed = raw ? (JSON.parse(raw) as Partial<UserPreferences>) : {};
+    const merged: UserPreferences = { ...DEFAULT_PREFERENCES, ...parsed };
+    if (typeof merged.memoryEnabled !== "boolean") {
+      merged.memoryEnabled = true;
+    }
+    if (
+      typeof merged.memoryGroupId !== "string" ||
+      !/^[a-zA-Z0-9_-]{4,64}$/.test(merged.memoryGroupId)
+    ) {
+      merged.memoryGroupId = createMemoryGroupId();
+      savePreferences(merged);
+    }
+    return merged;
   } catch {
-    return DEFAULT_PREFERENCES;
+    const fallback: UserPreferences = {
+      ...DEFAULT_PREFERENCES,
+      memoryGroupId: createMemoryGroupId(),
+    };
+    savePreferences(fallback);
+    return fallback;
   }
 }
 

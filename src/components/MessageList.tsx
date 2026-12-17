@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faCopy,
@@ -14,7 +14,6 @@ import {
   faMagnifyingGlass,
   faGlobe,
   faArrowUpRightFromSquare,
-  faBrain,
   faDiagramProject,
   faBookOpen,
   faMicrophone,
@@ -24,7 +23,6 @@ import {
   faScrewdriverWrench,
   faShieldHalved,
   faListCheck,
-  faWandMagicSparkles,
 } from "@fortawesome/free-solid-svg-icons";
 import {
   ArtifactItem,
@@ -43,34 +41,23 @@ interface MessageListProps {
   onEditUserMessage: (messageId: string, newContent: string) => void;
   onFeedback: (messageId: string, feedback: "up" | "down" | null) => void;
   onOpenArtifact: (artifact: ArtifactItem) => void;
-  onSubmitClarification?: (
-    taskId: string,
-    clarificationId: string,
-    answers: Record<string, string>,
-    skipped?: boolean
-  ) => void;
-  onRespondApproval?: (
-    taskId: string,
-    approvalId: string,
-    decision: "approved" | "revised" | "rejected",
-    note?: string
-  ) => void;
   onOpenWorkspaceFile?: (taskId: string, file: WorkspaceFileInfo) => void;
   onOpenWorkspacePreview?: (taskId: string, entryPath: string) => void;
   isGenerating: boolean;
 }
 
-const BouncingDots: React.FC = () => {
+const TriDotLoader: React.FC<{ active: boolean }> = ({ active }) => {
   return (
-    <div
-      className="inline-flex items-center gap-1.5 py-2 px-0.5"
-      role="status"
-      aria-label="Sedang mengetik"
+    <span
+      className={`tri-loader ${active ? "tri-loader-active" : "tri-loader-static"}`}
+      aria-hidden="true"
     >
-      <span className="w-2 h-2 rounded-full bg-[var(--claude-accent)] claude-dot claude-dot-1" />
-      <span className="w-2 h-2 rounded-full bg-[var(--claude-accent)] claude-dot claude-dot-2" />
-      <span className="w-2 h-2 rounded-full bg-[var(--claude-accent)] claude-dot claude-dot-3" />
-    </div>
+      <span className="tri-loader-orbit">
+        <span className="tri-dot tri-dot-1" />
+        <span className="tri-dot tri-dot-2" />
+        <span className="tri-dot tri-dot-3" />
+      </span>
+    </span>
   );
 };
 
@@ -132,56 +119,13 @@ const SmoothStreamingContent: React.FC<SmoothStreamingContentProps> = ({
   onOpenArtifact,
   variant = "default",
 }) => {
-  const startedStreamingRef = useRef(isStreaming);
-  const [revealedLength, setRevealedLength] = useState(() =>
-    isStreaming ? Math.max(0, content.length - 60) : content.length
-  );
-
-  useEffect(() => {
-    if (isStreaming) {
-      startedStreamingRef.current = true;
-    }
-  }, [isStreaming]);
-
-  useEffect(() => {
-    if (!startedStreamingRef.current) {
-      setRevealedLength(content.length);
-      return;
-    }
-
-    if (revealedLength >= content.length) {
-      if (revealedLength > content.length) {
-        setRevealedLength(content.length);
-      }
-      return;
-    }
-
-    const frameId = window.requestAnimationFrame(() => {
-      setRevealedLength((prev) => {
-        const remaining = content.length - prev;
-        if (remaining <= 0) return prev;
-        const step = isStreaming
-          ? remaining <= 12
-            ? Math.min(remaining, 4)
-            : Math.max(8, Math.ceil(remaining * 0.45))
-          : Math.max(24, Math.ceil(remaining * 0.6));
-        return Math.min(content.length, prev + step);
-      });
-    });
-
-    return () => window.cancelAnimationFrame(frameId);
-  }, [content, revealedLength, isStreaming]);
-
-  const visibleText = content.slice(0, revealedLength);
-  const stillAnimating = isStreaming || revealedLength < content.length;
-
   return (
     <MarkdownRenderer
-      content={visibleText}
+      content={content}
       readingFont={readingFont}
       onOpenArtifact={onOpenArtifact}
       variant={variant}
-      isStreaming={stillAnimating}
+      isStreaming={isStreaming}
     />
   );
 };
@@ -305,16 +249,12 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     ? runningAct.label
     : null;
 
-  const headerIcon = runningAct
-    ? getActivityIcon(runningAct.kind)
-    : isTaskMode
-      ? faWandMagicSparkles
-      : faBrain;
-  const canExpand = hasThoughtText || hasActivities || isActivelyThinking;
-  const isBodyVisible = isOpen && canExpand;
+  const hasDetails = hasThoughtText || hasActivities;
+  const canShowHeader = hasDetails || isActivelyThinking;
+  const isBodyVisible = isOpen && hasDetails;
   const hasRealTimelineItems = conciseSteps.length > 0 || visibleActivities.length > 0;
 
-  if (!canExpand) return null;
+  if (!canShowHeader) return null;
 
   return (
     <div className="mb-2.5">
@@ -322,20 +262,24 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
       <button
         type="button"
         onClick={() => {
-          if (canExpand) onToggle();
+          if (hasDetails) onToggle();
         }}
-        disabled={!canExpand}
+        disabled={!hasDetails}
         className={`w-full flex items-center justify-between gap-3 px-0.5 py-1.5 bg-transparent text-left group/think transition-opacity ${
-          canExpand ? "hover:opacity-85 cursor-pointer" : "cursor-default"
+          hasDetails ? "hover:opacity-85 cursor-pointer" : "cursor-default"
         }`}
       >
         <span className="flex items-center gap-2 min-w-0">
-          <FontAwesomeIcon
-            icon={headerIcon}
-            className={`text-[12px] shrink-0 text-[var(--claude-accent)] ${
-              isActivelyThinking ? "animate-pulse" : ""
-            }`}
-          />
+          {runningAct ? (
+            <FontAwesomeIcon
+              icon={getActivityIcon(runningAct.kind)}
+              className={`text-[12px] shrink-0 text-[var(--claude-accent)] ${
+                isActivelyThinking ? "animate-pulse" : ""
+              }`}
+            />
+          ) : (
+            <TriDotLoader active={isActivelyThinking} />
+          )}
           <span className="text-[12.5px] font-medium text-[var(--claude-text-muted)] group-hover/think:text-[var(--claude-text)] transition-colors tabular-nums truncate">
             {isActivelyThinking
               ? isTaskMode
@@ -355,7 +299,7 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
 
         <span className="flex items-center gap-2 text-[11px] text-[var(--claude-text-muted)] shrink-0 tabular-nums">
           {totalSources > 0 && <span>{totalSources} sumber</span>}
-          {canExpand && (
+          {hasDetails && (
             <FontAwesomeIcon
               icon={isOpen ? faChevronDown : faChevronRight}
               className="text-[10px]"
@@ -638,18 +582,6 @@ interface MessageRowProps {
   onRegenerate: (id: string) => void;
   onFeedback: (id: string, feedback: "up" | "down" | null) => void;
   onOpenArtifact: (artifact: ArtifactItem) => void;
-  onSubmitClarification?: (
-    taskId: string,
-    clarificationId: string,
-    answers: Record<string, string>,
-    skipped?: boolean
-  ) => void;
-  onRespondApproval?: (
-    taskId: string,
-    approvalId: string,
-    decision: "approved" | "revised" | "rejected",
-    note?: string
-  ) => void;
   onOpenWorkspaceFile?: (taskId: string, file: WorkspaceFileInfo) => void;
   onOpenWorkspacePreview?: (taskId: string, entryPath: string) => void;
 }
@@ -673,8 +605,6 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
     onRegenerate,
     onFeedback,
     onOpenArtifact,
-    onSubmitClarification,
-    onRespondApproval,
     onOpenWorkspaceFile,
     onOpenWorkspacePreview,
   }) => {
@@ -827,20 +757,13 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
             />
           )}
 
-          {msg.taskData &&
-            onSubmitClarification &&
-            onRespondApproval &&
-            onOpenWorkspaceFile &&
-            onOpenWorkspacePreview && (
-              <TaskAgentCards
-                taskData={msg.taskData}
-                isGenerating={isGenerating}
-                onSubmitClarification={onSubmitClarification}
-                onRespondApproval={onRespondApproval}
-                onOpenWorkspaceFile={onOpenWorkspaceFile}
-                onOpenWorkspacePreview={onOpenWorkspacePreview}
-              />
-            )}
+          {msg.taskData && onOpenWorkspaceFile && onOpenWorkspacePreview && (
+            <TaskAgentCards
+              taskData={msg.taskData}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+              onOpenWorkspacePreview={onOpenWorkspacePreview}
+            />
+          )}
 
           {msg.isError ? (
             <div className="p-4 rounded-xl bg-red-50/80 dark:bg-red-950/25 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-300 text-sm flex items-start gap-3">
@@ -862,8 +785,6 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                 )}
               </div>
             </div>
-          ) : msg.isStreaming && !msg.content && !msg.taskData?.clarification && !msg.taskData?.approval ? (
-            <BouncingDots />
           ) : msg.content ? (
             <SmoothStreamingContent
               content={msg.content}
@@ -962,8 +883,6 @@ export const MessageList: React.FC<MessageListProps> = ({
   onEditUserMessage,
   onFeedback,
   onOpenArtifact,
-  onSubmitClarification,
-  onRespondApproval,
   onOpenWorkspaceFile,
   onOpenWorkspacePreview,
   isGenerating,
@@ -1012,7 +931,6 @@ export const MessageList: React.FC<MessageListProps> = ({
         );
         const taskPausedOrReported = Boolean(
           msg.taskData?.clarification?.status === "waiting" ||
-            msg.taskData?.approval?.status === "pending" ||
             msg.taskData?.finalReport
         );
         const isTaskInProgress =
@@ -1052,8 +970,6 @@ export const MessageList: React.FC<MessageListProps> = ({
             onRegenerate={onRegenerate}
             onFeedback={onFeedback}
             onOpenArtifact={onOpenArtifact}
-            onSubmitClarification={onSubmitClarification}
-            onRespondApproval={onRespondApproval}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             onOpenWorkspacePreview={onOpenWorkspacePreview}
           />
