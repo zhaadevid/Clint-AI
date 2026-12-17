@@ -40,6 +40,7 @@ import {
   getInstalledSkill,
   installAgentSkillFromSource,
   getOrCreateProjectSlug,
+  findProjectSlugByTaskId,
   resolveTaskIdBySlug,
   workspaceWriteFile,
   workspaceReadFile,
@@ -57,6 +58,372 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+
+app.set("trust proxy", true);
+app.disable("x-powered-by");
+
+function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
+  const candidate = (raw || "").trim() || fallback;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallback;
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return fallback;
+  }
+}
+
+const DEFAULT_APP_URL = "https://clintai.biz.id";
+const DEFAULT_PREVIEW_URL = "https://em.clintai.biz.id";
+const PUBLIC_APP_URL = normalizeBaseUrl(process.env.PUBLIC_APP_URL, DEFAULT_APP_URL);
+const PROJECT_PREVIEW_URL = normalizeBaseUrl(
+  process.env.PROJECT_PREVIEW_URL,
+  DEFAULT_PREVIEW_URL
+);
+const PUBLIC_APP_HOST = new URL(PUBLIC_APP_URL).hostname.toLowerCase();
+const PROJECT_PREVIEW_HOST = new URL(PROJECT_PREVIEW_URL).hostname.toLowerCase();
+
+function extractHostname(rawHeader: string | string[] | undefined): string {
+  const first = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  if (!first) return "";
+  if (first.startsWith("[")) {
+    const end = first.indexOf("]");
+    return end > 0 ? first.slice(0, end + 1) : first;
+  }
+  return first.split(":")[0].trim().replace(/\.+$/, "");
+}
+
+function getRequestHostname(req: express.Request): string {
+  const forwarded = extractHostname(req.headers["x-forwarded-host"]);
+  if (forwarded) return forwarded;
+  const fwdHeader = String(req.headers["forwarded"] || "");
+  const fwdMatch = fwdHeader.match(/\bhost=(?:"([^"]+)"|([^;,\s]+))/i);
+  if (fwdMatch) {
+    const parsed = extractHostname(fwdMatch[1] || fwdMatch[2]);
+    if (parsed) return parsed;
+  }
+  return extractHostname(req.headers.host);
+}
+
+function isPreviewDomainHost(hostname: string): boolean {
+  return hostname === PROJECT_PREVIEW_HOST || hostname === "em.clintai.biz.id";
+}
+
+function isMainDomainHost(hostname: string): boolean {
+  return (
+    hostname === PUBLIC_APP_HOST ||
+    hostname === `www.${PUBLIC_APP_HOST}` ||
+    hostname === "clintai.biz.id" ||
+    hostname === "www.clintai.biz.id"
+  );
+}
+
+function buildProjectLiveUrl(slug: string, relPath = ""): string {
+  const safeSlug = encodeURIComponent(slug.trim().toLowerCase());
+  const cleanRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  if (!cleanRel || cleanRel.toLowerCase() === "index.html") {
+    return `${PROJECT_PREVIEW_URL}/${safeSlug}/`;
+  }
+  const encodedRel = cleanRel
+    .split("/")
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join("/");
+  return `${PROJECT_PREVIEW_URL}/${safeSlug}/${encodedRel}`;
+}
+
+function getQuerySuffix(req: express.Request): string {
+  const qIdx = req.originalUrl.indexOf("?");
+  return qIdx >= 0 ? req.originalUrl.slice(qIdx) : "";
+}
+
+function buildSafeTrailingSlashPath(req: express.Request): string {
+  const cleaned = req.path.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!cleaned) return "/";
+  const encoded = cleaned
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => {
+      try {
+        return encodeURIComponent(decodeURIComponent(seg));
+      } catch {
+        return encodeURIComponent(seg);
+      }
+    })
+    .join("/");
+  return `/${encoded}/${getQuerySuffix(req)}`;
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function renderPreviewStatusHtml(title: string, message: string): string {
+  const safeHome = escapeHtmlAttr(PUBLIC_APP_URL);
+  const safeTitle = escapeHtmlAttr(title);
+  const safeMessage = escapeHtmlAttr(message);
+  return `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>${safeTitle} — ClinAI</title>
+<link rel="icon" type="image/png" href="${safeHome}/assets/aistudio/clintai_12221f57.png" />
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; font-family: system-ui, -apple-system, sans-serif; background: #faf9f5; color: #1f1e1c; }
+  @media (prefers-color-scheme: dark) { body { background: #1f1e1c; color: #eceae4; } .card { background: #2a2926; border-color: #3e3e3a; } p { color: #a7a49c; } }
+  .card { max-width: 440px; width: 100%; background: #ffffff; border: 1px solid #e4e1d8; border-radius: 20px; padding: 28px 24px; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,0.06); }
+  h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; }
+  p { margin: 0 0 20px; font-size: 14px; line-height: 1.6; color: #6e6b63; }
+  a { display: inline-block; padding: 10px 18px; border-radius: 999px; background: #d97757; color: #ffffff; text-decoration: none; font-size: 13.5px; font-weight: 500; }
+  a:hover { background: #c86747; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>${safeTitle}</h1>
+    <p>${safeMessage}</p>
+    <a href="${safeHome}">Buka ClinAI</a>
+  </main>
+</body>
+</html>`;
+}
+
+function sendPreviewNotFound(
+  req: express.Request,
+  res: express.Response,
+  title = "Proyek tidak ditemukan",
+  message = "Tautan pratinjau proyek ini tidak tersedia, belum dibuat, atau sudah dihapus."
+) {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  const wantsHtml =
+    !path.extname(req.path) || String(req.headers.accept || "").includes("text/html");
+  if (wantsHtml) {
+    res.status(404).type("text/html; charset=utf-8").send(renderPreviewStatusHtml(title, message));
+    return;
+  }
+  res.status(404).type("text/plain; charset=utf-8").send(title);
+}
+
+function serveTaskWorkspaceFile(
+  taskId: string,
+  wildcard: string,
+  req: express.Request,
+  res: express.Response
+) {
+  try {
+    let decodedWild = wildcard.trim();
+    if (decodedWild) {
+      decodedWild = decodedWild
+        .split("/")
+        .map((seg) => decodeURIComponent(seg))
+        .join("/");
+    }
+
+    if (!decodedWild && !req.path.endsWith("/")) {
+      res.redirect(302, buildSafeTrailingSlashPath(req));
+      return;
+    }
+
+    const targetRel = decodedWild || "index.html";
+    const resolved = resolveSafeWorkspacePath(taskId, targetRel, {
+      create: false,
+      allowHidden: false,
+    });
+    const workspaceRoot = resolved.rootDir;
+    let { fullPath } = resolved;
+
+    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+      if (!req.path.endsWith("/")) {
+        res.redirect(302, buildSafeTrailingSlashPath(req));
+        return;
+      }
+      fullPath = resolveSafeWorkspacePath(taskId, `${targetRel.replace(/\/+$/, "")}/index.html`, {
+        create: false,
+        allowHidden: false,
+      }).fullPath;
+    }
+
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      const hasExtension = Boolean(path.extname(targetRel));
+      const acceptsHtml = String(req.headers.accept || "").includes("text/html");
+      if (!hasExtension && acceptsHtml && targetRel !== "index.html") {
+        const spaIndex = resolveSafeWorkspacePath(taskId, "index.html", {
+          create: false,
+          allowHidden: false,
+        }).fullPath;
+        if (fs.existsSync(spaIndex) && fs.statSync(spaIndex).isFile()) {
+          fullPath = spaIndex;
+        } else {
+          sendPreviewNotFound(req, res, "Halaman proyek tidak ditemukan", "File index.html proyek tidak ditemukan.");
+          return;
+        }
+      } else {
+        sendPreviewNotFound(req, res, "File pratinjau tidak ditemukan", "File yang diminta tidak tersedia di dalam proyek ini.");
+        return;
+      }
+    }
+
+    res.removeHeader("X-Frame-Options");
+    res.setHeader("Content-Type", getPreviewMimeType(fullPath));
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    res.setHeader("Referrer-Policy", "no-referrer-when-downgrade");
+    res.setHeader(
+      "Content-Security-Policy",
+      `frame-ancestors 'self' ${PUBLIC_APP_URL} https://clintai.biz.id https://www.clintai.biz.id https://*.run.app http://localhost:* http://127.0.0.1:*`
+    );
+    const relativeToRoot = path.relative(workspaceRoot, fullPath);
+    res.sendFile(relativeToRoot, { root: workspaceRoot, dotfiles: "deny" }, (err) => {
+      if (err && !res.headersSent) {
+        sendPreviewNotFound(req, res, "File pratinjau tidak ditemukan", "File tidak dapat dimuat.");
+      }
+    });
+  } catch (err) {
+    if (err instanceof URIError) {
+      res.status(400).type("text/plain; charset=utf-8").send("URL pratinjau tidak valid.");
+      return;
+    }
+    res.status(400).type("text/plain; charset=utf-8").send("Path pratinjau tidak valid.");
+  }
+}
+
+function getObjectBody(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
+// Strict host isolation for https://em.clintai.biz.id/{slug}/
+// Mounted FIRST so the preview subdomain can never reach /api/*, /ws/*, or the main ClinAI homepage.
+app.use((req, res, next) => {
+  const hostname = getRequestHostname(req);
+  if (!isPreviewDomainHost(hostname)) {
+    next();
+    return;
+  }
+
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.setHeader("Allow", "GET, HEAD");
+    res.status(405).type("text/plain; charset=utf-8").send("Method Not Allowed");
+    return;
+  }
+
+  const rawPath = req.path || "/";
+  if (rawPath === "/favicon.ico") {
+    res.status(204).end();
+    return;
+  }
+
+  if (
+    rawPath === "/api" ||
+    rawPath.startsWith("/api/") ||
+    rawPath === "/ws" ||
+    rawPath.startsWith("/ws/")
+  ) {
+    res.status(404).type("text/plain; charset=utf-8").send("Not Found");
+    return;
+  }
+
+  const trimmedPath = rawPath.replace(/^\/+/, "");
+  if (!trimmedPath || trimmedPath.toLowerCase() === "index.html") {
+    sendPreviewNotFound(
+      req,
+      res,
+      "Halaman Live Preview ClinAI",
+      "Domain ini hanya menayangkan proyek yang selesai dibuat di ClinAI. Buka tautan proyek lengkap dengan kode slug atau kembali ke halaman utama."
+    );
+    return;
+  }
+
+  const rawParts = trimmedPath.split("/");
+  let firstSegment = "";
+  try {
+    firstSegment = decodeURIComponent(rawParts[0] || "").trim();
+  } catch {
+    res.status(400).type("text/plain; charset=utf-8").send("URL pratinjau tidak valid.");
+    return;
+  }
+
+  // Upgrade legacy /p/{slug}/... or /preview/{taskId}/... links on em.clintai.biz.id to /{slug}/...
+  if (firstSegment === "p" && rawParts[1]) {
+    try {
+      const legacySlug = decodeURIComponent(rawParts[1]).trim().toLowerCase();
+      if (/^[a-z0-9_-]{8,64}$/.test(legacySlug)) {
+        const rest = rawParts.slice(2).join("/");
+        const target = rest
+          ? `/${encodeURIComponent(legacySlug)}/${rest}`
+          : `/${encodeURIComponent(legacySlug)}/`;
+        res.redirect(302, `${target}${getQuerySuffix(req)}`);
+        return;
+      }
+    } catch {
+      res.status(400).type("text/plain; charset=utf-8").send("URL pratinjau tidak valid.");
+      return;
+    }
+    sendPreviewNotFound(req, res);
+    return;
+  }
+
+  if (firstSegment === "preview" && rawParts[1]) {
+    try {
+      const legacyTaskId = decodeURIComponent(rawParts[1]).trim();
+      const mappedSlug = findProjectSlugByTaskId(legacyTaskId);
+      if (mappedSlug) {
+        const rest = rawParts.slice(2).join("/");
+        const target = rest
+          ? `/${encodeURIComponent(mappedSlug)}/${rest}`
+          : `/${encodeURIComponent(mappedSlug)}/`;
+        res.redirect(302, `${target}${getQuerySuffix(req)}`);
+        return;
+      }
+    } catch {
+      res.status(400).type("text/plain; charset=utf-8").send("URL pratinjau tidak valid.");
+      return;
+    }
+    sendPreviewNotFound(req, res);
+    return;
+  }
+
+  const taskId = resolveTaskIdBySlug(firstSegment);
+  if (!taskId) {
+    sendPreviewNotFound(req, res);
+    return;
+  }
+
+  const wildcard = rawParts.slice(1).join("/");
+  serveTaskWorkspaceFile(taskId, wildcard, req, res);
+});
+
+// Block cross-origin API requests originating from the isolated preview subdomain
+app.use("/api", (req, res, next) => {
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.trim()) {
+    try {
+      const originHost = new URL(origin).hostname.toLowerCase().replace(/\.+$/, "");
+      if (isPreviewDomainHost(originHost)) {
+        res.status(403).json({ error: "Akses API dari domain pratinjau ditolak." });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: "Origin tidak valid." });
+      return;
+    }
+  }
+  next();
+});
 
 app.use(express.json({ limit: "25mb" }));
 
@@ -589,7 +956,7 @@ function compactChatHistory(history: ChatHistoryMessage[]): {
     const keptAttachments: AttachmentPayload[] = [];
     const attachmentNotes: string[] = [];
 
-    for (const att of m.attachments || []) {
+    for (const att of Array.isArray(m.attachments) ? m.attachments : []) {
       if (!att || typeof att.name !== "string") continue;
       const hasData = typeof att.data === "string" && att.data.length > 0;
       if (att.isText && hasData && !isOldTurn) {
@@ -1270,23 +1637,18 @@ app.get("/api/skills", (_req, res) => {
 
 app.post("/api/skills/install", async (req, res) => {
   try {
-    const {
-      skillId,
-      name,
-      description,
-      category,
-      instructions,
-      checklist,
-      sourceUrl,
-    } = req.body as {
-      skillId?: string;
-      name?: string;
-      description?: string;
-      category?: string;
-      instructions?: string;
-      checklist?: string[];
-      sourceUrl?: string;
-    };
+    const rawBody = getObjectBody(req.body);
+    const skillId = typeof rawBody.skillId === "string" ? rawBody.skillId : undefined;
+    const name = typeof rawBody.name === "string" ? rawBody.name : undefined;
+    const description =
+      typeof rawBody.description === "string" ? rawBody.description : undefined;
+    const category = typeof rawBody.category === "string" ? rawBody.category : undefined;
+    const instructions =
+      typeof rawBody.instructions === "string" ? rawBody.instructions : undefined;
+    const checklist = Array.isArray(rawBody.checklist)
+      ? rawBody.checklist.map((item) => String(item))
+      : undefined;
+    const sourceUrl = typeof rawBody.sourceUrl === "string" ? rawBody.sourceUrl : undefined;
 
     if (!sourceUrl && !instructions && !skillId) {
       res.status(400).json({ error: "Berikan sourceUrl, instructions, atau skillId." });
@@ -1322,19 +1684,26 @@ app.get("/api/workspace/:taskId/files", (req, res) => {
     }
     if (relPath) {
       const file = workspaceReadFile(taskId, relPath);
-      res.json(file);
+      const projectSlug = findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId);
+      res.json({
+        ...file,
+        projectSlug,
+        projectUrl: buildProjectLiveUrl(projectSlug),
+        previewUrl: buildProjectLiveUrl(projectSlug, file.path),
+      });
       return;
     }
     const files = workspaceListFiles(taskId);
     const projectSlug = files.length > 0 ? getOrCreateProjectSlug(taskId) : undefined;
+    const projectUrl = projectSlug ? buildProjectLiveUrl(projectSlug) : undefined;
     res.json({
       taskId,
       files,
-      ...(projectSlug
+      ...(projectSlug && projectUrl
         ? {
             projectSlug,
-            projectUrl: `https://em.clintai.biz.id/${projectSlug}`,
-            previewPath: `/p/${projectSlug}/`,
+            projectUrl,
+            previewPath: projectUrl,
           }
         : {}),
     });
@@ -1345,75 +1714,33 @@ app.get("/api/workspace/:taskId/files", (req, res) => {
   }
 });
 
-function serveTaskWorkspaceFile(
-  taskId: string,
-  wildcard: string,
-  req: express.Request,
-  res: express.Response
-) {
-  try {
-    const cleanWild = wildcard.trim();
-    if (!cleanWild && !req.path.endsWith("/")) {
-      res.redirect(302, `${req.path}/`);
-      return;
-    }
-    const targetRel = cleanWild || "index.html";
-    const { fullPath } = resolveSafeWorkspacePath(taskId, targetRel);
-    if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
-      res.status(404).send("File pratinjau tidak ditemukan.");
-      return;
-    }
-    res.setHeader("Content-Type", getPreviewMimeType(fullPath));
-    res.setHeader("Cache-Control", "no-store");
-    res.sendFile(fullPath);
-  } catch {
-    res.status(400).send("Path pratinjau tidak valid.");
-  }
-}
-
 app.get(["/preview/:taskId", "/preview/:taskId/*"], (req, res) => {
   const taskId = String(req.params.taskId || "").trim();
   const wildcard = (req.params as Record<string, string>)[0] || "";
+  if (isMainDomainHost(getRequestHostname(req))) {
+    const slug = findProjectSlugByTaskId(taskId);
+    if (!slug) {
+      sendPreviewNotFound(req, res);
+      return;
+    }
+    res.redirect(302, `${buildProjectLiveUrl(slug, wildcard)}${getQuerySuffix(req)}`);
+    return;
+  }
   serveTaskWorkspaceFile(taskId, wildcard, req, res);
 });
 
 app.get(["/p/:slug", "/p/:slug/*"], (req, res) => {
-  const slug = String(req.params.slug || "").trim();
-  const taskId = resolveTaskIdBySlug(slug);
-  if (!taskId) {
-    res.status(404).send("Proyek tidak ditemukan.");
-    return;
-  }
+  const slug = String(req.params.slug || "").trim().toLowerCase();
   const wildcard = (req.params as Record<string, string>)[0] || "";
-  serveTaskWorkspaceFile(taskId, wildcard, req, res);
-});
-
-// Custom domain routing for https://em.clintai.biz.id/{randomSlug}
-app.use((req, res, next) => {
-  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
-    .split(":")[0]
-    .trim()
-    .toLowerCase();
-  if (rawHost !== "em.clintai.biz.id") {
-    next();
-    return;
-  }
-  if (
-    req.path.startsWith("/api/") ||
-    req.path.startsWith("/preview/") ||
-    req.path.startsWith("/p/")
-  ) {
-    next();
-    return;
-  }
-  const parts = req.path.replace(/^\/+/, "").split("/");
-  const slug = parts[0] || "";
   const taskId = resolveTaskIdBySlug(slug);
   if (!taskId) {
-    res.status(404).send("Proyek em.clintai.biz.id tidak ditemukan.");
+    sendPreviewNotFound(req, res);
     return;
   }
-  const wildcard = parts.slice(1).join("/");
+  if (isMainDomainHost(getRequestHostname(req))) {
+    res.redirect(302, `${buildProjectLiveUrl(slug, wildcard)}${getQuerySuffix(req)}`);
+    return;
+  }
   serveTaskWorkspaceFile(taskId, wildcard, req, res);
 });
 
@@ -1462,41 +1789,64 @@ async function preAnalyzeAttachmentForTextModel(
 }
 
 app.post("/api/chat", async (req, res) => {
+  const rawBody = getObjectBody(req.body);
   const {
     conversationId,
     conversationTitle,
-    message,
-    attachments = [],
-    history = [],
-    previousInteractionId,
+    message: rawMessage,
+    attachments: rawAttachments,
+    history: rawHistory,
+    previousInteractionId: rawPreviousInteractionId,
     memoryEnabled = true,
-    memoryGroupId,
-    userName,
+    memoryGroupId: rawMemoryGroupId,
+    userName: rawUserName,
     pastChats = [],
-    thinkingLevel = "minimal",
-    style = "normal",
-    deepResearch = false,
-    customInstructions = "",
-    model,
-  } = req.body as {
-    conversationId?: string;
-    conversationTitle?: string;
-    message: string;
-    attachments?: AttachmentPayload[];
-    history?: ChatHistoryMessage[];
-    previousInteractionId?: string;
-    memoryEnabled?: boolean;
-    memoryGroupId?: string;
-    userName?: string;
+    thinkingLevel: inputThinkingLevel,
+    style: rawStyle,
+    deepResearch: rawDeepResearch,
+    customInstructions: rawCustomInstructions,
+    model: rawModel,
+  } = rawBody as {
+    conversationId?: unknown;
+    conversationTitle?: unknown;
+    message?: unknown;
+    attachments?: unknown;
+    history?: unknown;
+    previousInteractionId?: unknown;
+    memoryEnabled?: unknown;
+    memoryGroupId?: unknown;
+    userName?: unknown;
     pastChats?: unknown;
-    thinkingLevel?: "minimal" | "low" | "medium" | "high";
-    style?: string;
-    deepResearch?: boolean;
-    customInstructions?: string;
-    model?: string;
+    thinkingLevel?: unknown;
+    style?: unknown;
+    deepResearch?: unknown;
+    customInstructions?: unknown;
+    model?: unknown;
   };
+  const message = typeof rawMessage === "string" ? rawMessage : "";
+  const attachments = Array.isArray(rawAttachments)
+    ? (rawAttachments as AttachmentPayload[])
+    : [];
+  const history = Array.isArray(rawHistory) ? (rawHistory as ChatHistoryMessage[]) : [];
+  const previousInteractionId =
+    typeof rawPreviousInteractionId === "string" ? rawPreviousInteractionId : undefined;
+  const memoryGroupId =
+    typeof rawMemoryGroupId === "string" ? rawMemoryGroupId : undefined;
+  const userName = typeof rawUserName === "string" ? rawUserName : undefined;
+  const thinkingLevel: "minimal" | "low" | "medium" | "high" =
+    inputThinkingLevel === "minimal" ||
+    inputThinkingLevel === "low" ||
+    inputThinkingLevel === "medium" ||
+    inputThinkingLevel === "high"
+      ? inputThinkingLevel
+      : "minimal";
+  const style = typeof rawStyle === "string" ? rawStyle : "normal";
+  const deepResearch = Boolean(rawDeepResearch);
+  const customInstructions =
+    typeof rawCustomInstructions === "string" ? rawCustomInstructions : "";
+  const model = typeof rawModel === "string" ? rawModel : undefined;
 
-  if ((!message || !message.trim()) && (!attachments || attachments.length === 0)) {
+  if (!message.trim() && attachments.length === 0) {
     res.status(400).json({ error: "Pesan tidak boleh kosong." });
     return;
   }
@@ -1547,6 +1897,7 @@ app.post("/api/chat", async (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
+  req.socket?.setNoDelay?.(true);
   res.flushHeaders?.();
 
   let clientClosed = false;
@@ -2555,86 +2906,108 @@ app.post("/api/chat", async (req, res) => {
         { id: string; name: string; rawArgs: string }
       >();
 
+      let flushedForToolCalls = false;
+      const flushStreamBuffers = () => {
+        const trailing = splitter.flush();
+        if (trailing.thought) sendEvent({ type: "thought", text: trailing.thought });
+        const safeTrailing = errFilter.push(trailing.text) + errFilter.flush();
+        if (safeTrailing) {
+          sentTextChars += safeTrailing.length;
+          accumulatedAnswerText += safeTrailing;
+          sendEvent({ type: "text", text: safeTrailing });
+        }
+      };
+
+      const processSseLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) return;
+        const payloadStr = line.slice(5).trim();
+        if (!payloadStr || payloadStr === "[DONE]") return;
+
+        try {
+          const chunk = JSON.parse(payloadStr) as {
+            choices?: Array<{
+              delta?: {
+                content?: string;
+                reasoning_content?: string;
+                reasoning?: string;
+                tool_calls?: Array<{
+                  index?: number;
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+            }>;
+          };
+          const delta = chunk.choices?.[0]?.delta;
+          if (!delta) return;
+
+          const explicitThought = delta.reasoning_content || delta.reasoning;
+          if (typeof explicitThought === "string" && explicitThought.length > 0) {
+            sendEvent({ type: "thought", text: explicitThought });
+          }
+
+          if (typeof delta.content === "string" && delta.content.length > 0) {
+            const split = splitter.push(delta.content);
+            if (split.thought) {
+              sendEvent({ type: "thought", text: split.thought });
+            }
+            if (split.text) {
+              const safeText = errFilter.push(split.text);
+              if (safeText) {
+                sentTextChars += safeText.length;
+                accumulatedAnswerText += safeText;
+                sendEvent({ type: "text", text: safeText });
+              }
+            }
+          }
+
+          if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+            if (!flushedForToolCalls) {
+              flushedForToolCalls = true;
+              flushStreamBuffers();
+            }
+            for (const tc of delta.tool_calls) {
+              const idx = typeof tc.index === "number" ? tc.index : 0;
+              const existing = toolCallsMap.get(idx) || {
+                id: tc.id || `call_${idx}_${Date.now()}`,
+                name: "",
+                rawArgs: "",
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.name += tc.function.name;
+              if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+              toolCallsMap.set(idx, existing);
+            }
+          }
+        } catch {
+          // Ignore malformed keepalive SSE fragments
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done || clientClosed) break;
+        if (clientClosed) break;
+
+        if (done) {
+          sseBuffer += decoder.decode();
+          for (const rawLine of sseBuffer.split("\n")) {
+            processSseLine(rawLine);
+          }
+          sseBuffer = "";
+          break;
+        }
 
         sseBuffer += decoder.decode(value, { stream: true });
         const lines = sseBuffer.split("\n");
         sseBuffer = lines.pop() || "";
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith("data:")) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr || payloadStr === "[DONE]") continue;
-
-          try {
-            const chunk = JSON.parse(payloadStr) as {
-              choices?: Array<{
-                delta?: {
-                  content?: string;
-                  reasoning_content?: string;
-                  reasoning?: string;
-                  tool_calls?: Array<{
-                    index?: number;
-                    id?: string;
-                    function?: { name?: string; arguments?: string };
-                  }>;
-                };
-              }>;
-            };
-            const delta = chunk.choices?.[0]?.delta;
-            if (!delta) continue;
-
-            const explicitThought = delta.reasoning_content || delta.reasoning;
-            if (typeof explicitThought === "string" && explicitThought.length > 0) {
-              sendEvent({ type: "thought", text: explicitThought });
-            }
-
-            if (typeof delta.content === "string" && delta.content.length > 0) {
-              const split = splitter.push(delta.content);
-              if (split.thought) {
-                sendEvent({ type: "thought", text: split.thought });
-              }
-              if (split.text) {
-                const safeText = errFilter.push(split.text);
-                if (safeText) {
-                  sentTextChars += safeText.length;
-                  accumulatedAnswerText += safeText;
-                  sendEvent({ type: "text", text: safeText });
-                }
-              }
-            }
-
-            if (Array.isArray(delta.tool_calls)) {
-              for (const tc of delta.tool_calls) {
-                const idx = typeof tc.index === "number" ? tc.index : 0;
-                const existing = toolCallsMap.get(idx) || {
-                  id: tc.id || `call_${idx}_${Date.now()}`,
-                  name: "",
-                  rawArgs: "",
-                };
-                if (tc.id) existing.id = tc.id;
-                if (tc.function?.name) existing.name += tc.function.name;
-                if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
-                toolCallsMap.set(idx, existing);
-              }
-            }
-          } catch {
-            // Ignore malformed keepalive SSE fragments
-          }
+          processSseLine(rawLine);
         }
       }
 
-      const trailing = splitter.flush();
-      if (trailing.thought) sendEvent({ type: "thought", text: trailing.thought });
-      const safeTrailing = errFilter.push(trailing.text) + errFilter.flush();
-      if (safeTrailing) {
-        sentTextChars += safeTrailing.length;
-        accumulatedAnswerText += safeTrailing;
-        sendEvent({ type: "text", text: safeTrailing });
-      }
+      flushStreamBuffers();
 
       return {
         calls: Array.from(toolCallsMap.values()).filter((c) => c.name.trim().length > 0),
@@ -3429,7 +3802,7 @@ function buildAutonomousTaskInstruction(params: {
 }): string {
   const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
-    "Anda adalah **Clint Autonomous Agent** — Agen AI otonom modern dengan penalaran mendalam, kemampuan menginstal & mengeksekusi skill dari mana saja (GitHub, GitLab, URL publik, atau file/teks pengguna), pengelolaan file proyek, plugin, browser automation, debugging, testing, serta verifikasi hasil.",
+    "Anda adalah **ClinAI Autonomous Agent** — Agen AI otonom modern dengan penalaran mendalam, kemampuan menginstal & mengeksekusi skill dari mana saja (GitHub, GitLab, URL publik, atau file/teks pengguna), pengelolaan file proyek, plugin, browser automation, debugging, testing, serta verifikasi hasil.",
     "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
     "ATURAN KERAHASIAAN NAMA INTERNAL: Jangan menyebut kata 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', atau nama fungsi tool mentah di teks jawaban untuk pengguna. Jelaskan tindakan secara natural.",
     `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
@@ -3437,7 +3810,7 @@ function buildAutonomousTaskInstruction(params: {
 2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas (langsung pada fase 'start' jika tidak perlu klarifikasi, atau setelah pengguna menjawab 'clarify_answer'), Anda boleh mencatat rencana singkat dengan ` + "`createTaskPlan`" + ` (opsional) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
 3. **Instalasi & Eksekusi Skill Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Jangan mengandalkan skill template kaku. Jika pengguna menyertakan URL GitHub, GitLab, Gist, tautan web lain, atau memberikan instruksi/lampiran skill sendiri, panggil ` + "`installSkill`" + ` (gunakan ` + "`sourceUrl`" + ` untuk URL atau ` + "`instructions`" + ` untuk skill dari pengguna) lalu WAJIB panggil ` + "`executeSkill`" + ` agar seluruh aturan dan checklist skill tersebut benar-benar dijalankan. Anda juga dapat merancang skill dinamis baru yang spesifik untuk tugas ini dan mengeksekusinya.
 4. **Penalaran Nyata & Ringkas**: Saat berpikir sebelum memanggil tool, tuliskan poin-poin langkah nyata yang sedang dianalisis atau dikerjakan sesuai konteks proyek saat ini dalam bahasa pengguna secara ringkas dan mengalir (tanpa daftar checklist template yang berulang).
-5. **Eksekusi Penuh Hingga Proyek Jadi (` + "`workspaceWriteFile`" + `)**: Setelah kebutuhan jelas (fase 'start', 'clarify_answer', atau 'followup'), JANGAN berhenti streaming sebelum proyek selesai dibangun! Tulis semua file proyek secara lengkap (` + "`index.html`" + `, ` + "`styles.css`" + `, ` + "`app.js`" + `, modul kode, atau laporan) tanpa placeholder/pemotongan.
+5. **Eksekusi Penuh Hingga Proyek Jadi (` + "`workspaceWriteFile`" + `)**: Setelah kebutuhan jelas (fase 'start', 'clarify_answer', atau 'followup'), JANGAN berhenti streaming sebelum proyek selesai dibangun! Tulis semua file proyek secara lengkap (` + "`index.html`" + `, ` + "`styles.css`" + `, ` + "`app.js`" + `, modul kode, atau laporan) tanpa placeholder/pemotongan. SELALU gunakan path relatif (seperti ` + "`./styles.css`" + ` atau ` + "`app.js`" + `, BUKAN diawali ` + "`/`" + `) agar aset tetap termuat sempurna di subpath ${params.projectUrl}.
 6. **Verifikasi & Testing Wajib (` + "`verifyWorkspace`" + ` / ` + "`runTestScript`" + `)**: Sebelum selesai, WAJIB jalankan ` + "`verifyWorkspace`" + ` (dan ` + "`runTestScript`" + ` untuk logika). Perbaiki setiap error hingga lulus 100%.
 7. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah verifikasi lulus, panggil ` + "`submitFinalReport`" + ` dan tulis ringkasan akhir yang rapi. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl} — sertakan URL ini secara jelas jika proyek web telah dibuat.`,
     `Status Fase Saat Ini: ${params.phaseAction}.`,
@@ -3458,48 +3831,66 @@ function buildAutonomousTaskInstruction(params: {
 }
 
 app.post("/api/task", async (req, res) => {
+  const rawBody = getObjectBody(req.body);
   const {
-    taskId: rawTaskId,
+    taskId: rawTaskIdVal,
     conversationId,
     conversationTitle,
-    message,
-    attachments = [],
-    history = [],
-    previousInteractionId,
+    message: rawMessage,
+    attachments: rawAttachments,
+    history: rawHistory,
+    previousInteractionId: rawPreviousInteractionId,
     memoryEnabled = true,
-    memoryGroupId,
-    userName,
+    memoryGroupId: rawMemoryGroupId,
+    userName: rawUserName,
     pastChats = [],
-    style = "normal",
-    customInstructions = "",
-    model,
-    phaseAction = "start",
-    existingPlan,
-  } = req.body as {
-    taskId?: string;
-    conversationId?: string;
-    conversationTitle?: string;
-    message: string;
-    attachments?: AttachmentPayload[];
-    history?: ChatHistoryMessage[];
-    previousInteractionId?: string;
-    memoryEnabled?: boolean;
-    memoryGroupId?: string;
-    userName?: string;
-    pastChats?: unknown;
-    style?: string;
-    customInstructions?: string;
-    model?: string;
-    phaseAction?: "start" | "clarify_answer" | "approve" | "revise" | "reject" | "followup";
-    existingPlan?: Record<string, unknown>;
-  };
+    style: rawStyle,
+    customInstructions: rawCustomInstructions,
+    model: rawModel,
+    phaseAction: rawPhaseAction,
+    existingPlan: rawExistingPlan,
+  } = rawBody as Record<string, unknown>;
+  const rawTaskId = typeof rawTaskIdVal === "string" ? rawTaskIdVal : "";
+  const message = typeof rawMessage === "string" ? rawMessage : "";
+  const attachments = Array.isArray(rawAttachments)
+    ? (rawAttachments as AttachmentPayload[])
+    : [];
+  const history = Array.isArray(rawHistory) ? (rawHistory as ChatHistoryMessage[]) : [];
+  const previousInteractionId =
+    typeof rawPreviousInteractionId === "string" ? rawPreviousInteractionId : undefined;
+  const memoryGroupId =
+    typeof rawMemoryGroupId === "string" ? rawMemoryGroupId : undefined;
+  const userName = typeof rawUserName === "string" ? rawUserName : undefined;
+  const style = typeof rawStyle === "string" ? rawStyle : "normal";
+  const customInstructions =
+    typeof rawCustomInstructions === "string" ? rawCustomInstructions : "";
+  const model = typeof rawModel === "string" ? rawModel : undefined;
+  const phaseAction:
+    | "start"
+    | "clarify_answer"
+    | "approve"
+    | "revise"
+    | "reject"
+    | "followup" =
+    rawPhaseAction === "start" ||
+    rawPhaseAction === "clarify_answer" ||
+    rawPhaseAction === "approve" ||
+    rawPhaseAction === "revise" ||
+    rawPhaseAction === "reject" ||
+    rawPhaseAction === "followup"
+      ? rawPhaseAction
+      : "start";
+  const existingPlan =
+    rawExistingPlan && typeof rawExistingPlan === "object" && !Array.isArray(rawExistingPlan)
+      ? (rawExistingPlan as Record<string, unknown>)
+      : undefined;
 
-  if ((!message || !message.trim()) && (!attachments || attachments.length === 0)) {
+  if (!message.trim() && attachments.length === 0) {
     res.status(400).json({ error: "Instruksi tugas tidak boleh kosong." });
     return;
   }
 
-  const taskId = (rawTaskId || `task-${Date.now().toString(36)}`).trim();
+  const taskId = rawTaskId.trim() || `task-${Date.now().toString(36)}`;
   const requestedModel = (model || "").trim() || DEEP_REASONING_MODEL_ID;
   const isXkiroModel = !isBuiltinGeminiModel(requestedModel);
   const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
@@ -3545,6 +3936,7 @@ app.post("/api/task", async (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
+  req.socket?.setNoDelay?.(true);
   res.flushHeaders?.();
 
   let clientClosed = false;
@@ -3607,8 +3999,8 @@ app.post("/api/task", async (req, res) => {
     ? createXkiroGraphExtractor(xkiroKey ?? getXkiroApiKey())
     : undefined;
   const projectSlug = getOrCreateProjectSlug(taskId);
-  const projectUrl = `https://em.clintai.biz.id/${projectSlug}`;
-  const previewPath = `/p/${projectSlug}/`;
+  const projectUrl = buildProjectLiveUrl(projectSlug);
+  const previewPath = projectUrl;
 
   sendEvent({
     type: "task_event",
@@ -4874,6 +5266,7 @@ app.post("/api/task", async (req, res) => {
     let sentChars = 0;
     let emptyRetries = 0;
     let projectBuildNudges = 0;
+    let needsParagraphBreak = false;
 
     for (let hop = 0; hop <= maxTaskHops; hop++) {
       if (clientClosed) break;
@@ -4964,9 +5357,18 @@ app.post("/api/task", async (req, res) => {
             typeof delta.text === "string" &&
             delta.text.length > 0
           ) {
+            const prefix =
+              needsParagraphBreak &&
+              hopChars === 0 &&
+              !delta.text.startsWith("\n") &&
+              finalTaskText.length > 0 &&
+              !finalTaskText.endsWith("\n")
+                ? "\n\n"
+                : "";
+            needsParagraphBreak = false;
             hopChars += delta.text.length;
             sentChars += delta.text.length;
-            sendEvent({ type: "text", text: delta.text });
+            sendEvent({ type: "text", text: prefix + delta.text });
           } else if (
             (delta.type === "thought_summary" || delta.type === "thought") &&
             delta.content &&
@@ -5074,6 +5476,9 @@ app.post("/api/task", async (req, res) => {
       for (const c of calls) {
         resultSteps.push(await executeTaskTool(c, isFinalHop));
       }
+      if (calls.length > 0 && finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
+        needsParagraphBreak = true;
+      }
 
       chainPrevId = interactionId;
       currentInput = resultSteps;
@@ -5179,6 +5584,7 @@ app.post("/api/task", async (req, res) => {
     const openAiTools = toOpenAiTools(TASK_TOOLS);
 
     let recoveryRetries = 0;
+    let needsParagraphBreak = false;
 
     for (let hop = 0; hop <= maxTaskHops; hop++) {
       if (clientClosed) break;
@@ -5220,71 +5626,108 @@ app.post("/api/task", async (req, res) => {
         { id: string; name: string; rawArgs: string }
       >();
 
+      let hopAssistantText = "";
+      let flushedForToolCalls = false;
+      const emitTaskText = (raw: string) => {
+        if (!raw) return;
+        const prefix =
+          needsParagraphBreak &&
+          hopAssistantText.length === 0 &&
+          !raw.startsWith("\n") &&
+          finalTaskText.length > 0 &&
+          !finalTaskText.endsWith("\n")
+            ? "\n\n"
+            : "";
+        needsParagraphBreak = false;
+        hopAssistantText += raw;
+        sendEvent({ type: "text", text: prefix + raw });
+      };
+
+      const flushStreamBuffers = () => {
+        const trailing = splitter.flush();
+        if (trailing.thought) sendEvent({ type: "thought", text: trailing.thought });
+        const safeTrailing = errFilter.push(trailing.text) + errFilter.flush();
+        if (safeTrailing) emitTaskText(safeTrailing);
+      };
+
+      const processSseLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) return;
+        const payloadStr = line.slice(5).trim();
+        if (!payloadStr || payloadStr === "[DONE]") return;
+        try {
+          const chunk = JSON.parse(payloadStr) as {
+            choices?: Array<{
+              delta?: {
+                content?: string;
+                reasoning_content?: string;
+                reasoning?: string;
+                tool_calls?: Array<{
+                  index?: number;
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+            }>;
+          };
+          const delta = chunk.choices?.[0]?.delta;
+          if (!delta) return;
+          const explicitThought = delta.reasoning_content || delta.reasoning;
+          if (typeof explicitThought === "string" && explicitThought.length > 0) {
+            sendEvent({ type: "thought", text: explicitThought });
+          }
+          if (typeof delta.content === "string" && delta.content.length > 0) {
+            const split = splitter.push(delta.content);
+            if (split.thought) sendEvent({ type: "thought", text: split.thought });
+            if (split.text) {
+              const safe = errFilter.push(split.text);
+              if (safe) emitTaskText(safe);
+            }
+          }
+          if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+            if (!flushedForToolCalls) {
+              flushedForToolCalls = true;
+              flushStreamBuffers();
+            }
+            for (const tc of delta.tool_calls) {
+              const idx = typeof tc.index === "number" ? tc.index : 0;
+              const existing = toolCallsMap.get(idx) || {
+                id: tc.id || `call_${idx}_${Date.now()}`,
+                name: "",
+                rawArgs: "",
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.name += tc.function.name;
+              if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+              toolCallsMap.set(idx, existing);
+            }
+          }
+        } catch {
+          // Ignore malformed SSE chunk
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done || clientClosed) break;
+        if (clientClosed) break;
+        if (done) {
+          sseBuffer += decoder.decode();
+          for (const rawLine of sseBuffer.split("\n")) {
+            processSseLine(rawLine);
+          }
+          sseBuffer = "";
+          break;
+        }
         sseBuffer += decoder.decode(value, { stream: true });
         const lines = sseBuffer.split("\n");
         sseBuffer = lines.pop() || "";
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith("data:")) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr || payloadStr === "[DONE]") continue;
-          try {
-            const chunk = JSON.parse(payloadStr) as {
-              choices?: Array<{
-                delta?: {
-                  content?: string;
-                  reasoning_content?: string;
-                  reasoning?: string;
-                  tool_calls?: Array<{
-                    index?: number;
-                    id?: string;
-                    function?: { name?: string; arguments?: string };
-                  }>;
-                };
-              }>;
-            };
-            const delta = chunk.choices?.[0]?.delta;
-            if (!delta) continue;
-            const explicitThought = delta.reasoning_content || delta.reasoning;
-            if (typeof explicitThought === "string" && explicitThought.length > 0) {
-              sendEvent({ type: "thought", text: explicitThought });
-            }
-            if (typeof delta.content === "string" && delta.content.length > 0) {
-              const split = splitter.push(delta.content);
-              if (split.thought) sendEvent({ type: "thought", text: split.thought });
-              if (split.text) {
-                const safe = errFilter.push(split.text);
-                if (safe) sendEvent({ type: "text", text: safe });
-              }
-            }
-            if (Array.isArray(delta.tool_calls)) {
-              for (const tc of delta.tool_calls) {
-                const idx = typeof tc.index === "number" ? tc.index : 0;
-                const existing = toolCallsMap.get(idx) || {
-                  id: tc.id || `call_${idx}_${Date.now()}`,
-                  name: "",
-                  rawArgs: "",
-                };
-                if (tc.id) existing.id = tc.id;
-                if (tc.function?.name) existing.name += tc.function.name;
-                if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
-                toolCallsMap.set(idx, existing);
-              }
-            }
-          } catch {
-            // Ignore malformed SSE chunk
-          }
+          processSseLine(rawLine);
         }
       }
 
-      const trailing = splitter.flush();
-      if (trailing.thought) sendEvent({ type: "thought", text: trailing.thought });
-      const safeTrailing = errFilter.push(trailing.text) + errFilter.flush();
-      if (safeTrailing) sendEvent({ type: "text", text: safeTrailing });
+      flushStreamBuffers();
 
       const calls = Array.from(toolCallsMap.values()).filter((c) => c.name.trim());
       if (calls.length === 0 && errFilter.sawToolError) {
@@ -5304,7 +5747,7 @@ app.post("/api/task", async (req, res) => {
         }
         sendEvent({
           type: "text",
-          text: "Pemanggilan tool gagal diproses oleh penyedia model. Silakan coba ulangi atau pilih model Clint Core / Clint 4 Hydrogen.",
+          text: "Pemanggilan tool gagal diproses oleh penyedia model. Silakan coba ulangi atau pilih model ClinAI Core / ClinAI 4 Hydrogen.",
         });
         break;
       }
@@ -5345,7 +5788,7 @@ app.post("/api/task", async (req, res) => {
 
       messages.push({
         role: "assistant",
-        content: "",
+        content: hopAssistantText,
         tool_calls: calls.map((c) => ({
           id: c.id,
           type: "function",
@@ -5361,6 +5804,9 @@ app.post("/api/task", async (req, res) => {
           tool_call_id: resStep.call_id,
           content: resStep.result,
         });
+      }
+      if (finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
+        needsParagraphBreak = true;
       }
 
       if (pausedForUserInput) {
@@ -5523,7 +5969,7 @@ app.post("/api/task", async (req, res) => {
 });
 
 app.post("/api/transcribe", async (req, res) => {
-  const { audioBase64, mimeType = "audio/webm" } = req.body as {
+  const { audioBase64, mimeType = "audio/webm" } = getObjectBody(req.body) as {
     audioBase64?: string;
     mimeType?: string;
   };
@@ -5656,7 +6102,7 @@ function buildFallbackTopicTitle(message: string, assistantReply?: string): stri
     .trim();
 
   const prefixPattern =
-    /^(?:(?:halo|hai|hello|hi|hey|permisi|assalamualaikum|selamat\s+(?:pagi|siang|sore|malam)|bro|min|kak|clint|claude|ai|tentu|baik|siap|berikut\s+(?:adalah|ini)?|ini\s+adalah|(?:dari\s+)?(?:gambar|foto|tangkapan\s+layar|screenshot|file|dokumen)\s+(?:tersebut|ini)\s+(?:menampilkan|menunjukkan|berisi|memperlihatkan)|tolong|mohon|coba|bisa|boleh|minta|please|could\s+you|can\s+you|would\s+you|help\s+me|bantu\s+(?:saya|aku|kami)?|buatkan\s+(?:saya|aku|kami)?|bikinkan\s+(?:saya|aku|kami)?|buat|bikin|jelaskan\s+(?:tentang|mengenai)?|terangkan|ceritakan\s+(?:tentang|mengenai)?|tuliskan|tulis|carikan|cari|berikan\s+(?:saya|aku)?|kasih\s+(?:saya|aku|tahu)?|apa\s+(?:itu|pengertian)|bagaimana\s+cara|gimana\s+cara|create\s+(?:a|an)?|make\s+(?:a|an)?|build\s+(?:a|an)?|write\s+(?:a|an)?|explain|saya|aku|dong|ya|tentang|mengenai|soal)\b[\s,.:;!?-]*)+/i;
+    /^(?:(?:halo|hai|hello|hi|hey|permisi|assalamualaikum|selamat\s+(?:pagi|siang|sore|malam)|bro|min|kak|clinai|clint|claude|ai|tentu|baik|siap|berikut\s+(?:adalah|ini)?|ini\s+adalah|(?:dari\s+)?(?:gambar|foto|tangkapan\s+layar|screenshot|file|dokumen)\s+(?:tersebut|ini)\s+(?:menampilkan|menunjukkan|berisi|memperlihatkan)|tolong|mohon|coba|bisa|boleh|minta|please|could\s+you|can\s+you|would\s+you|help\s+me|bantu\s+(?:saya|aku|kami)?|buatkan\s+(?:saya|aku|kami)?|bikinkan\s+(?:saya|aku|kami)?|buat|bikin|jelaskan\s+(?:tentang|mengenai)?|terangkan|ceritakan\s+(?:tentang|mengenai)?|tuliskan|tulis|carikan|cari|berikan\s+(?:saya|aku)?|kasih\s+(?:saya|aku|tahu)?|apa\s+(?:itu|pengertian)|bagaimana\s+cara|gimana\s+cara|create\s+(?:a|an)?|make\s+(?:a|an)?|build\s+(?:a|an)?|write\s+(?:a|an)?|explain|saya|aku|dong|ya|tentang|mengenai|soal)\b[\s,.:;!?-]*)+/i;
 
   const stripped = text.replace(prefixPattern, "").trim();
   if (stripped.length >= 3) {
@@ -5802,7 +6248,8 @@ async function requestXkiroTitle(
 }
 
 app.post("/api/title", async (req, res) => {
-  const body = (req.body || {}) as {
+  try {
+  const body = getObjectBody(req.body) as {
     message?: unknown;
     assistantReply?: unknown;
     recentMessages?: unknown;
@@ -5901,35 +6348,100 @@ ${contextBlock}`;
   }
 
   res.json({ title });
+  } catch {
+    if (!res.headersSent) {
+      res.json({ title: "Percakapan Baru" });
+    }
+  }
 });
 
 registerLiveCallRoutes(app);
 
+// Return JSON 404 for unknown API endpoints instead of falling through to index.html
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "Endpoint API tidak ditemukan." });
+});
+
+// Express global error handler (invalid JSON, oversized payloads, unexpected middleware errors)
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction
+  ) => {
+    if (res.headersSent) return;
+    const statusErr = err as { status?: number; statusCode?: number; type?: string };
+    const status = statusErr?.status || statusErr?.statusCode;
+    if (statusErr?.type === "entity.parse.failed" || (err instanceof SyntaxError && status === 400)) {
+      res.status(400).json({ error: "Format body JSON tidak valid." });
+      return;
+    }
+    if (statusErr?.type === "entity.too.large" || status === 413) {
+      res.status(413).json({ error: "Ukuran data permintaan terlalu besar." });
+      return;
+    }
+    console.error("Unhandled Express error:", err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "Terjadi kesalahan internal pada server." });
+  }
+);
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason instanceof Error ? reason.message : reason);
+});
+
 async function startServer() {
-  const isProd = process.env.NODE_ENV === "production";
+  const distPath = path.resolve(__dirname, "dist");
+  const distIndex = path.join(distPath, "index.html");
+  const hasDistBuild = fs.existsSync(distIndex);
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    (process.env.npm_lifecycle_event === "start" && hasDistBuild);
   const httpServer = http.createServer(app);
   attachLiveCallWebSocket(httpServer);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: "spa",
     });
+    app.use((req, res, next) => {
+      if (isPreviewDomainHost(getRequestHostname(req))) {
+        sendPreviewNotFound(req, res);
+        return;
+      }
+      next();
+    });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, "dist");
-    if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
-      app.get("*", (_req, res) => {
-        res.sendFile(path.join(distPath, "index.html"));
+  } else if (hasDistBuild) {
+    app.use(express.static(distPath, { index: false }));
+    app.get("*", (req, res) => {
+      if (isPreviewDomainHost(getRequestHostname(req))) {
+        sendPreviewNotFound(req, res);
+        return;
+      }
+      res.sendFile(distIndex, (err) => {
+        if (err && !res.headersSent) {
+          res.status(500).type("text/plain; charset=utf-8").send("Gagal memuat aplikasi.");
+        }
       });
-    }
+    });
+  } else {
+    console.error("Production build directory 'dist/index.html' not found. Run 'npm run build' first.");
+    app.get("*", (_req, res) => {
+      res.status(503).type("text/plain; charset=utf-8").send("Aplikasi sedang dalam proses build.");
+    });
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server listening on http://localhost:${PORT}`);
+    console.log(
+      `ClinAI server listening on port ${PORT} (app: ${PUBLIC_APP_URL}, preview: ${PROJECT_PREVIEW_URL})`
+    );
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});

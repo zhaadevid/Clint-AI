@@ -50,6 +50,7 @@ import { LiveCallModal } from "./components/LiveCallModal";
 import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
 import { ClaudeLogo } from "./components/ClaudeLogo";
 import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
+import { resolveProjectLiveUrl } from "./utils/domains";
 
 const TEXT_EXTENSIONS = new Set([
   "txt", "md", "mdx", "json", "jsonl", "csv", "tsv", "ts", "tsx", "js", "jsx",
@@ -63,7 +64,7 @@ const TEXT_EXTENSIONS = new Set([
 const INITIAL_MODELS: ModelOption[] = [
   {
     id: "gemini-3.5-flash-lite",
-    label: "Clint Core",
+    label: "ClinAI Core",
     provider: "built-in",
     ownedBy: "core",
     vision: true,
@@ -77,7 +78,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "gemini-4-hydrogen",
-    label: "Clint 4 Hydrogen",
+    label: "ClinAI 4 Hydrogen",
     provider: "built-in",
     ownedBy: "core",
     vision: true,
@@ -91,7 +92,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.8-max:free",
-    label: "Clint 3.8 Max",
+    label: "ClinAI 3.8 Max",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -105,7 +106,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.7-max:free",
-    label: "Clint 3.7 Soul",
+    label: "ClinAI 3.7 Soul",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -119,7 +120,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.7-plus:free",
-    label: "Clint 3.7 Chart",
+    label: "ClinAI 3.7 Chart",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -133,7 +134,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.7-flash:free",
-    label: "Clint 3.6 Flash",
+    label: "ClinAI 3.6 Flash",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -147,7 +148,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3-coder-plus:free",
-    label: "Clint 3 Coder",
+    label: "ClinAI 3 Coder",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -161,7 +162,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "meta/muse-ember-1.1:free",
-    label: "Clint 1.1 Omni",
+    label: "ClinAI 1.1 Omni",
     provider: "xkiro",
     ownedBy: "meta",
     vision: true,
@@ -188,7 +189,7 @@ function getGreeting(): string {
 }
 
 const GENERIC_TITLE_RE =
-  /^(?:percakapan\s+baru|sesi\s+baru|new\s+chat|(?:(?:halo|hai|hello|hi|hey|helo|allo|p|pp|tes|test|testing|cek|ping|pagi|siang|sore|malam|selamat\s+(?:pagi|siang|sore|malam)|ok|oke|okei|siap|sip|ya|iya|permisi|assalamualaikum|bro|min|kak|clint|claude)[\s!.,?]*){1,3})$/i;
+  /^(?:percakapan\s+baru|sesi\s+baru|new\s+chat|(?:(?:halo|hai|hello|hi|hey|helo|allo|p|pp|tes|test|testing|cek|ping|pagi|siang|sore|malam|selamat\s+(?:pagi|siang|sore|malam)|ok|oke|okei|siap|sip|ya|iya|permisi|assalamualaikum|bro|min|kak|clinai|clint|claude)[\s!.,?]*){1,3})$/i;
 
 function isGenericGreetingOrPlaceholder(text: string): boolean {
   const clean = (text || "").replace(/\s+/g, " ").trim();
@@ -555,6 +556,7 @@ export default function App() {
   const userRenamedIdsRef = useRef<Set<string>>(new Set());
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
+  const keyboardTransitionUntilRef = useRef(0);
   const conversationsRef = useRef<Conversation[]>(conversations);
   conversationsRef.current = conversations;
   const preferencesRef = useRef<UserPreferences>(preferences);
@@ -622,6 +624,107 @@ export default function App() {
   }, [conversations, anyGenerating]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    let baselineH = vv ? vv.height : window.innerHeight;
+    let lastWidth = vv ? vv.width : window.innerWidth;
+    let wasKeyboardOpen = false;
+    let rafId = 0;
+
+    const syncViewport = () => {
+      const layoutH = window.innerHeight || document.documentElement.clientHeight || 0;
+      const visibleH = vv ? vv.height : layoutH;
+      const visibleW = vv ? vv.width : window.innerWidth;
+      const offsetTop = vv ? Math.max(0, vv.offsetTop) : 0;
+
+      if (Math.abs(visibleW - lastWidth) > 40) {
+        baselineH = visibleH;
+        lastWidth = visibleW;
+      }
+
+      const activeEl = document.activeElement;
+      const isTextInputFocused =
+        activeEl instanceof HTMLTextAreaElement ||
+        (activeEl instanceof HTMLInputElement &&
+          ![
+            "button",
+            "checkbox",
+            "radio",
+            "file",
+            "submit",
+            "reset",
+            "range",
+            "color",
+          ].includes(activeEl.type)) ||
+        (activeEl instanceof HTMLElement && activeEl.isContentEditable);
+
+      if (visibleH > baselineH || (!isTextInputFocused && visibleH >= baselineH - 24)) {
+        baselineH = visibleH;
+      }
+
+      const isCompactViewport =
+        window.innerWidth < 768 ||
+        window.matchMedia("(max-width: 1024px) and (pointer: coarse)").matches;
+      const heightDiff = Math.max(0, layoutH - visibleH);
+      const shrunkFromBaseline = Math.max(0, baselineH - visibleH);
+      const keyboardOpen =
+        isCompactViewport &&
+        (heightDiff > 100 || (isTextInputFocused && shrunkFromBaseline > 100));
+
+      root.style.setProperty("--app-vv-height", `${Math.round(visibleH)}px`);
+      root.style.setProperty("--app-vv-top", `${Math.round(offsetTop)}px`);
+      root.classList.toggle("keyboard-open", keyboardOpen);
+
+      if (keyboardOpen && !wasKeyboardOpen) {
+        const keepAtBottom = shouldAutoScrollRef.current;
+        keyboardTransitionUntilRef.current = Date.now() + 280;
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
+        window.requestAnimationFrame(() => {
+          const scroller = scrollContainerRef.current;
+          if (scroller && keepAtBottom) {
+            scroller.scrollTop = scroller.scrollHeight;
+            shouldAutoScrollRef.current = true;
+          }
+        });
+      }
+      wasKeyboardOpen = keyboardOpen;
+    };
+
+    const scheduleSync = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(syncViewport);
+    };
+
+    syncViewport();
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("orientationchange", scheduleSync);
+    document.addEventListener("focusin", scheduleSync);
+    document.addEventListener("focusout", scheduleSync);
+    if (vv) {
+      vv.addEventListener("resize", scheduleSync);
+      vv.addEventListener("scroll", scheduleSync);
+    }
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("orientationchange", scheduleSync);
+      document.removeEventListener("focusin", scheduleSync);
+      document.removeEventListener("focusout", scheduleSync);
+      if (vv) {
+        vv.removeEventListener("resize", scheduleSync);
+        vv.removeEventListener("scroll", scheduleSync);
+      }
+      root.classList.remove("keyboard-open");
+      root.style.removeProperty("--app-vv-height");
+      root.style.removeProperty("--app-vv-top");
+    };
+  }, []);
+
+  useEffect(() => {
     shouldAutoScrollRef.current = true;
     const el = scrollContainerRef.current;
     if (el) {
@@ -652,6 +755,7 @@ export default function App() {
   }, [activeId, activeConversation?.id]);
 
   const handleScroll = () => {
+    if (Date.now() < keyboardTransitionUntilRef.current) return;
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -795,6 +899,9 @@ export default function App() {
 
     const endpoint = mode === "task" ? "/api/task" : "/api/chat";
     let collectedAssistantText = "";
+    let pendingText = "";
+    let pendingThought = "";
+    let flushTimer: number | null = null;
 
     try {
       const response = await fetch(endpoint, {
@@ -839,9 +946,6 @@ export default function App() {
       const decoder = new TextDecoder();
       let buffer = "";
       let receivedAnyTextOrTaskUi = false;
-      let pendingText = "";
-      let pendingThought = "";
-      let flushTimer: number | null = null;
       let hasFlushedFirstDelta = false;
 
       const updateTaskData = (
@@ -902,10 +1006,6 @@ export default function App() {
                           thought: thoughtChunk
                             ? (m.thought || "") + thoughtChunk
                             : m.thought,
-                          thinkingDurationMs:
-                            textChunk && typeof m.thinkingDurationMs !== "number"
-                              ? Math.max(100, Date.now() - m.createdAt)
-                              : m.thinkingDurationMs,
                         }
                       : m
                   ),
@@ -929,13 +1029,13 @@ export default function App() {
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
-          flushBufferedDeltas();
-          break;
+          buffer += decoder.decode().replace(/\r\n/g, "\n");
+        } else {
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
         }
 
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
         const events = buffer.split("\n\n");
-        buffer = events.pop() || "";
+        buffer = done ? "" : events.pop() || "";
 
         for (const evt of events) {
           const dataLines = evt
@@ -1024,10 +1124,6 @@ export default function App() {
                           return {
                             ...m,
                             activities: nextActivities,
-                            thinkingDurationMs:
-                              incoming.status === "done"
-                                ? Math.max(100, Date.now() - m.createdAt)
-                                : m.thinkingDurationMs,
                           };
                         }),
                       }
@@ -1158,6 +1254,11 @@ export default function App() {
             }
           }
         }
+
+        if (done) {
+          flushBufferedDeltas();
+          break;
+        }
       }
 
       flushBufferedDeltas();
@@ -1194,27 +1295,58 @@ export default function App() {
         );
       }
     } finally {
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === convId
-            ? {
-                ...c,
-                messages: c.messages.map((m) =>
-                  m.id === assistantMsgId
-                    ? {
-                        ...m,
-                        isStreaming: false,
-                        thinkingDurationMs:
-                          typeof m.thinkingDurationMs === "number"
-                            ? m.thinkingDurationMs
-                            : Math.max(100, Date.now() - m.createdAt),
-                      }
-                    : m
-                ),
-              }
-            : c
-        )
-      );
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (pendingText || pendingThought) {
+        const tailText = pendingText;
+        const tailThought = pendingThought;
+        pendingText = "";
+        pendingThought = "";
+        if (tailText) collectedAssistantText += tailText;
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: tailText ? m.content + tailText : m.content,
+                          thought: tailThought
+                            ? (m.thought || "") + tailThought
+                            : m.thought,
+                          isStreaming: false,
+                          thinkingDurationMs: Math.max(100, Date.now() - m.createdAt),
+                        }
+                      : m
+                  ),
+                }
+              : c
+          )
+        );
+      } else {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          isStreaming: false,
+                          thinkingDurationMs: Math.max(100, Date.now() - m.createdAt),
+                        }
+                      : m
+                  ),
+                }
+              : c
+          )
+        );
+      }
       if (activeStreamsRef.current.get(convId) === controller) {
         activeStreamsRef.current.delete(convId);
         setStreamingConvIds((prev) => {
@@ -1511,6 +1643,25 @@ export default function App() {
     });
   };
 
+  const findKnownProjectMeta = useCallback(
+    (taskId: string) => {
+      for (const conv of conversations) {
+        for (let i = conv.messages.length - 1; i >= 0; i--) {
+          const td = conv.messages[i]?.taskData;
+          if (!td || td.taskId !== taskId) continue;
+          const projectSlug = td.finalReport?.projectSlug || td.projectSlug;
+          const projectUrl = td.finalReport?.projectUrl || td.projectUrl;
+          const previewPath = td.finalReport?.previewPath || td.previewPath;
+          if (projectSlug || projectUrl || previewPath) {
+            return { projectSlug, projectUrl, previewPath };
+          }
+        }
+      }
+      return {};
+    },
+    [conversations]
+  );
+
   const handleOpenWorkspaceFile = async (
     taskId: string,
     file: WorkspaceFileInfo
@@ -1524,16 +1675,28 @@ export default function App() {
         path: string;
         content: string;
         language: string;
+        projectSlug?: string;
+        projectUrl?: string;
+        previewUrl?: string;
       };
+      const known = findKnownProjectMeta(taskId);
+      const livePreviewUrl =
+        data.language === "html"
+          ? data.previewUrl ||
+            resolveProjectLiveUrl({
+              projectSlug: data.projectSlug || known.projectSlug,
+              projectUrl: data.projectUrl || known.projectUrl,
+              previewPath: known.previewPath,
+              entryPath: data.path,
+            }) ||
+            `/preview/${encodeURIComponent(taskId)}/${data.path.split("/").map(encodeURIComponent).join("/")}`
+          : undefined;
       setActiveArtifact({
         id: `${taskId}-${data.path}`,
         title: data.path,
         language: data.language,
         code: data.content,
-        previewUrl:
-          data.language === "html"
-            ? `/preview/${encodeURIComponent(taskId)}/${data.path.split("/").map(encodeURIComponent).join("/")}`
-            : undefined,
+        previewUrl: livePreviewUrl,
       });
     } catch {
       // Ignore fetch failure
@@ -1545,23 +1708,44 @@ export default function App() {
     entryPath: string
   ) => {
     let code = "";
+    let serverSlug: string | undefined;
+    let serverProjectUrl: string | undefined;
+    let serverPreviewUrl: string | undefined;
     try {
       const res = await fetch(
         `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(entryPath)}`
       );
       if (res.ok) {
-        const data = (await res.json()) as { content?: string };
+        const data = (await res.json()) as {
+          content?: string;
+          projectSlug?: string;
+          projectUrl?: string;
+          previewUrl?: string;
+        };
         code = data.content || "";
+        serverSlug = data.projectSlug;
+        serverProjectUrl = data.projectUrl;
+        serverPreviewUrl = data.previewUrl;
       }
     } catch {
       // Ignore
     }
+    const known = findKnownProjectMeta(taskId);
+    const livePreviewUrl =
+      serverPreviewUrl ||
+      resolveProjectLiveUrl({
+        projectSlug: serverSlug || known.projectSlug,
+        projectUrl: serverProjectUrl || known.projectUrl,
+        previewPath: known.previewPath,
+        entryPath,
+      }) ||
+      `/preview/${encodeURIComponent(taskId)}/${entryPath.split("/").map(encodeURIComponent).join("/")}`;
     setActiveArtifact({
       id: `${taskId}-preview-${entryPath}`,
       title: entryPath,
       language: "html",
       code,
-      previewUrl: `/preview/${encodeURIComponent(taskId)}/${entryPath.split("/").map(encodeURIComponent).join("/")}`,
+      previewUrl: livePreviewUrl,
     });
   };
 
@@ -1725,7 +1909,7 @@ export default function App() {
 
   const handleOpenCall = () => {
     setIsSettingsOpen(false);
-    const ctx = createUnlockedAudioContext(24000);
+    const ctx = createUnlockedAudioContext();
     callAudioCtxRef.current = ctx;
     playSoftChime(ctx, "connect");
     setIsCallOpen(true);
@@ -1832,9 +2016,14 @@ export default function App() {
     return null;
   })();
 
+  const isDesktopViewport =
+    typeof window !== "undefined" &&
+    window.innerWidth >= 1024 &&
+    window.matchMedia("(pointer: fine)").matches;
+
   return (
     <div
-      className="flex h-screen w-full overflow-hidden bg-[var(--claude-bg)] text-[var(--claude-text)]"
+      className="app-viewport-shell flex bg-[var(--claude-bg)] text-[var(--claude-text)]"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingOver(true);
@@ -1865,9 +2054,9 @@ export default function App() {
         onDeleteConversation={handleDeleteConversation}
       />
 
-      <div className="flex-1 flex min-w-0 h-full relative">
-        <main className="flex-1 flex flex-col min-w-0 h-full relative overflow-x-hidden">
-          <header className="flex items-center justify-between gap-4 px-4 py-3 shrink-0">
+      <div className="flex-1 flex min-w-0 max-w-full h-full relative overflow-hidden">
+        <main className="flex-1 flex flex-col min-w-0 max-w-full min-h-0 h-full relative overflow-hidden">
+          <header className="flex items-center justify-between gap-3 px-3 sm:px-4 py-2.5 sm:py-3 shrink-0 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -1903,12 +2092,12 @@ export default function App() {
           </header>
 
           {isEmptyState ? (
-            <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 pb-14 overflow-y-auto">
-              <div className="w-full max-w-[680px] flex flex-col items-center">
-                <div className="flex flex-col items-center mb-5 text-center">
-                  <div className="flex items-center gap-3.5">
-                    <ClaudeLogo className="w-9 h-9 shrink-0" />
-                    <h1 className="font-serif text-[28px] sm:text-[34px] font-normal tracking-tight text-[var(--claude-text)] leading-tight">
+            <div className="empty-state-wrap flex-1 min-h-0 w-full max-w-full flex flex-col items-center justify-center px-3.5 sm:px-6 overflow-y-auto overflow-x-hidden">
+              <div className="empty-state-inner w-full max-w-[680px] min-w-0 flex flex-col items-center">
+                <div className="empty-state-hero flex flex-col items-center mb-4 sm:mb-5 text-center max-w-full min-w-0">
+                  <div className="flex items-center justify-center gap-3 max-w-full min-w-0">
+                    <ClaudeLogo className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
+                    <h1 className="font-serif text-[24px] sm:text-[34px] font-normal tracking-tight text-[var(--claude-text)] leading-tight break-words min-w-0">
                       {getGreeting()}
                       {preferences.userName && preferences.userName !== "Pengguna"
                         ? `, ${preferences.userName}`
@@ -1941,16 +2130,16 @@ export default function App() {
                   }
                   onStop={handleStop}
                   isGenerating={isCurrentGenerating}
-                  autoFocus
+                  autoFocus={isDesktopViewport}
                 />
 
-                <div className="flex flex-wrap items-center justify-center gap-2 w-full mt-4">
+                <div className="empty-starter-prompts flex flex-wrap items-center justify-center gap-2 w-full max-w-full mt-4">
                   {starterPrompts.map((item) => (
                     <button
                       key={item.label}
                       type="button"
                       onClick={() => sendMessage(item.prompt, undefined, activeMode)}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[13px] font-medium text-[var(--claude-text)]/90 hover:text-[var(--claude-text)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                      className="inline-flex items-center gap-2 max-w-full px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[12.5px] sm:text-[13px] font-medium text-[var(--claude-text)]/90 hover:text-[var(--claude-text)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
                     >
                       <FontAwesomeIcon
                         icon={item.icon}
@@ -1967,7 +2156,7 @@ export default function App() {
               <div
                 ref={scrollContainerRef}
                 onScroll={handleScroll}
-                className="flex-1 overflow-y-auto overflow-x-hidden"
+                className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-y-auto overflow-x-hidden"
               >
                 <MessageList
                   messages={activeConversation.messages}
@@ -1982,8 +2171,8 @@ export default function App() {
                 />
               </div>
 
-              <div className="shrink-0 px-4 sm:px-6 pb-3.5 pt-2 border-t border-transparent bg-gradient-to-t from-[var(--claude-bg)] via-[var(--claude-bg)] to-transparent">
-                <div className="w-full max-w-[740px] mx-auto">
+              <div className="composer-dock shrink-0 w-full max-w-full min-w-0 px-3.5 sm:px-6 pt-2 border-t border-transparent bg-gradient-to-t from-[var(--claude-bg)] via-[var(--claude-bg)] to-transparent">
+                <div className="w-full max-w-[740px] min-w-0 mx-auto">
                   <Composer
                     mode={activeMode}
                     onChangeMode={handleChangeMode}
@@ -2012,8 +2201,8 @@ export default function App() {
                       activeMode === "task" ? "Mode Tugas" : "Mode Obrolan"
                     }
                   />
-                  <p className="text-center text-[11px] text-[var(--claude-text-muted)] mt-2">
-                    Clint AI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
+                  <p className="composer-disclaimer text-center text-[10.5px] sm:text-[11px] leading-snug text-[var(--claude-text-muted)] mt-2 px-1 w-full max-w-full break-words text-balance">
+                    ClinAI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
                   </p>
                 </div>
               </div>

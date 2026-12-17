@@ -9,11 +9,14 @@ export function getAudioContextCtor(): typeof AudioContext | null {
   );
 }
 
-export function createUnlockedAudioContext(sampleRate = 24000): AudioContext | null {
+export function createUnlockedAudioContext(sampleRate?: number): AudioContext | null {
   const Ctor = getAudioContextCtor();
   if (!Ctor) return null;
   try {
-    const ctx = new Ctor({ sampleRate });
+    const ctx =
+      typeof sampleRate === "number" && sampleRate > 0
+        ? new Ctor({ sampleRate })
+        : new Ctor();
     if (ctx.state === "suspended") {
       ctx.resume().catch(() => undefined);
     }

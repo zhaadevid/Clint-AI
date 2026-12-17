@@ -220,14 +220,30 @@ export const Composer: React.FC<ComposerProps> = ({
     attachmentsCountRef.current = attachments.length;
   }, [attachments.length]);
 
-  useEffect(() => {
+  const resizeTextarea = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const vh = window.visualViewport?.height || window.innerHeight || 800;
+    const maxH = vh < 460 ? 96 : vh < 620 ? 132 : 210;
     el.style.height = "auto";
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 26), 210);
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 26), maxH);
     el.style.height = `${nextHeight}px`;
-    el.style.overflowY = el.scrollHeight > 210 ? "auto" : "hidden";
-  }, [value]);
+    el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
+  }, []);
+
+  useEffect(() => {
+    resizeTextarea();
+  }, [value, resizeTextarea]);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    window.addEventListener("resize", resizeTextarea);
+    vv?.addEventListener("resize", resizeTextarea);
+    return () => {
+      window.removeEventListener("resize", resizeTextarea);
+      vv?.removeEventListener("resize", resizeTextarea);
+    };
+  }, [resizeTextarea]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -1057,14 +1073,14 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   return (
-    <div ref={menuContainerRef} className="relative w-full">
+    <div ref={menuContainerRef} className="relative w-full min-w-0 max-w-full">
       {/* Centered Rounded Sliding-Pill Mode Tabs (shown before chat starts) */}
       {showModeTabs && (
-        <div className="flex justify-center mb-3.5">
+        <div className="flex justify-center mb-3 sm:mb-3.5 max-w-full">
           <div
             role="tablist"
             aria-label="Pilih mode obrolan atau tugas"
-            className="relative grid grid-cols-2 p-1 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)] shadow-[0_1px_4px_rgba(0,0,0,0.04)]"
+            className="relative grid grid-cols-2 max-w-full p-1 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)] shadow-[0_1px_4px_rgba(0,0,0,0.04)]"
           >
             <span
               aria-hidden="true"
@@ -1079,7 +1095,7 @@ export const Composer: React.FC<ComposerProps> = ({
               aria-selected={mode === "chat"}
               disabled={isGenerating}
               onClick={() => onChangeMode("chat")}
-              className={`relative z-10 inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+              className={`relative z-10 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-1.5 sm:py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
                 mode === "chat"
                   ? "text-[var(--claude-text)]"
                   : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
@@ -1102,7 +1118,7 @@ export const Composer: React.FC<ComposerProps> = ({
               aria-selected={mode === "task"}
               disabled={isGenerating}
               onClick={() => onChangeMode("task")}
-              className={`relative z-10 inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+              className={`relative z-10 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-1.5 sm:py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
                 mode === "task"
                   ? "text-[var(--claude-text)]"
                   : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
@@ -1122,14 +1138,14 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      <div className="relative w-full rounded-[22px] bg-[var(--claude-surface)] border border-[var(--claude-border)] focus-within:border-[#C7C2B6] dark:focus-within:border-[#595750] shadow-[0_2px_14px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)] transition-colors">
+      <div className="composer-card relative w-full min-w-0 max-w-full rounded-[22px] bg-[var(--claude-surface)] border border-[var(--claude-border)] focus-within:border-[#C7C2B6] dark:focus-within:border-[#595750] shadow-[0_2px_14px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)]">
         {/* Attachment Previews */}
       {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-4 pt-3.5 pb-1">
+        <div className="flex flex-wrap gap-2 px-3.5 sm:px-4 pt-3 sm:pt-3.5 pb-1 min-w-0">
           {attachments.map((att) => (
             <div
               key={att.id}
-              className="relative group flex items-center gap-2 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-sidebar)] p-1.5 pr-7 max-w-[220px]"
+              className="relative group flex items-center gap-2 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-sidebar)] p-1.5 pr-7 max-w-full sm:max-w-[220px] min-w-0"
             >
               {att.mimeType.startsWith("image/") ? (
                 <img
@@ -1175,7 +1191,7 @@ export const Composer: React.FC<ComposerProps> = ({
       )}
 
       {/* Textarea */}
-      <div className="px-4 pt-3.5 pb-2">
+      <div className="px-3.5 sm:px-4 pt-3 sm:pt-3.5 pb-1.5 sm:pb-2 min-w-0">
         <textarea
           ref={textareaRef}
           rows={1}
@@ -1189,13 +1205,13 @@ export const Composer: React.FC<ComposerProps> = ({
           placeholder={activePlaceholder}
           autoFocus={autoFocus}
           aria-label="Kolom pesan"
-          className="block w-full min-h-[26px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[15px] leading-[1.6] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
+          className="block w-full min-w-0 max-w-full min-h-[26px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[15px] leading-[1.55] sm:leading-[1.6] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
         />
       </div>
 
       {/* Bottom Toolbar */}
-      <div className="relative flex items-center justify-between gap-2 px-3 pb-3 pt-0.5">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="relative flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-0.5 min-w-0">
+        <div className="flex flex-1 items-center gap-1 sm:gap-1.5 min-w-0">
           <input
             ref={fileInputRef}
             type="file"
@@ -1310,14 +1326,14 @@ export const Composer: React.FC<ComposerProps> = ({
               setMenuOpen(false);
               setModelMenuOpen((prev) => !prev);
             }}
-            className="h-7 px-1.5 flex items-center gap-1 rounded-md bg-transparent text-[12px] font-medium text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors whitespace-nowrap max-w-[165px] sm:max-w-[230px] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+            className="h-7 px-1 sm:px-1.5 flex items-center gap-1 rounded-md bg-transparent text-[12px] font-medium text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors whitespace-nowrap min-w-0 max-w-full sm:max-w-[230px] overflow-hidden focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
             title="Pilih model AI"
             aria-label="Pilih model AI"
             aria-expanded={modelMenuOpen}
             aria-haspopup="listbox"
           >
             <span className="truncate">
-              {currentModelObj?.label || "Clint 3.8 Max"}
+              {currentModelObj?.label || "ClinAI 3.8 Max"}
             </span>
             <FontAwesomeIcon
               icon={faChevronUp}
@@ -1331,7 +1347,7 @@ export const Composer: React.FC<ComposerProps> = ({
         {/* Upward Model Selection Popover anchored just above the bottom toolbar */}
         {modelMenuOpen && (
           <div
-            className="absolute bottom-full left-2.5 w-60 sm:w-64 max-w-[calc(100%-1.25rem)] mb-1.5 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-xl z-40 overflow-hidden flex flex-col max-h-[min(34vh,210px)]"
+            className="absolute bottom-full left-2.5 w-60 sm:w-64 max-w-[calc(100%-1.25rem)] mb-1.5 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-xl z-40 overflow-hidden flex flex-col max-h-[min(34dvh,210px)]"
             role="listbox"
             aria-label="Daftar model AI"
           >
@@ -1408,7 +1424,7 @@ export const Composer: React.FC<ComposerProps> = ({
       </div>
 
       {voiceError && (
-        <div className="mt-2 text-center text-[11.5px] text-red-600 dark:text-red-400">
+        <div className="mt-2 px-2 text-center text-[11.5px] text-red-600 dark:text-red-400 break-words">
           {voiceError}
         </div>
       )}
@@ -1417,7 +1433,7 @@ export const Composer: React.FC<ComposerProps> = ({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-0 h-dvh z-50 flex items-end touch-none bg-gradient-to-t from-black/14 via-black/4 to-transparent dark:from-black/38 dark:via-black/12 dark:to-transparent"
+            className="fixed left-0 right-0 top-[var(--app-vv-top,0px)] h-[var(--app-vv-height,100dvh)] z-50 flex items-end touch-none bg-gradient-to-t from-black/14 via-black/4 to-transparent dark:from-black/38 dark:via-black/12 dark:to-transparent"
             onClick={() => {
               if (!isPreparingAudio) {
                 void stopVoice("cancel");

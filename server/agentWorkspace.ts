@@ -148,14 +148,16 @@ function sanitizeId(raw: string): string {
   return cleaned || `item-${Date.now().toString(36)}`;
 }
 
-function getSafeTaskDir(taskId: string): string {
-  ensureDir(WORKSPACES_DIR);
+function getSafeTaskDir(taskId: string, create = true): string {
   const safeId = sanitizeId(taskId);
   const target = path.resolve(WORKSPACES_DIR, safeId);
   if (!target.startsWith(WORKSPACES_DIR + path.sep) && target !== WORKSPACES_DIR) {
     throw new Error("ID tugas tidak valid.");
   }
-  ensureDir(target);
+  if (create) {
+    ensureDir(WORKSPACES_DIR);
+    ensureDir(target);
+  }
   return target;
 }
 
@@ -175,12 +177,13 @@ function generateRandomSlug(length = 26): string {
 }
 
 function readSlugRegistry(): Record<string, string> {
-  ensureDir(DATA_ROOT);
   if (!fs.existsSync(SLUG_REGISTRY_FILE)) return {};
   try {
     const raw = fs.readFileSync(SLUG_REGISTRY_FILE, "utf-8");
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : {};
   } catch {
     return {};
   }
@@ -188,7 +191,9 @@ function readSlugRegistry(): Record<string, string> {
 
 function writeSlugRegistry(registry: Record<string, string>) {
   ensureDir(DATA_ROOT);
-  fs.writeFileSync(SLUG_REGISTRY_FILE, JSON.stringify(registry, null, 2), "utf-8");
+  const tmpFile = `${SLUG_REGISTRY_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(registry, null, 2), "utf-8");
+  fs.renameSync(tmpFile, SLUG_REGISTRY_FILE);
 }
 
 export function getOrCreateProjectSlug(taskId: string): string {
@@ -228,22 +233,104 @@ export function getOrCreateProjectSlug(taskId: string): string {
   return slug;
 }
 
-export function resolveTaskIdBySlug(slug: string): string | null {
-  const cleanSlug = slug.trim().toLowerCase();
-  if (!/^[a-z0-9_-]{8,64}$/.test(cleanSlug)) return null;
+export function findProjectSlugByTaskId(taskId: string): string | null {
+  const trimmed = taskId.trim();
+  if (!trimmed) return null;
+  const safeTaskId = sanitizeId(trimmed);
+  const rootDir = getSafeTaskDir(safeTaskId, false);
+  const metaPath = path.join(rootDir, ".project-meta.json");
+
+  if (fs.existsSync(metaPath)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as { slug?: string };
+      if (meta.slug && /^[a-z0-9_-]{8,64}$/i.test(meta.slug)) {
+        const cleanSlug = meta.slug.toLowerCase();
+        const reg = readSlugRegistry();
+        if (reg[cleanSlug] !== safeTaskId) {
+          reg[cleanSlug] = safeTaskId;
+          try {
+            writeSlugRegistry(reg);
+          } catch {
+            // Non-fatal re-index failure
+          }
+        }
+        return cleanSlug;
+      }
+    } catch {
+      // Fall through to registry scan
+    }
+  }
+
   const reg = readSlugRegistry();
-  if (reg[cleanSlug]) {
-    return reg[cleanSlug];
+  for (const [slug, mappedTaskId] of Object.entries(reg)) {
+    if (mappedTaskId === safeTaskId || mappedTaskId === trimmed) {
+      if (fs.existsSync(rootDir) && fs.statSync(rootDir).isDirectory()) {
+        return slug.toLowerCase();
+      }
+    }
   }
   return null;
 }
 
-export function resolveSafeWorkspacePath(taskId: string, relPath: string): {
+export function resolveTaskIdBySlug(slug: string): string | null {
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!/^[a-z0-9_-]{8,64}$/.test(cleanSlug)) return null;
+
+  const reg = readSlugRegistry();
+  const mapped = reg[cleanSlug];
+  if (typeof mapped === "string" && mapped.trim()) {
+    const dir = getSafeTaskDir(mapped, false);
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+      return sanitizeId(mapped);
+    }
+  }
+
+  // Fallback recovery if project-slugs.json is out of sync with task workspaces
+  if (fs.existsSync(WORKSPACES_DIR)) {
+    try {
+      const entries = fs.readdirSync(WORKSPACES_DIR, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const metaPath = path.join(WORKSPACES_DIR, entry.name, ".project-meta.json");
+        if (!fs.existsSync(metaPath)) continue;
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as {
+            slug?: string;
+          };
+          if (typeof meta.slug === "string" && meta.slug.trim().toLowerCase() === cleanSlug) {
+            const safeTaskId = sanitizeId(entry.name);
+            reg[cleanSlug] = safeTaskId;
+            try {
+              writeSlugRegistry(reg);
+            } catch {
+              // Non-fatal re-index failure
+            }
+            return safeTaskId;
+          }
+        } catch {
+          // Ignore malformed metadata
+        }
+      }
+    } catch {
+      // Ignore unreadable workspaces root
+    }
+  }
+
+  return null;
+}
+
+export function resolveSafeWorkspacePath(
+  taskId: string,
+  relPath: string,
+  options?: { create?: boolean; allowHidden?: boolean }
+): {
   rootDir: string;
   fullPath: string;
   normalizedRel: string;
 } {
-  const rootDir = getSafeTaskDir(taskId);
+  const create = options?.create !== false;
+  const allowHidden = options?.allowHidden !== false;
+  const rootDir = getSafeTaskDir(taskId, create);
   const cleanRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
   if (!cleanRel || cleanRel.includes("\0")) {
     throw new Error("Path file tidak boleh kosong atau mengandung karakter ilegal.");
@@ -253,6 +340,19 @@ export function resolveSafeWorkspacePath(taskId: string, relPath: string): {
     throw new Error("Akses path di luar ruang kerja tugas ditolak.");
   }
   const normalizedRel = path.relative(rootDir, fullPath).replace(/\\/g, "/");
+  if (
+    !allowHidden &&
+    normalizedRel.split("/").some((segment) => segment.startsWith("."))
+  ) {
+    throw new Error("Akses ke file tersembunyi ditolak.");
+  }
+  if (fs.existsSync(rootDir) && fs.existsSync(fullPath)) {
+    const realRoot = fs.realpathSync(rootDir);
+    const realTarget = fs.realpathSync(fullPath);
+    if (!realTarget.startsWith(realRoot + path.sep)) {
+      throw new Error("Akses tautan di luar ruang kerja tugas ditolak.");
+    }
+  }
   return { rootDir, fullPath, normalizedRel };
 }
 
@@ -523,7 +623,7 @@ export async function installAgentSkillFromSource(params: {
           const r = await fetch(current.toString(), {
             redirect: "manual",
             headers: {
-              "User-Agent": "Mozilla/5.0 (compatible; ClintSkillInstaller/1.0)",
+              "User-Agent": "Mozilla/5.0 (compatible; ClinAISkillInstaller/1.0)",
               Accept: "text/plain,text/markdown,application/json,text/html,*/*",
             },
             signal: AbortSignal.timeout(10000),
@@ -749,7 +849,10 @@ export function workspaceReadFile(
   taskId: string,
   relPath: string
 ): { path: string; content: string; language: string; size: number } {
-  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(taskId, relPath);
+  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(taskId, relPath, {
+    create: false,
+    allowHidden: false,
+  });
   if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
     throw new Error(`File '${normalizedRel}' tidak ditemukan di ruang kerja.`);
   }
@@ -763,7 +866,10 @@ export function workspaceReadFile(
 }
 
 export function workspaceDeleteFile(taskId: string, relPath: string): { deleted: string } {
-  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(taskId, relPath);
+  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(taskId, relPath, {
+    create: false,
+    allowHidden: false,
+  });
   if (!fs.existsSync(fullPath)) {
     throw new Error(`File '${normalizedRel}' tidak ditemukan.`);
   }
@@ -772,7 +878,10 @@ export function workspaceDeleteFile(taskId: string, relPath: string): { deleted:
 }
 
 export function workspaceListFiles(taskId: string): WorkspaceFileSummary[] {
-  const rootDir = getSafeTaskDir(taskId);
+  const rootDir = getSafeTaskDir(taskId, false);
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    return [];
+  }
   const results: WorkspaceFileSummary[] = [];
 
   const walk = (dir: string) => {
@@ -902,18 +1011,33 @@ export async function runWorkspacePlugin(params: {
     }
 
     if (target.language === "json") {
-      const parsed = JSON.parse(target.content);
-      const isArray = Array.isArray(parsed);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(target.content);
+      } catch (err) {
+        return {
+          plugin: "json_csv_analyzer",
+          file: target.path,
+          error: `JSON tidak valid: ${err instanceof Error ? err.message : "gagal diparsing"}`,
+        };
+      }
+      const parsedArray = Array.isArray(parsed) ? parsed : null;
+      const firstItem = parsedArray ? parsedArray[0] : null;
       return {
         plugin: "json_csv_analyzer",
         file: target.path,
-        type: isArray ? "array" : typeof parsed,
-        itemCount: isArray ? parsed.length : Object.keys(parsed || {}).length,
-        keys: isArray && parsed[0] && typeof parsed[0] === "object"
-          ? Object.keys(parsed[0])
-          : !isArray && parsed && typeof parsed === "object"
-            ? Object.keys(parsed)
-            : [],
+        type: parsedArray ? "array" : typeof parsed,
+        itemCount: parsedArray
+          ? parsedArray.length
+          : parsed && typeof parsed === "object"
+            ? Object.keys(parsed as Record<string, unknown>).length
+            : 0,
+        keys:
+          firstItem && typeof firstItem === "object"
+            ? Object.keys(firstItem as Record<string, unknown>)
+            : !parsedArray && parsed && typeof parsed === "object"
+              ? Object.keys(parsed as Record<string, unknown>)
+              : [],
       };
     }
 
@@ -1221,12 +1345,30 @@ export function getPreviewMimeType(filePath: string): string {
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".mjs": "application/javascript; charset=utf-8",
+    ".cjs": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
     ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".pdf": "application/pdf",
+    ".xml": "application/xml; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".wasm": "application/wasm",
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/markdown; charset=utf-8",
   };

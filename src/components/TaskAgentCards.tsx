@@ -22,6 +22,7 @@ import {
   VerificationResult,
   WorkspaceFileInfo,
 } from "../types/chat";
+import { resolveProjectLiveUrl } from "../utils/domains";
 
 interface TaskAgentCardsProps {
   taskData: TaskExecutionData;
@@ -101,17 +102,21 @@ const InstalledSkillsView: React.FC<{ skills: InstalledSkill[] }> = ({ skills })
 };
 
 const ProjectUrlBanner: React.FC<{
-  projectUrl: string;
+  projectUrl?: string;
   previewPath?: string;
+  projectSlug?: string;
   taskId: string;
   previewEntryPath?: string;
   onOpenPreview?: (taskId: string, entryPath: string) => void;
-}> = ({ projectUrl, previewPath, taskId, previewEntryPath, onOpenPreview }) => {
+}> = ({ projectUrl, previewPath, projectSlug, taskId, previewEntryPath, onOpenPreview }) => {
   const [copied, setCopied] = useState(false);
+  const liveUrl = resolveProjectLiveUrl({ projectUrl, previewPath, projectSlug });
+
+  if (!liveUrl) return null;
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(projectUrl);
+      await navigator.clipboard.writeText(liveUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -127,13 +132,13 @@ const ProjectUrlBanner: React.FC<{
           className="text-[12px] text-[var(--claude-accent)] shrink-0"
         />
         <a
-          href={previewPath || projectUrl}
+          href={liveUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="text-xs font-mono text-[var(--claude-text)] hover:text-[var(--claude-accent)] truncate underline decoration-[var(--claude-border)] underline-offset-2"
-          title={projectUrl}
+          title={liveUrl}
         >
-          {projectUrl}
+          {liveUrl}
         </a>
       </div>
 
@@ -163,18 +168,16 @@ const ProjectUrlBanner: React.FC<{
           </button>
         )}
 
-        {previewPath && (
-          <a
-            href={previewPath}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-7 h-7 flex items-center justify-center rounded-lg border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors"
-            title="Buka halaman proyek di tab baru"
-            aria-label="Buka halaman proyek di tab baru"
-          >
-            <FontAwesomeIcon icon={faArrowUpRightFromSquare} className="text-[10.5px]" />
-          </a>
-        )}
+        <a
+          href={liveUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-7 h-7 flex items-center justify-center rounded-lg border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors"
+          title="Buka live preview di tab baru"
+          aria-label="Buka live preview di tab baru"
+        >
+          <FontAwesomeIcon icon={faArrowUpRightFromSquare} className="text-[10.5px]" />
+        </a>
       </div>
     </div>
   );
@@ -184,6 +187,7 @@ const WorkspaceFilesView: React.FC<{
   taskId: string;
   files: WorkspaceFileInfo[];
   previewEntryPath?: string;
+  projectSlug?: string;
   projectUrl?: string;
   previewPath?: string;
   onOpenFile: (taskId: string, file: WorkspaceFileInfo) => void;
@@ -192,12 +196,16 @@ const WorkspaceFilesView: React.FC<{
   taskId,
   files,
   previewEntryPath,
+  projectSlug,
   projectUrl,
   previewPath,
   onOpenFile,
   onOpenPreview,
 }) => {
   if (files.length === 0) return null;
+  const hasLiveUrl = Boolean(
+    resolveProjectLiveUrl({ projectUrl, previewPath, projectSlug })
+  );
 
   return (
     <div className="rounded-2xl bg-[var(--claude-surface)] border border-[var(--claude-border)] p-3.5 space-y-2.5">
@@ -210,7 +218,7 @@ const WorkspaceFilesView: React.FC<{
           <span>File Proyek ({files.length})</span>
         </div>
 
-        {!projectUrl && previewEntryPath && (
+        {!hasLiveUrl && previewEntryPath && (
           <button
             type="button"
             onClick={() => onOpenPreview(taskId, previewEntryPath)}
@@ -222,10 +230,11 @@ const WorkspaceFilesView: React.FC<{
         )}
       </div>
 
-      {projectUrl && (
+      {hasLiveUrl && (
         <ProjectUrlBanner
           projectUrl={projectUrl}
           previewPath={previewPath}
+          projectSlug={projectSlug}
           taskId={taskId}
           previewEntryPath={previewEntryPath}
           onOpenPreview={onOpenPreview}
@@ -325,10 +334,11 @@ const FinalReportView: React.FC<{
         {report.summary}
       </p>
 
-      {report.projectUrl && (
+      {(report.projectUrl || report.previewPath || report.projectSlug) && (
         <ProjectUrlBanner
           projectUrl={report.projectUrl}
           previewPath={report.previewPath}
+          projectSlug={report.projectSlug}
           taskId={taskId}
           previewEntryPath={previewEntryPath}
           onOpenPreview={onOpenPreview}
@@ -405,6 +415,7 @@ export const TaskAgentCards: React.FC<TaskAgentCardsProps> = ({
           taskId={taskData.taskId}
           files={taskData.workspaceFiles}
           previewEntryPath={taskData.previewEntryPath}
+          projectSlug={taskData.projectSlug}
           projectUrl={taskData.projectUrl}
           previewPath={taskData.previewPath}
           onOpenFile={onOpenWorkspaceFile}

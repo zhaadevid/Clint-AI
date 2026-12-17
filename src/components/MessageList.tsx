@@ -137,7 +137,6 @@ interface ThinkingBubbleProps {
   createdAt: number;
   thinkingDurationMs?: number;
   isMessageStreaming: boolean;
-  hasContent: boolean;
   isOpen: boolean;
   onToggle: () => void;
   readingFont: ReadingFont;
@@ -191,7 +190,6 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
   createdAt,
   thinkingDurationMs,
   isMessageStreaming,
-  hasContent,
   isOpen,
   onToggle,
   readingFont,
@@ -208,20 +206,17 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     .reverse()
     .find((a) => a.status === "running");
 
-  const isActivelyThinking =
-    isMessageStreaming && (Boolean(runningAct) || !hasContent);
+  const isActivelyWorking = isMessageStreaming;
 
   const [liveMs, setLiveMs] = useState<number>(() => {
-    if (typeof thinkingDurationMs === "number") return thinkingDurationMs;
+    if (!isActivelyWorking && typeof thinkingDurationMs === "number") {
+      return thinkingDurationMs;
+    }
     return Math.max(100, Date.now() - createdAt);
   });
 
   useEffect(() => {
-    if (typeof thinkingDurationMs === "number" && !runningAct) {
-      setLiveMs(thinkingDurationMs);
-      return;
-    }
-    if (!isActivelyThinking) {
+    if (!isActivelyWorking) {
       if (typeof thinkingDurationMs === "number") {
         setLiveMs(thinkingDurationMs);
       }
@@ -234,7 +229,7 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     tick();
     const interval = window.setInterval(tick, 100);
     return () => window.clearInterval(interval);
-  }, [createdAt, thinkingDurationMs, isActivelyThinking, runningAct]);
+  }, [createdAt, thinkingDurationMs, isActivelyWorking]);
 
   const elapsedSec = (Math.max(100, liveMs) / 1000).toFixed(1);
   const hasThoughtText = Boolean(thought && thought.trim().length > 0);
@@ -250,7 +245,7 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     : null;
 
   const hasDetails = hasThoughtText || hasActivities;
-  const canShowHeader = hasDetails || isActivelyThinking;
+  const canShowHeader = hasDetails || isActivelyWorking;
   const isBodyVisible = isOpen && hasDetails;
   const hasRealTimelineItems = conciseSteps.length > 0 || visibleActivities.length > 0;
 
@@ -270,27 +265,15 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
         }`}
       >
         <span className="flex items-center gap-2 min-w-0">
-          {runningAct ? (
-            <FontAwesomeIcon
-              icon={getActivityIcon(runningAct.kind)}
-              className={`text-[12px] shrink-0 text-[var(--claude-accent)] ${
-                isActivelyThinking ? "animate-pulse" : ""
-              }`}
-            />
-          ) : (
-            <TriDotLoader active={isActivelyThinking} />
-          )}
-          <span className="text-[12.5px] font-medium text-[var(--claude-text-muted)] group-hover/think:text-[var(--claude-text)] transition-colors tabular-nums truncate">
-            {isActivelyThinking
-              ? isTaskMode
-                ? "Berpikir"
-                : `Thinking ${elapsedSec}s`
-              : isTaskMode
-                ? `Berpikir · ${elapsedSec}s`
-                : `Thinking ${elapsedSec}s`}
+          <TriDotLoader active={isActivelyWorking} />
+          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--claude-text-muted)] group-hover/think:text-[var(--claude-text)] transition-colors tabular-nums min-w-0">
+            <span className={`shrink-0 ${isActivelyWorking ? "thinking-shimmer" : ""}`}>
+              Thinking
+            </span>
+            <span className="shrink-0 tabular-nums">{elapsedSec}s</span>
             {liveSearchNote && !isBodyVisible && (
-              <span className="font-normal text-[var(--claude-text-muted)]/85">
-                {" · "}
+              <span className="font-normal text-[var(--claude-text-muted)]/85 truncate">
+                {"· "}
                 {liveSearchNote}
               </span>
             )}
@@ -315,7 +298,7 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
             <div className="mt-1 ml-[5.5px] pl-3.5 border-l-2 border-[var(--claude-border)] space-y-2 py-0.5">
               {conciseSteps.map((step, idx) => {
                 const isLatestThought =
-                  isActivelyThinking &&
+                  isActivelyWorking &&
                   visibleActivities.length === 0 &&
                   idx === conciseSteps.length - 1;
                 return (
@@ -336,7 +319,7 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
               const isRunning = act.status === "running";
               const isLastActive =
                 isRunning ||
-                (isActivelyThinking && idx === visibleActivities.length - 1);
+                (isActivelyWorking && idx === visibleActivities.length - 1);
               const hasScreenshot =
                 typeof act.screenshot === "string" &&
                 act.screenshot.startsWith("data:image/");
@@ -439,13 +422,13 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
             {hasThoughtText ? (
               <SmoothStreamingContent
                 content={thought || ""}
-                isStreaming={isActivelyThinking}
+                isStreaming={isActivelyWorking}
                 readingFont={readingFont}
                 onOpenArtifact={onOpenArtifact}
                 variant="thinking"
               />
             ) : (
-              isActivelyThinking &&
+              isActivelyWorking &&
               !hasActivities && (
                 <p className="text-[12.5px] text-[var(--claude-text-muted)] leading-relaxed">
                   Menganalisis konteks dan menyusun penalaran...
@@ -625,7 +608,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                   }
                   if (e.key === "Escape") onCancelEdit();
                 }}
-                className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--claude-text)] focus:outline-none"
+                className="w-full resize-none bg-transparent text-[16px] sm:text-[15px] leading-relaxed text-[var(--claude-text)] focus:outline-none"
               />
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -749,7 +732,6 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               createdAt={msg.createdAt}
               thinkingDurationMs={msg.thinkingDurationMs}
               isMessageStreaming={Boolean(msg.isStreaming)}
-              hasContent={Boolean(msg.content)}
               isOpen={isThoughtOpen}
               onToggle={() => onToggleThought(msg.id)}
               readingFont={readingFont}

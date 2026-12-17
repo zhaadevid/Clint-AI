@@ -114,6 +114,7 @@ export function loadPreferences(): UserPreferences {
     const raw = localStorage.getItem(PREFERENCES_KEY);
     const parsed = raw ? (JSON.parse(raw) as Partial<UserPreferences>) : {};
     const merged: UserPreferences = { ...DEFAULT_PREFERENCES, ...parsed };
+    merged.callVoiceProvider = "voxcpm";
     if (typeof merged.memoryEnabled !== "boolean") {
       merged.memoryEnabled = true;
     }

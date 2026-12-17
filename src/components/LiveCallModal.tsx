@@ -10,23 +10,19 @@ import {
   PhoneOff,
   Play,
   RotateCcw,
-  Search,
   SendHorizontal,
-  Sparkles,
   Square,
   Trash2,
   Upload,
   Volume1,
   Volume2,
   X,
-  Zap,
 } from "lucide-react";
 import type {
   CallClonedVoice,
   CallEngine,
   CallPace,
   CallTranscriptEntry,
-  CallVoiceOption,
   CallVoiceProvider,
 } from "../types/chat";
 import SiriOrb from "./ui/siri-orb";
@@ -123,15 +119,6 @@ const ORB_SCALE_CLASSES = [
   "scale-[1.14]",
 ];
 
-const VOICE_AVATAR_TONES = [
-  "bg-[#F3DFD6] text-[#8E3F27] dark:bg-[#522D21] dark:text-[#F4C4B2]",
-  "bg-[#EFE6D5] text-[#6F5222] dark:bg-[#463B25] dark:text-[#E9D3A6]",
-  "bg-[#E8ECE7] text-[#35523D] dark:bg-[#293B2F] dark:text-[#BDD6C3]",
-  "bg-[#E7E9EF] text-[#364461] dark:bg-[#293040] dark:text-[#C1CBE0]",
-  "bg-[#EFE5EA] text-[#66394E] dark:bg-[#422835] dark:text-[#E3BCCF]",
-  "bg-[#ECE9E1] text-[#4E493E] dark:bg-[#3A3832] dark:text-[#D9D4C8]",
-];
-
 const PACE_OPTIONS: Array<{ id: CallPace; label: string }> = [
   { id: "relaxed", label: "Santai" },
   { id: "normal", label: "Normal" },
@@ -139,37 +126,182 @@ const PACE_OPTIONS: Array<{ id: CallPace; label: string }> = [
 ];
 
 const CFG_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: 1.6, label: "Natural" },
+  { value: 1.8, label: "Natural" },
   { value: 2.0, label: "Seimbang" },
-  { value: 2.4, label: "Tegas" },
+  { value: 2.3, label: "Tegas" },
 ];
 
-const STYLE_PRESET_CHIPS: Array<{ label: string; prompt: string }> = [
+interface VoxCpmVoicePreset {
+  id: string;
+  label: string;
+  gender: "female" | "male";
+  description: string;
+  fallbackVoiceId: string;
+  prompt: string;
+}
+
+const VOXCPM_VOICE_PRESETS: VoxCpmVoicePreset[] = [
   {
-    label: "Hangat",
-    prompt: "A warm, friendly young adult voice speaking naturally with gentle empathy and conversational warmth",
+    id: "hangat-wanita",
+    label: "Hangat & Ramah",
+    gender: "female",
+    description: "Lembut, natural, cocok untuk obrolan santai",
+    fallbackVoiceId: "gadis",
+    prompt:
+      "A warm, friendly young Indonesian woman with a gentle, clear voice, smiling subtly, speaking naturally at a steady conversational pace with crisp pronunciation",
   },
   {
-    label: "Ceria",
-    prompt: "A bright, cheerful, expressive young voice speaking with upbeat energy and a smiling tone",
+    id: "akrab-wanita",
+    label: "Akrab & Santai",
+    gender: "female",
+    description: "Kasual dan dekat seperti teman sendiri",
+    fallbackVoiceId: "gadis",
+    prompt:
+      "A relaxed, approachable young Indonesian woman in her mid-twenties, casual everyday voice like a close friend, smooth natural intonation and clear diction",
   },
   {
-    label: "Lembut",
-    prompt: "A soft, soothing, gentle voice speaking slowly and warmly like a caring close friend",
+    id: "lembut-wanita",
+    label: "Lembut & Empatik",
+    gender: "female",
+    description: "Halus, menenangkan, penuh perhatian",
+    fallbackVoiceId: "nadia",
+    prompt:
+      "A soft-spoken, soothing young Indonesian woman with a warm airy voice, calm and caring tone, gentle pacing with clear articulation",
   },
   {
-    label: "Tenang",
-    prompt: "A calm, steady, reassuring adult voice with clear articulation and composed pacing",
+    id: "ceria-wanita",
+    label: "Ceria & Lincah",
+    gender: "female",
+    description: "Cerah, bersemangat, ekspresif dan ramah",
+    fallbackVoiceId: "salsa",
+    prompt:
+      "A bright, cheerful young Indonesian woman with lively natural energy, warm smiling tone, expressive everyday intonation and clear pronunciation",
   },
   {
-    label: "Penyiar",
-    prompt: "A crisp, confident, polished broadcast host voice with rich clarity and engaging intonation",
+    id: "tenang-wanita",
+    label: "Tenang & Dewasa",
+    gender: "female",
+    description: "Stabil, lembut, meyakinkan dan rapi",
+    fallbackVoiceId: "nadia",
+    prompt:
+      "A calm, composed adult Indonesian woman in her early thirties, smooth warm mid-low voice, steady reassuring pace and articulate pronunciation",
   },
   {
-    label: "Akrab",
-    prompt: "A relaxed, casual, approachable everyday conversational voice with natural phrasing",
+    id: "penyiar-wanita",
+    label: "Penyiar & Elegan",
+    gender: "female",
+    description: "Jernih, mantap, seperti pembawa podcast",
+    fallbackVoiceId: "gadis",
+    prompt:
+      "A poised, articulate adult Indonesian female podcast host, rich clear studio voice, refined engaging intonation and crisp natural cadence",
+  },
+  {
+    id: "hangat-pria",
+    label: "Hangat & Akrab",
+    gender: "male",
+    description: "Ramah, santai, mengalir seperti sahabat",
+    fallbackVoiceId: "ardi",
+    prompt:
+      "A warm, friendly young Indonesian man in his late twenties, relaxed natural voice like a close friend, smooth tone and clear steady pronunciation",
+  },
+  {
+    id: "tenang-pria",
+    label: "Tenang & Jelas",
+    gender: "male",
+    description: "Stabil, jelas, nyaman untuk berdiskusi",
+    fallbackVoiceId: "ardi",
+    prompt:
+      "A calm, reassuring adult Indonesian man with a balanced warm voice, steady composed pace, thoughtful tone and crisp clear diction",
+  },
+  {
+    id: "dalam-pria",
+    label: "Dalam & Santai",
+    gender: "male",
+    description: "Berat, kalem, ritme bicara tidak terburu-buru",
+    fallbackVoiceId: "raka",
+    prompt:
+      "A deep, mellow adult Indonesian man in his thirties, relaxed resonant baritone voice, unhurried conversational rhythm and clear articulation",
+  },
+  {
+    id: "ceria-pria",
+    label: "Ceria & Antusias",
+    gender: "male",
+    description: "Lincah, positif, ringan dan akrab",
+    fallbackVoiceId: "dimas",
+    prompt:
+      "An upbeat, enthusiastic young Indonesian man, bright friendly tone with warm natural energy, lively yet clear everyday speech",
+  },
+  {
+    id: "lembut-pria",
+    label: "Lembut & Kalem",
+    gender: "male",
+    description: "Pelan, sabar, menenangkan dan jernih",
+    fallbackVoiceId: "raka",
+    prompt:
+      "A gentle, soft-spoken young Indonesian man with a smooth soothing voice, patient warm tone, unhurried natural pacing and clear speech",
+  },
+  {
+    id: "penyiar-pria",
+    label: "Penyiar & Karismatik",
+    gender: "male",
+    description: "Berwibawa, ekspresif, tajam seperti podcast",
+    fallbackVoiceId: "ardi",
+    prompt:
+      "A confident, charismatic adult Indonesian male podcast host, rich smooth resonant voice, engaging expressive cadence and crisp studio clarity",
   },
 ];
+
+const FEMALE_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => p.gender === "female");
+const MALE_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => p.gender === "male");
+const DEFAULT_VOXCPM_PRESET = VOXCPM_VOICE_PRESETS[0];
+
+const LEGACY_STYLE_TO_PRESET_ID: Record<string, string> = {
+  "a warm, friendly young adult voice speaking naturally with gentle empathy and conversational warmth":
+    "hangat-wanita",
+  "a bright, cheerful, expressive young voice speaking with upbeat energy and a smiling tone":
+    "ceria-wanita",
+  "a soft, soothing, gentle voice speaking slowly and warmly like a caring close friend":
+    "lembut-wanita",
+  "a calm, steady, reassuring adult voice with clear articulation and composed pacing":
+    "tenang-pria",
+  "a crisp, confident, polished broadcast host voice with rich clarity and engaging intonation":
+    "penyiar-pria",
+  "a relaxed, casual, approachable everyday conversational voice with natural phrasing":
+    "akrab-wanita",
+};
+
+function resolveInitialCustomStyle(raw?: string): string {
+  const clean = (raw || "").replace(/[\r\n]+/g, " ").trim();
+  if (!clean) return DEFAULT_VOXCPM_PRESET.prompt;
+  const legacyId = LEGACY_STYLE_TO_PRESET_ID[clean.toLowerCase()];
+  if (legacyId) {
+    return (
+      VOXCPM_VOICE_PRESETS.find((p) => p.id === legacyId)?.prompt ||
+      DEFAULT_VOXCPM_PRESET.prompt
+    );
+  }
+  return clean;
+}
+
+function findPresetByPrompt(prompt: string): VoxCpmVoicePreset | null {
+  const normalized = prompt.replace(/[\r\n]+/g, " ").trim();
+  if (!normalized) return null;
+  return VOXCPM_VOICE_PRESETS.find((p) => p.prompt === normalized) || null;
+}
+
+function normalizeCfgOption(raw?: number): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 2.0;
+  let best = CFG_OPTIONS[1].value;
+  let bestDist = Infinity;
+  for (const opt of CFG_OPTIONS) {
+    const dist = Math.abs(opt.value - raw);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = opt.value;
+    }
+  }
+  return best;
+}
 
 const MAX_CLONE_FILE_BYTES = 3.2 * 1024 * 1024;
 const AUDIO_EXT_MIME: Record<string, string> = {
@@ -201,27 +333,6 @@ function readFileAsBase64(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
-
-const FALLBACK_VOICES: CallVoiceOption[] = [
-  {
-    id: "gadis",
-    name: "Gadis",
-    gender: "female",
-    tone: "Hangat & Ramah",
-    accent: "Indonesia",
-    sampleText: "Halo! Gimana kabarmu hari ini? ... Cerita aja, aku siap dengerin.",
-    isNativeId: true,
-  },
-  {
-    id: "ardi",
-    name: "Ardi",
-    gender: "male",
-    tone: "Tenang & Jelas",
-    accent: "Indonesia",
-    sampleText: "Halo, ada yang lagi mau kita obrolin atau kerjain bareng hari ini?",
-    isNativeId: true,
-  },
-];
 
 function makeEntryId(): string {
   return `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -262,13 +373,12 @@ function mergeFinalUtterances(parts: string[]): string {
 interface QueuedSegment {
   text: string;
   pauseMs: number;
-  audioPromise: Promise<ArrayBuffer | null>;
+  audioPromise?: Promise<ArrayBuffer | null>;
 }
 
 export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   initialVoiceId,
   initialPace,
-  initialVoiceProvider,
   initialCustomStyle,
   initialCfgValue,
   initialDenoise,
@@ -286,21 +396,24 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   onChangeVoiceSettings,
   onClose,
 }) => {
+  const initialStyle = useMemo(
+    () => resolveInitialCustomStyle(initialCustomStyle),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const initialMatchedPreset = useMemo(() => findPresetByPrompt(initialStyle), [initialStyle]);
+
   const [phase, setPhase] = useState<CallPhase>("connecting");
   const [engine, setEngine] = useState<CallEngine>("neural");
-  const [voices, setVoices] = useState<CallVoiceOption[]>(FALLBACK_VOICES);
-  const [supportsDynamicVoices, setSupportsDynamicVoices] = useState(false);
   const [voxcpmEnabled, setVoxcpmEnabled] = useState(true);
-  const [selectedVoiceId, setSelectedVoiceId] = useState(initialVoiceId || "gadis");
+  const [selectedVoiceId, setSelectedVoiceId] = useState(
+    initialMatchedPreset?.fallbackVoiceId || initialVoiceId || DEFAULT_VOXCPM_PRESET.fallbackVoiceId
+  );
   const [pace, setPace] = useState<CallPace>(initialPace || "normal");
-  const [voiceProvider, setVoiceProvider] = useState<CallVoiceProvider>(
-    initialVoiceProvider || "voxcpm"
-  );
-  const [customStyle, setCustomStyle] = useState((initialCustomStyle || "").trim());
-  const [customStyleDraft, setCustomStyleDraft] = useState((initialCustomStyle || "").trim());
-  const [cfgValue, setCfgValue] = useState<number>(
-    typeof initialCfgValue === "number" && Number.isFinite(initialCfgValue) ? initialCfgValue : 2.0
-  );
+  const [voiceProvider, setVoiceProvider] = useState<CallVoiceProvider>("voxcpm");
+  const [customStyle, setCustomStyle] = useState(initialStyle);
+  const [customStyleDraft, setCustomStyleDraft] = useState(initialStyle);
+  const [cfgValue, setCfgValue] = useState<number>(() => normalizeCfgOption(initialCfgValue));
   const [denoise, setDenoise] = useState<boolean>(Boolean(initialDenoise));
   const [clonedVoice, setClonedVoice] = useState<CallClonedVoice | null>(null);
   const [isMuted, setIsMuted] = useState(false);
@@ -312,12 +425,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     Array(CALL_BAR_COUNT).fill(1)
   );
 
-  // Voice picker sheet state
+  // Voice settings sheet state
   const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
-  const [voiceSheetTab, setVoiceSheetTab] = useState<"presets" | "custom">("presets");
-  const [voiceGenderFilter, setVoiceGenderFilter] = useState<"all" | "female" | "male">("all");
-  const [voiceSearch, setVoiceSearch] = useState("");
-  const [isLoadingVoices, setIsLoadingVoices] = useState(false);
+  const [isPresetDropdownOpen, setIsPresetDropdownOpen] = useState(false);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [isUploadingClone, setIsUploadingClone] = useState(false);
@@ -341,7 +451,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   const mutedRef = useRef(false);
   const speakerOnRef = useRef(true);
   const voiceSheetOpenRef = useRef(false);
-  const voicesRef = useRef<CallVoiceOption[]>(voices);
+  const presetDropdownOpenRef = useRef(false);
   const transcriptRef = useRef<CallTranscriptEntry[]>([]);
   const sessionHistoryRef = useRef<Array<{ role: "user" | "assistant"; content: string }>>(
     initialHistory.slice(-10)
@@ -356,6 +466,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   const outputCtxRef = useRef<AudioContext | null>(preUnlockedAudioCtx);
   const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const outputPresenceRef = useRef<BiquadFilterNode | null>(null);
+  const outputAirRef = useRef<BiquadFilterNode | null>(null);
   const outputCompressorRef = useRef<DynamicsCompressorNode | null>(null);
   const outputGainRef = useRef<GainNode | null>(null);
   const outputFreqRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -435,41 +546,68 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   }, [voiceSheetOpen]);
 
   useEffect(() => {
-    voicesRef.current = voices;
-  }, [voices]);
+    presetDropdownOpenRef.current = isPresetDropdownOpen;
+  }, [isPresetDropdownOpen]);
 
-  const activeVoice = useMemo(
-    () =>
-      voices.find((v) => v.id === selectedVoiceId) ||
-      voices[0] ||
-      FALLBACK_VOICES[0],
-    [voices, selectedVoiceId]
-  );
+  // Persist upgraded legacy voice prompts and normalized CFG once on mount
+  useEffect(() => {
+    const rawSaved = (initialCustomStyle || "").replace(/[\r\n]+/g, " ").trim();
+    const patch: {
+      callCustomStyle?: string;
+      callCfgValue?: number;
+      callVoiceProvider?: CallVoiceProvider;
+    } = {};
+    if (rawSaved !== initialStyle) {
+      patch.callCustomStyle = initialStyle;
+    }
+    const normalizedCfg = normalizeCfgOption(initialCfgValue);
+    if (typeof initialCfgValue === "number" && Math.abs(initialCfgValue - normalizedCfg) > 0.01) {
+      patch.callCfgValue = normalizedCfg;
+    }
+    if (Object.keys(patch).length > 0) {
+      patch.callVoiceProvider = "voxcpm";
+      onChangeVoiceSettings?.(patch);
+    }
+    if (initialMatchedPreset && initialMatchedPreset.fallbackVoiceId !== initialVoiceId) {
+      onChangeVoice(initialMatchedPreset.fallbackVoiceId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const activePreset = useMemo(() => findPresetByPrompt(customStyle), [customStyle]);
+  const draftPreset = useMemo(() => findPresetByPrompt(customStyleDraft), [customStyleDraft]);
 
   const applySpeakerProfile = useCallback((ctx: AudioContext, boosted: boolean) => {
     const now = ctx.currentTime;
     const presence = outputPresenceRef.current;
+    const air = outputAirRef.current;
     const compressor = outputCompressorRef.current;
     const gain = outputGainRef.current;
     if (presence) {
-      presence.gain.setTargetAtTime(boosted ? 5.0 : 0, now, 0.03);
+      presence.gain.setTargetAtTime(boosted ? 2.2 : 0, now, 0.03);
     }
-    if (compressor) {
-      compressor.threshold.setTargetAtTime(boosted ? -20 : -12, now, 0.03);
-      compressor.ratio.setTargetAtTime(boosted ? 3.8 : 1.5, now, 0.03);
+    if (air) {
+      air.gain.setTargetAtTime(boosted ? 1.2 : 0, now, 0.03);
     }
     if (gain) {
-      gain.gain.setTargetAtTime(boosted ? 1.85 : 0.72, now, 0.03);
+      gain.gain.setTargetAtTime(boosted ? 1.32 : 0.88, now, 0.03);
+    }
+    if (compressor) {
+      // Protective soft limiter sits AFTER gain so boosted speech stays clear without clipping
+      compressor.threshold.setTargetAtTime(boosted ? -4 : -2, now, 0.03);
+      compressor.ratio.setTargetAtTime(boosted ? 10 : 4, now, 0.03);
     }
   }, []);
 
   const ensureOutputGraph = useCallback(async (): Promise<AudioContext | null> => {
     let ctx = outputCtxRef.current;
     if (!ctx || ctx.state === "closed") {
-      ctx = createUnlockedAudioContext(24000);
+      // Native device sample rate (typically 48kHz) preserves full VoxCPM 2 audio clarity
+      ctx = createUnlockedAudioContext();
       outputCtxRef.current = ctx;
       outputAnalyserRef.current = null;
       outputPresenceRef.current = null;
+      outputAirRef.current = null;
       outputCompressorRef.current = null;
       outputGainRef.current = null;
       outputFreqRef.current = null;
@@ -483,31 +621,37 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.78;
 
-      // Vocal clarity chain: remove low rumble, lift speech presence, softly level peaks
+      // Clean vocal clarity chain: trim sub-rumble, lift natural presence & air, limit peaks safely
       const highpass = ctx.createBiquadFilter();
       highpass.type = "highpass";
-      highpass.frequency.value = 85;
+      highpass.frequency.value = 75;
 
       const presence = ctx.createBiquadFilter();
       presence.type = "peaking";
-      presence.frequency.value = 2800;
-      presence.Q.value = 1.0;
+      presence.frequency.value = 2900;
+      presence.Q.value = 0.9;
 
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.knee.value = 18;
-      compressor.attack.value = 0.005;
-      compressor.release.value = 0.18;
+      const air = ctx.createBiquadFilter();
+      air.type = "highshelf";
+      air.frequency.value = 8500;
 
       const gain = ctx.createGain();
 
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.knee.value = 8;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.12;
+
       analyser.connect(highpass);
       highpass.connect(presence);
-      presence.connect(compressor);
-      compressor.connect(gain);
-      gain.connect(ctx.destination);
+      presence.connect(air);
+      air.connect(gain);
+      gain.connect(compressor);
+      compressor.connect(ctx.destination);
 
       outputAnalyserRef.current = analyser;
       outputPresenceRef.current = presence;
+      outputAirRef.current = air;
       outputCompressorRef.current = compressor;
       outputGainRef.current = gain;
       outputFreqRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
@@ -631,10 +775,16 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             promptText: activeClone?.transcript || undefined,
             usePromptText: Boolean(activeClone?.usePromptText),
             cfgValue: cfgValueRef.current,
-            denoise: denoiseRef.current,
+            denoise: Boolean(activeClone && denoiseRef.current),
+            anchor: true,
           }),
           signal,
         });
+        if (res.status === 410 && activeClone && clonedVoiceRef.current?.cloneId === activeClone.cloneId) {
+          clonedVoiceRef.current = null;
+          if (mountedRef.current) setClonedVoice(null);
+          return null;
+        }
         if (!res.ok) return null;
         const buf = await res.arrayBuffer();
         return buf.byteLength > 256 ? buf : null;
@@ -667,6 +817,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     async (
       queue: QueuedSegment[],
       isStreamDone: () => boolean,
+      pumpNextTts: (upToIndex: number) => void,
       myTurnSeq: number,
       signal: AbortSignal
     ) => {
@@ -683,13 +834,19 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           continue;
         }
 
-        const item = queue[cursor++];
-        const audioBufRaw = await item.audioPromise;
+        const itemIdx = cursor++;
+        pumpNextTts(itemIdx);
+        const item = queue[itemIdx];
+        const audioBufRaw = item.audioPromise ? await item.audioPromise : null;
         if (signal.aborted || closedRef.current || turnSeqRef.current !== myTurnSeq) {
           return;
         }
 
-        const jitter = Math.round((Math.random() - 0.5) * 70);
+        // Start fetching the next segment only AFTER the current one finished so VoxCPM 2
+        // runs 1 request at a time and always reuses the anchored voice timbre.
+        pumpNextTts(itemIdx + 1);
+
+        const jitter = Math.round((Math.random() - 0.5) * 60);
         const pauseSec = Math.max(0.08, (item.pauseMs + jitter) / 1000);
 
         if (audioBufRaw && ctx && analyser) {
@@ -731,8 +888,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           startedSpeaking = true;
           setPhaseSync("speaking");
         }
-        const currentGender =
-          voicesRef.current.find((v) => v.id === voiceIdRef.current)?.gender || "female";
+        const matched = findPresetByPrompt(customStyleRef.current);
+        const currentGender: "female" | "male" =
+          matched?.gender ||
+          (["ardi", "raka", "dimas"].includes(voiceIdRef.current) ? "male" : "female");
         await speakBrowserFallback(item.text, currentGender, paceRef.current, signal);
         if (signal.aborted || closedRef.current || turnSeqRef.current !== myTurnSeq) {
           return;
@@ -795,9 +954,34 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       const queue: QueuedSegment[] = [];
       let streamDone = false;
       let fullReply = "";
+      let nextFetchIndex = 0;
+      let ttsInFlight = false;
+      let allowedFetchIndex = 0;
+
+      const pumpNextTts = (upToIndex?: number) => {
+        if (typeof upToIndex === "number" && upToIndex > allowedFetchIndex) {
+          allowedFetchIndex = upToIndex;
+        }
+        if (ttsInFlight || controller.signal.aborted || closedRef.current || turnSeqRef.current !== mySeq) {
+          return;
+        }
+        if (nextFetchIndex >= queue.length || nextFetchIndex > allowedFetchIndex) {
+          return;
+        }
+        const idx = nextFetchIndex++;
+        const seg = queue[idx];
+        if (!seg || seg.audioPromise) return;
+        ttsInFlight = true;
+        seg.audioPromise = fetchTtsAudio(seg.text, controller.signal).finally(() => {
+          ttsInFlight = false;
+          pumpNextTts();
+        });
+      };
+
       const playbackPromise = playQueuedSegments(
         queue,
         () => streamDone,
+        pumpNextTts,
         mySeq,
         controller.signal
       );
@@ -821,6 +1005,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             pastChats,
             voiceId: voiceIdRef.current,
             pace: paceRef.current,
+            provider: voiceProviderRef.current,
           }),
           signal: controller.signal,
         });
@@ -858,14 +1043,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
               }
               if (evt.type === "segment" && evt.text) {
                 const segText = evt.text;
-                const pauseMs = typeof evt.pauseMs === "number" ? evt.pauseMs : 300;
+                const pauseMs = typeof evt.pauseMs === "number" ? evt.pauseMs : 280;
                 fullReply = fullReply ? `${fullReply} ${segText}` : segText;
-                // Eagerly prefetch audio while earlier segments are playing
-                queue.push({
-                  text: segText,
-                  pauseMs,
-                  audioPromise: fetchTtsAudio(segText, controller.signal),
-                });
+                queue.push({ text: segText, pauseMs });
+                pumpNextTts();
               } else if (evt.type === "done" && evt.fullText) {
                 fullReply = evt.fullText;
               }
@@ -1522,9 +1703,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           engine?: CallEngine;
           available?: boolean;
           voxcpmEnabled?: boolean;
-          supportsDynamicVoices?: boolean;
-          defaultVoiceId?: string;
-          voices?: CallVoiceOption[];
         };
         if (cfg.available === false) {
           setErrorMsg("Layanan panggilan suara belum aktif.");
@@ -1537,11 +1715,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           voiceProviderRef.current = "fast";
         } else {
           setVoxcpmEnabled(true);
+          setVoiceProvider("voxcpm");
+          voiceProviderRef.current = "voxcpm";
         }
-        if (Array.isArray(cfg.voices) && cfg.voices.length > 0) {
-          setVoices(cfg.voices);
-        }
-        setSupportsDynamicVoices(Boolean(cfg.supportsDynamicVoices));
         fetchedEngine = cfg.engine === "gemini-live" ? "gemini-live" : "neural";
       }
     } catch {
@@ -1724,54 +1900,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     };
   }, []);
 
-  // Load dynamic Gemini voices when picker opens and user filters
-  useEffect(() => {
-    if (!voiceSheetOpen || !supportsDynamicVoices) return;
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setIsLoadingVoices(true);
-      try {
-        const params = new URLSearchParams();
-        if (voiceSearch.trim()) params.set("search", voiceSearch.trim());
-        if (voiceGenderFilter !== "all") params.set("gender", voiceGenderFilter);
-        const res = await fetch(`/api/call/voices?${params.toString()}`);
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as { voices?: CallVoiceOption[] };
-        if (Array.isArray(data.voices) && data.voices.length > 0 && !cancelled) {
-          setVoices((prev) => {
-            const selected = prev.find((v) => v.id === voiceIdRef.current);
-            const list = data.voices!;
-            if (selected && !list.some((v) => v.id === selected.id)) {
-              return [selected, ...list];
-            }
-            return list;
-          });
-        }
-      } catch {
-        // Ignore transient search errors
-      } finally {
-        if (!cancelled) setIsLoadingVoices(false);
-      }
-    }, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [voiceSheetOpen, supportsDynamicVoices, voiceSearch, voiceGenderFilter]);
-
-  const filteredVoices = useMemo(() => {
-    const q = voiceSearch.trim().toLowerCase();
-    return voices.filter((v) => {
-      if (voiceGenderFilter !== "all" && v.gender !== voiceGenderFilter) return false;
-      if (!q) return true;
-      return (
-        v.name.toLowerCase().includes(q) ||
-        v.tone.toLowerCase().includes(q) ||
-        v.accent.toLowerCase().includes(q)
-      );
-    });
-  }, [voices, voiceGenderFilter, voiceSearch]);
-
   const handleHangUp = useCallback(() => {
     if (closedRef.current) return;
     flushLiveTranscripts();
@@ -1787,7 +1915,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     let exitCtx = outputCtxRef.current;
     outputCtxRef.current = null;
     if (!exitCtx || exitCtx.state === "closed") {
-      exitCtx = createUnlockedAudioContext(24000);
+      exitCtx = createUnlockedAudioContext();
     }
     playSoftChime(exitCtx, "end");
     closeAudioContextAfter(exitCtx, 850);
@@ -1882,6 +2010,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
   const closeVoiceSheet = useCallback(() => {
     stopPreview();
+    setIsPresetDropdownOpen(false);
     setVoiceSheetOpen(false);
     if (
       engineRef.current === "neural" &&
@@ -1899,27 +2028,30 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     }).catch(() => undefined);
   }, []);
 
-  const handleSelectVoice = async (voice: CallVoiceOption) => {
-    const changed =
-      voice.id !== voiceIdRef.current ||
-      Boolean(customStyleRef.current) ||
-      Boolean(clonedVoiceRef.current);
-    setSelectedVoiceId(voice.id);
-    voiceIdRef.current = voice.id;
-    onChangeVoice(voice.id);
+  const handleSelectPreset = async (preset: VoxCpmVoicePreset) => {
+    stopPreview();
+    setIsPresetDropdownOpen(false);
+    setCustomStyleDraft(preset.prompt);
+    setCloneError(null);
 
-    if (clonedVoiceRef.current) {
-      releaseStoredClone(clonedVoiceRef.current.cloneId);
-      setClonedVoice(null);
-      clonedVoiceRef.current = null;
-    }
-    if (customStyleRef.current) {
-      setCustomStyle("");
-      customStyleRef.current = "";
-      onChangeVoiceSettings?.({ callCustomStyle: "" });
+    const voiceChanged = preset.fallbackVoiceId !== voiceIdRef.current;
+    setSelectedVoiceId(preset.fallbackVoiceId);
+    voiceIdRef.current = preset.fallbackVoiceId;
+    onChangeVoice(preset.fallbackVoiceId);
+
+    // Apply immediately when no cloned reference audio is active; if a clone is active,
+    // wait for "Terapkan" so browsing presets never discards the uploaded clone accidentally.
+    if (!clonedVoiceRef.current) {
+      setCustomStyle(preset.prompt);
+      customStyleRef.current = preset.prompt;
+      onChangeVoiceSettings?.({
+        callCustomStyle: preset.prompt,
+        callVoiceProvider: "voxcpm",
+      });
+      showTemporaryFeedback(`Suara "${preset.label}" aktif.`);
     }
 
-    if (changed && engineRef.current === "gemini-live" && micStreamRef.current && !closedRef.current) {
+    if (voiceChanged && engineRef.current === "gemini-live" && micStreamRef.current && !closedRef.current) {
       flushLiveTranscripts();
       await connectGeminiLive(micStreamRef.current, true);
     }
@@ -1935,14 +2067,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       flushLiveTranscripts();
       await connectGeminiLive(micStreamRef.current, true);
     }
-  };
-
-  const handleChangeProvider = (next: CallVoiceProvider) => {
-    if (next === "voxcpm" && !voxcpmEnabled) return;
-    stopPreview();
-    setVoiceProvider(next);
-    voiceProviderRef.current = next;
-    onChangeVoiceSettings?.({ callVoiceProvider: next });
   };
 
   const handleChangeCfg = (next: number) => {
@@ -1998,6 +2122,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         if (!controller.signal.aborted && onFailure) onFailure(status);
         return;
       }
+      const actualProvider = res.headers.get("X-Call-TTS-Provider");
+      if (payload.provider === "voxcpm" && actualProvider && actualProvider !== "voxcpm") {
+        showTemporaryFeedback("Server VoxCPM 2 sedang sibuk, memutar suara cadangan sementara.");
+      }
       const raw = await res.arrayBuffer();
       if (!ctx || !analyser || controller.signal.aborted || closedRef.current) {
         stopPreview();
@@ -2036,32 +2164,21 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     }
   };
 
-  const handlePreviewVoice = async (e: React.MouseEvent, voice: CallVoiceOption) => {
-    e.stopPropagation();
-    await playTtsPreview(voice.id, {
-      voiceId: voice.id,
-      pace: paceRef.current,
-      preview: true,
-      provider: voiceProviderRef.current,
-      cfgValue: cfgValueRef.current,
-      denoise: denoiseRef.current,
-    });
-  };
-
   const handlePreviewCustomStyle = async () => {
     const clean = customStyleDraft.replace(/[\r\n]+/g, " ").trim().slice(0, 320);
     if (!clean || !voxcpmEnabled) return;
     setCloneError(null);
+    const matched = findPresetByPrompt(clean);
     await playTtsPreview(
       "__custom__",
       {
-        voiceId: voiceIdRef.current,
+        voiceId: matched?.fallbackVoiceId || voiceIdRef.current,
         pace: paceRef.current,
         preview: true,
         provider: "voxcpm",
         customStyle: clean,
         cfgValue: cfgValueRef.current,
-        denoise: denoiseRef.current,
+        denoise: false,
       },
       () => {
         showTemporaryFeedback("Gagal memutar contoh gaya suara. Coba lagi sebentar.");
@@ -2077,26 +2194,42 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       setClonedVoice(null);
       clonedVoiceRef.current = null;
     }
+    const matched = findPresetByPrompt(clean);
+    if (matched) {
+      setSelectedVoiceId(matched.fallbackVoiceId);
+      voiceIdRef.current = matched.fallbackVoiceId;
+      onChangeVoice(matched.fallbackVoiceId);
+    }
     setCustomStyleDraft(clean);
     setCustomStyle(clean);
     customStyleRef.current = clean;
     setVoiceProvider("voxcpm");
     voiceProviderRef.current = "voxcpm";
+    setIsPresetDropdownOpen(false);
     setCloneError(null);
     onChangeVoiceSettings?.({
       callCustomStyle: clean,
       callVoiceProvider: "voxcpm",
     });
-    showTemporaryFeedback("Gaya suara kustom aktif untuk panggilan.");
+    showTemporaryFeedback(
+      matched ? `Suara "${matched.label}" aktif.` : "Desain suara kustom aktif untuk panggilan."
+    );
   };
 
   const handleClearCustomStyle = () => {
     stopPreview();
-    setCustomStyleDraft("");
-    setCustomStyle("");
-    customStyleRef.current = "";
-    onChangeVoiceSettings?.({ callCustomStyle: "" });
-    showTemporaryFeedback("Kembali ke suara pilihan.");
+    setIsPresetDropdownOpen(false);
+    setCustomStyleDraft(DEFAULT_VOXCPM_PRESET.prompt);
+    setCustomStyle(DEFAULT_VOXCPM_PRESET.prompt);
+    customStyleRef.current = DEFAULT_VOXCPM_PRESET.prompt;
+    setSelectedVoiceId(DEFAULT_VOXCPM_PRESET.fallbackVoiceId);
+    voiceIdRef.current = DEFAULT_VOXCPM_PRESET.fallbackVoiceId;
+    onChangeVoice(DEFAULT_VOXCPM_PRESET.fallbackVoiceId);
+    onChangeVoiceSettings?.({
+      callCustomStyle: DEFAULT_VOXCPM_PRESET.prompt,
+      callVoiceProvider: "voxcpm",
+    });
+    showTemporaryFeedback(`Dikembalikan ke "${DEFAULT_VOXCPM_PRESET.label}".`);
   };
 
   const handleUploadCloneFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2150,7 +2283,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         cloneId: data.cloneId,
         name: (data.name || "Suara Kloning").trim(),
         transcript,
-        usePromptText: Boolean(transcript),
+        // Keep transcript-guided mode opt-in so inaccurate auto-ASR never distorts Indonesian clones
+        usePromptText: false,
       };
       setClonedVoice(saved);
       clonedVoiceRef.current = saved;
@@ -2207,12 +2341,17 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     showTemporaryFeedback("Suara kloning dihapus.");
   };
 
-  // Close picker on Escape (keep active call safe from accidental Escape hangup)
+  // Close dropdown or picker on Escape (keep active call safe from accidental Escape hangup)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && voiceSheetOpenRef.current) {
-        e.preventDefault();
-        closeVoiceSheet();
+      if (e.key === "Escape") {
+        if (presetDropdownOpenRef.current) {
+          e.preventDefault();
+          setIsPresetDropdownOpen(false);
+        } else if (voiceSheetOpenRef.current) {
+          e.preventDefault();
+          closeVoiceSheet();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -2272,15 +2411,14 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
               ? 11
               : 20;
 
-  const isUsingVoxCpmCustom =
-    voiceProvider === "voxcpm" && (Boolean(clonedVoice) || Boolean(customStyle));
-  const activeDisplayName =
-    voiceProvider === "voxcpm" && clonedVoice
-      ? clonedVoice.name
-      : voiceProvider === "voxcpm" && customStyle
-        ? "Suara Kustom"
-        : activeVoice.name;
+  const activeDisplayName = clonedVoice
+    ? clonedVoice.name
+    : activePreset
+      ? activePreset.label
+      : "Suara Kustom";
   const trimmedDraftStyle = customStyleDraft.replace(/[\r\n]+/g, " ").trim();
+  const hasUnsavedStyleDraft =
+    Boolean(trimmedDraftStyle) && (trimmedDraftStyle !== customStyle || Boolean(clonedVoice));
   const isCustomPreviewing = previewingVoiceId === "__custom__";
   const isCustomPreviewLoading = previewLoadingId === "__custom__";
   const isClonePreviewing = previewingVoiceId === "__clone__";
@@ -2290,7 +2428,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
   return createPortal(
     <div
-      className="animate-call-overlay fixed inset-0 h-dvh w-full overflow-hidden z-[60] flex flex-col bg-[var(--claude-bg)] text-[var(--claude-text)] bg-[radial-gradient(circle_at_50%_42%,rgba(192,152,245,0.16),rgba(130,210,235,0.06)_36%,transparent_64%)]"
+      className="animate-call-overlay fixed left-0 right-0 top-[var(--app-vv-top,0px)] h-[var(--app-vv-height,100dvh)] w-full overflow-hidden z-[60] flex flex-col bg-[var(--claude-bg)] text-[var(--claude-text)] bg-[radial-gradient(circle_at_50%_42%,rgba(192,152,245,0.16),rgba(130,210,235,0.06)_36%,transparent_64%)]"
       role="dialog"
       aria-modal="true"
       aria-label="Panggilan suara live"
@@ -2303,11 +2441,23 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           className="min-w-0 max-w-[240px] inline-flex items-center gap-2 h-10 pl-3 pr-3.5 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[13px] sm:text-[13.5px] font-medium text-[var(--claude-text)] shadow-[0_1px_4px_rgba(0,0,0,0.04)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
           aria-label="Ganti suara AI"
         >
-          {isUsingVoxCpmCustom ? (
-            <Sparkles className="w-3.5 h-3.5 text-[var(--claude-accent)] shrink-0" />
-          ) : (
-            <span className="w-2 h-2 rounded-full bg-[var(--claude-accent)] shrink-0" />
-          )}
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="w-4 h-4 text-[var(--claude-accent)] shrink-0"
+          >
+            <path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384" />
+            <path d="M14.396 4.171h7.171" />
+            <path d="M17.343 8.17h4.224" />
+          </svg>
           <span className="truncate">{activeDisplayName}</span>
           <ChevronDown className="w-3.5 h-3.5 text-[var(--claude-text-muted)] shrink-0" />
         </button>
@@ -2417,8 +2567,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
               type="text"
               value={manualText}
               onChange={(e) => setManualText(e.target.value)}
-              placeholder="Ketik pesan untuk dijawab suara..."
-              className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 focus:outline-none"
+              aria-label="Ketik pesan untuk dijawab suara"
+              className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[14px] text-[var(--claude-text)] focus:outline-none"
             />
             <button
               type="submit"
@@ -2497,10 +2647,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         </div>
       </footer>
 
-      {/* Voice Picker & VoxCPM 2 Custom Slide-Up Sheet */}
+      {/* VoxCPM 2 Voice Settings Slide-Up Sheet */}
       {voiceSheetOpen && (
         <div
-          className="fixed inset-0 h-dvh z-20 flex items-end sm:items-center justify-center bg-black/35 dark:bg-black/55 backdrop-blur-[2px] p-0 sm:p-4"
+          className="fixed left-0 right-0 top-[var(--app-vv-top,0px)] h-[var(--app-vv-height,100dvh)] z-20 flex items-end sm:items-center justify-center bg-black/35 dark:bg-black/55 backdrop-blur-[2px] p-0 sm:p-4"
           onClick={closeVoiceSheet}
         >
           <div
@@ -2516,121 +2666,81 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
               className="w-10 h-1 rounded-full bg-[var(--claude-border)] mx-auto mt-2.5 sm:hidden shrink-0"
             />
 
-            {/* Sheet Header & Mode Switcher */}
-            <div className="px-4 sm:px-5 pt-3.5 sm:pt-4 pb-3 border-b border-[var(--claude-border)]/70 shrink-0 space-y-3">
+            {/* Sheet Header */}
+            <div className="px-4 sm:px-5 pt-3.5 sm:pt-4 pb-3 border-b border-[var(--claude-border)]/70 shrink-0">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="font-serif text-[19px] font-normal text-[var(--claude-text)] leading-snug truncate">
                     Suara Panggilan
                   </h3>
                   <p className="text-[12px] text-[var(--claude-text-muted)] truncate">
-                    {voiceSheetTab === "presets"
-                      ? `${filteredVoices.length} suara · ketuk putar untuk dengar contoh`
-                      : "Rancang karakter suara atau kloning dari audio"}
+                    Pilih karakter suara VoxCPM 2 atau kloning dari audio
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={closeVoiceSheet}
                   className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center bg-[var(--claude-sidebar)] hover:bg-[var(--claude-hover)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
-                  aria-label="Tutup pilihan suara"
+                  aria-label="Tutup pengaturan suara"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-
-              {/* 2-Tab Switcher */}
-              <div
-                className="grid grid-cols-2 p-1 rounded-2xl bg-[var(--claude-sidebar)] border border-[var(--claude-border)]"
-                role="tablist"
-                aria-label="Mode suara"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={voiceSheetTab === "presets"}
-                  onClick={() => setVoiceSheetTab("presets")}
-                  className={`h-9 rounded-xl text-[13px] font-medium transition-colors ${
-                    voiceSheetTab === "presets"
-                      ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
-                      : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                  }`}
-                >
-                  Pilihan Suara
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={voiceSheetTab === "custom"}
-                  onClick={() => setVoiceSheetTab("custom")}
-                  className={`h-9 rounded-xl inline-flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors ${
-                    voiceSheetTab === "custom"
-                      ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
-                      : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--claude-accent)]" />
-                  <span>Kustom & Kloning</span>
-                </button>
-              </div>
             </div>
 
-            {voiceSheetTab === "presets" ? (
-              <>
-                {/* Search, Gender & Speaking Pace */}
-                <div className="px-4 sm:px-5 py-3 space-y-2.5 border-b border-[var(--claude-border)]/60 shrink-0 bg-[var(--claude-bg)]/55">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-[var(--claude-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={voiceSearch}
-                      onChange={(e) => setVoiceSearch(e.target.value)}
-                      placeholder="Cari nama atau karakter suara..."
-                      className="w-full h-9 pl-9 pr-3 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] text-[13px] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/70 focus:outline-none focus:border-[var(--claude-accent)]/60"
-                    />
-                  </div>
+            {/* VoxCPM 2 Voice Controls */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+              {engine === "gemini-live" && (
+                <p className="text-[12px] leading-relaxed text-[var(--claude-text-muted)] rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/60 px-3.5 py-2.5">
+                  Mode panggilan saat ini memakai suara live bawaan. Pengaturan VoxCPM 2 berlaku saat panggilan berjalan di mode suara neural.
+                </p>
+              )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {/* Gender Tabs */}
-                    <div
-                      className="grid grid-cols-3 p-0.5 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)]"
-                      aria-label="Filter jenis suara"
-                    >
-                      {(
-                        [
-                          { id: "all", label: "Semua" },
-                          { id: "female", label: "Wanita" },
-                          { id: "male", label: "Pria" },
-                        ] as const
-                      ).map((tab) => (
+              {!voxcpmEnabled && (
+                <p className="text-[12px] leading-relaxed text-[var(--claude-text-muted)] rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/60 px-3.5 py-2.5">
+                  Layanan VoxCPM 2 sedang nonaktif di server. Panggilan memakai suara cadangan otomatis.
+                </p>
+              )}
+
+              {/* Expressiveness, Pace & Reference Denoise */}
+              <section className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/55 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <span className="text-[12px] font-medium text-[var(--claude-text)]">
+                      Ekspresivitas
+                    </span>
+                    <div className="grid grid-cols-3 p-0.5 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)]">
+                      {CFG_OPTIONS.map((opt) => (
                         <button
-                          key={tab.id}
+                          key={opt.value}
                           type="button"
-                          onClick={() => setVoiceGenderFilter(tab.id)}
-                          className={`py-1.5 rounded-full text-[12px] font-medium text-center transition-colors ${
-                            voiceGenderFilter === tab.id
+                          disabled={!voxcpmEnabled}
+                          onClick={() => handleChangeCfg(opt.value)}
+                          className={`py-1 rounded-full text-[11.5px] font-medium text-center transition-colors disabled:opacity-45 ${
+                            Math.abs(cfgValue - opt.value) < 0.05
                               ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
                               : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
                           }`}
                         >
-                          {tab.label}
+                          {opt.label}
                         </button>
                       ))}
                     </div>
+                  </div>
 
-                    {/* Pace Selector */}
-                    <div
-                      className="grid grid-cols-3 p-0.5 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)]"
-                      aria-label="Tempo bicara dan jeda"
-                    >
+                  <div className="space-y-1.5">
+                    <span className="text-[12px] font-medium text-[var(--claude-text)]">
+                      Tempo Bicara
+                    </span>
+                    <div className="grid grid-cols-3 p-0.5 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)]">
                       {PACE_OPTIONS.map((opt) => (
                         <button
                           key={opt.id}
                           type="button"
                           onClick={() => handleSelectPace(opt.id)}
-                          className={`py-1.5 rounded-full text-[12px] font-medium text-center transition-colors ${
+                          className={`py-1 rounded-full text-[11.5px] font-medium text-center transition-colors ${
                             pace === opt.id
-                              ? "bg-[var(--claude-accent)] text-white shadow-xs"
+                              ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
                               : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
                           }`}
                         >
@@ -2641,278 +2751,121 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                   </div>
                 </div>
 
-                {/* Voice Cards List */}
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
-                  {isLoadingVoices && filteredVoices.length === 0 ? (
-                    <div className="py-10 flex items-center justify-center gap-2 text-[13px] text-[var(--claude-text-muted)]">
-                      <Loader2 className="w-4 h-4 animate-spin text-[var(--claude-accent)]" />
-                      <span>Memuat daftar suara...</span>
-                    </div>
-                  ) : filteredVoices.length === 0 ? (
-                    <p className="py-10 text-center text-[13px] text-[var(--claude-text-muted)]">
-                      Tidak ada suara yang cocok.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {filteredVoices.map((voice, idx) => {
-                        const isSelected = voice.id === selectedVoiceId && !isUsingVoxCpmCustom;
-                        const isPreviewing = previewingVoiceId === voice.id;
-                        const isLoading = previewLoadingId === voice.id;
-                        const toneClass = VOICE_AVATAR_TONES[idx % VOICE_AVATAR_TONES.length];
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={denoise}
+                  disabled={!voxcpmEnabled}
+                  onClick={handleToggleDenoise}
+                  className="w-full flex items-center justify-between gap-3 py-2 px-3 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] transition-colors disabled:opacity-45 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="block text-[12px] font-medium text-[var(--claude-text)]">
+                      Jernihkan Audio
+                    </span>
+                    <span className="block text-[10.5px] text-[var(--claude-text-muted)]">
+                      Kurangi noise pada rekaman kloning
+                    </span>
+                  </div>
+                  <span
+                    className={`w-8 h-4.5 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
+                      denoise ? "bg-[var(--claude-accent)] justify-end" : "bg-[var(--claude-border)] justify-start"
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-white shadow-xs" />
+                  </span>
+                </button>
+              </section>
 
-                        return (
-                          <div
-                            key={voice.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => handleSelectVoice(voice)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                handleSelectVoice(voice);
-                              }
-                            }}
-                            className={`flex items-center justify-between gap-2.5 p-2.5 rounded-2xl border text-left cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                              isSelected
-                                ? "border-[var(--claude-accent)] bg-[var(--claude-accent)]/8"
-                                : "border-[var(--claude-border)] bg-[var(--claude-bg)]/50 hover:bg-[var(--claude-hover)]/65"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              <div
-                                className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-[13px] font-semibold ${toneClass}`}
-                              >
-                                {isPreviewing ? (
-                                  <AudioLines className="w-4 h-4" />
-                                ) : (
-                                  voice.name.charAt(0).toUpperCase()
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-[13.5px] font-medium text-[var(--claude-text)] truncate">
-                                    {voice.name}
-                                  </span>
-                                  {isSelected && (
-                                    <Check className="w-3.5 h-3.5 text-[var(--claude-accent)] shrink-0" />
-                                  )}
-                                </div>
-                                <p className="text-[11.5px] text-[var(--claude-text-muted)] truncate leading-tight mt-0.5">
-                                  {voice.tone}
-                                </p>
-                                <p className="text-[10.5px] text-[var(--claude-text-muted)]/80 truncate leading-tight mt-0.5">
-                                  {voice.accent}
-                                </p>
-                              </div>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={(e) => handlePreviewVoice(e, voice)}
-                              className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center border transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                                isPreviewing
-                                  ? "bg-[var(--claude-accent)] border-[var(--claude-accent)] text-white"
-                                  : "bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
-                              }`}
-                              title={isPreviewing ? "Hentikan contoh" : `Dengar suara ${voice.name}`}
-                              aria-label={isPreviewing ? "Hentikan contoh" : `Dengar suara ${voice.name}`}
-                            >
-                              {isLoading ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--claude-accent)]" />
-                              ) : isPreviewing ? (
-                                <Square className="w-3 h-3 fill-current" />
-                              ) : (
-                                <Play className="w-3.5 h-3.5 ml-0.5" />
-                              )}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
+              {/* Voice Design (Overlay Character Selector) */}
+              <section className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/55 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[var(--claude-text)]">
+                    Desain Suara
+                  </span>
+                  {voxcpmEnabled && customStyle && !clonedVoice && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--claude-accent)]">
+                      <Check className="w-3 h-3" />
+                      Aktif
+                    </span>
                   )}
                 </div>
-              </>
-            ) : (
-              /* Custom Voice Design & Voice Cloning Tab (VoxCPM 2) */
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
-                {engine === "gemini-live" && (
-                  <p className="text-[12px] leading-relaxed text-[var(--claude-text-muted)] rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/60 px-3.5 py-2.5">
-                    Mode panggilan saat ini memakai suara live bawaan. Pengaturan VoxCPM 2 berlaku saat panggilan berjalan di mode suara neural.
-                  </p>
-                )}
 
-                {/* Engine, Expressiveness & Denoise */}
-                <section className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/55 p-3.5 space-y-3">
-                  <div className="space-y-1.5">
-                    <span className="text-[12px] font-medium text-[var(--claude-text)]">
-                      Mesin Suara
-                    </span>
-                    <div className="grid grid-cols-2 p-0.5 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)]">
-                      <button
-                        type="button"
-                        disabled={!voxcpmEnabled}
-                        onClick={() => handleChangeProvider("voxcpm")}
-                        className={`py-1.5 px-2.5 rounded-full inline-flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                          voiceProvider === "voxcpm" && voxcpmEnabled
-                            ? "bg-[var(--claude-accent)] text-white shadow-xs"
-                            : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                        }`}
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>VoxCPM 2</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleChangeProvider("fast")}
-                        className={`py-1.5 px-2.5 rounded-full inline-flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors ${
-                          voiceProvider === "fast" || !voxcpmEnabled
-                            ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
-                            : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                        }`}
-                      >
-                        <Zap className="w-3.5 h-3.5" />
-                        <span>Cepat</span>
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-[var(--claude-text-muted)] leading-snug">
-                      {!voxcpmEnabled
-                        ? "Layanan VoxCPM 2 sedang nonaktif di server."
-                        : voiceProvider === "voxcpm"
-                          ? "Suara lebih realistis dengan desain karakter & kloning. Otomatis beralih ke cepat jika sibuk."
-                          : "Respon paling cepat menggunakan suara standar tanpa kloning."}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-center pt-2 border-t border-[var(--claude-border)]/60">
-                    <div className="space-y-1.5">
-                      <span className="text-[12px] font-medium text-[var(--claude-text)]">
-                        Ekspresivitas
-                      </span>
-                      <div className="grid grid-cols-3 p-0.5 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)]">
-                        {CFG_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            disabled={!voxcpmEnabled}
-                            onClick={() => handleChangeCfg(opt.value)}
-                            className={`py-1 rounded-full text-[11.5px] font-medium text-center transition-colors disabled:opacity-45 ${
-                              Math.abs(cfgValue - opt.value) < 0.05
-                                ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
-                                : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={denoise}
-                      disabled={!voxcpmEnabled}
-                      onClick={handleToggleDenoise}
-                      className="flex items-center justify-between sm:justify-start gap-2.5 h-9 px-3 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] transition-colors disabled:opacity-45 sm:mt-5"
-                    >
-                      <span className="text-[12px] font-medium text-[var(--claude-text)] whitespace-nowrap">
-                        Jernihkan Audio
-                      </span>
-                      <span
-                        className={`w-8 h-4.5 rounded-full p-0.5 transition-colors flex items-center ${
-                          denoise ? "bg-[var(--claude-accent)] justify-end" : "bg-[var(--claude-border)] justify-start"
-                        }`}
-                      >
-                        <span className="w-3.5 h-3.5 rounded-full bg-white shadow-xs" />
-                      </span>
-                    </button>
-                  </div>
-                </section>
-
-                {/* Voice Design (Text Prompt) */}
-                <section className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/55 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="voxcpm-custom-style"
-                      className="text-[13px] font-medium text-[var(--claude-text)]"
-                    >
-                      Desain Suara
-                    </label>
-                    {voiceProvider === "voxcpm" && customStyle && !clonedVoice && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--claude-accent)]">
-                        <Check className="w-3 h-3" />
-                        Aktif
-                      </span>
-                    )}
-                  </div>
-
-                  <textarea
-                    id="voxcpm-custom-style"
-                    rows={3}
-                    maxLength={320}
+                {/* Karakter Suara Trigger (opens detached overlay) */}
+                <div className="space-y-1">
+                  <span className="block text-[11.5px] font-medium text-[var(--claude-text-muted)]">
+                    Karakter Suara
+                  </span>
+                  <button
+                    type="button"
                     disabled={!voxcpmEnabled}
-                    value={customStyleDraft}
-                    onChange={(e) => setCustomStyleDraft(e.target.value)}
-                    placeholder="Contoh: A warm, calm Indonesian female voice speaking softly like a friend..."
-                    className="w-full rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] px-3 py-2 text-[13px] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/70 leading-relaxed resize-none focus:outline-none focus:border-[var(--claude-accent)]/60 disabled:opacity-50"
-                  />
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {STYLE_PRESET_CHIPS.map((chip) => {
-                      const activeChip = trimmedDraftStyle === chip.prompt;
-                      return (
-                        <button
-                          key={chip.label}
-                          type="button"
-                          disabled={!voxcpmEnabled}
-                          onClick={() => setCustomStyleDraft(chip.prompt)}
-                          className={`px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors disabled:opacity-45 ${
-                            activeChip
-                              ? "border-[var(--claude-accent)] bg-[var(--claude-accent)]/12 text-[var(--claude-accent)]"
-                              : "border-[var(--claude-border)] bg-[var(--claude-surface)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                          }`}
-                        >
-                          {chip.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={!voxcpmEnabled || !trimmedDraftStyle}
-                      onClick={handleApplyCustomStyle}
-                      className="h-9 px-4 rounded-full bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white text-[12.5px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      Terapkan
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!voxcpmEnabled || !trimmedDraftStyle}
-                      onClick={handlePreviewCustomStyle}
-                      className="h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] text-[12.5px] font-medium text-[var(--claude-text)] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      {isCustomPreviewLoading ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--claude-accent)]" />
-                      ) : isCustomPreviewing ? (
-                        <Square className="w-3 h-3 fill-current" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5" />
+                    aria-haspopup="listbox"
+                    aria-expanded={isPresetDropdownOpen}
+                    onClick={() => setIsPresetDropdownOpen((prev) => !prev)}
+                    className={`w-full h-11 px-3 rounded-xl border bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)]/60 flex items-center justify-between gap-2 text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                      isPresetDropdownOpen
+                        ? "border-[var(--claude-accent)]"
+                        : "border-[var(--claude-border)]"
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="text-[13px] font-medium text-[var(--claude-text)] truncate">
+                        {draftPreset ? draftPreset.label : "Kustom"}
+                      </span>
+                      {draftPreset && (
+                        <span className="text-[11px] text-[var(--claude-text-muted)] shrink-0">
+                          · {draftPreset.gender === "female" ? "Wanita" : "Pria"}
+                        </span>
                       )}
-                      <span>{isCustomPreviewing ? "Hentikan" : "Dengar"}</span>
-                    </button>
-                    {(customStyle || customStyleDraft) && (
-                      <button
-                        type="button"
-                        onClick={handleClearCustomStyle}
-                        className="h-9 px-3 rounded-full text-[12px] font-medium text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors ml-auto"
-                      >
-                        Reset
-                      </button>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[var(--claude-text-muted)] shrink-0 transition-transform duration-150 ${
+                        isPresetDropdownOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={!voxcpmEnabled || !trimmedDraftStyle}
+                    onClick={handleApplyCustomStyle}
+                    className={`h-9 px-4 rounded-full text-[12.5px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                      hasUnsavedStyleDraft
+                        ? "bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white"
+                        : "bg-[var(--claude-accent)]/90 hover:bg-[var(--claude-accent)] text-white"
+                    }`}
+                  >
+                    Terapkan
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!voxcpmEnabled || !trimmedDraftStyle}
+                    onClick={handlePreviewCustomStyle}
+                    className="h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] text-[12.5px] font-medium text-[var(--claude-text)] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    {isCustomPreviewLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--claude-accent)]" />
+                    ) : isCustomPreviewing ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
                     )}
-                  </div>
-                </section>
+                    <span>{isCustomPreviewing ? "Hentikan" : "Dengar"}</span>
+                  </button>
+                  {(customStyle !== DEFAULT_VOXCPM_PRESET.prompt ||
+                    trimmedDraftStyle !== DEFAULT_VOXCPM_PRESET.prompt) && (
+                    <button
+                      type="button"
+                      onClick={handleClearCustomStyle}
+                      className="h-9 px-3 rounded-full text-[12px] font-medium text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors ml-auto"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </section>
 
                 {/* Zero-Shot Voice Cloning */}
                 <section className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/55 p-3.5 space-y-2.5">
@@ -3027,8 +2980,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                                 prev ? { ...prev, transcript: val } : prev
                               );
                             }}
-                            placeholder="Tulis ucapan di dalam rekaman referensi..."
-                            className="w-full h-9 px-3 rounded-lg bg-[var(--claude-bg)] border border-[var(--claude-border)] text-[12.5px] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/70 focus:outline-none focus:border-[var(--claude-accent)]/60"
+                            aria-label="Tulis ucapan di dalam rekaman referensi"
+                            className="w-full h-9 px-3 rounded-lg bg-[var(--claude-bg)] border border-[var(--claude-border)] text-[16px] sm:text-[12.5px] text-[var(--claude-text)] focus:outline-none focus:border-[var(--claude-accent)]/60"
                           />
                         )}
                       </div>
@@ -3042,16 +2995,90 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                   )}
                 </section>
 
-                {customFeedback && (
-                  <p
-                    className="text-[12px] text-center font-medium text-[var(--claude-accent)]"
-                    aria-live="polite"
+              {customFeedback && (
+                <p
+                  className="text-[12px] text-center font-medium text-[var(--claude-accent)]"
+                  aria-live="polite"
+                >
+                  {customFeedback}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Detached Voice Character Overlay Dropdown */}
+      {voiceSheetOpen && isPresetDropdownOpen && (
+        <div
+          className="fixed left-0 right-0 top-[var(--app-vv-top,0px)] h-[var(--app-vv-height,100dvh)] z-40 flex items-end sm:items-center justify-center bg-black/40 dark:bg-black/60 backdrop-blur-[2px] p-3 sm:p-4"
+          onClick={() => setIsPresetDropdownOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-step-in w-full max-w-[380px] max-h-[68dvh] rounded-[24px] bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-2xl flex flex-col overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilih karakter suara"
+          >
+            <div className="px-4 py-3 border-b border-[var(--claude-border)]/70 flex items-center justify-between gap-2 shrink-0">
+              <h4 className="font-serif text-[17px] font-normal text-[var(--claude-text)] leading-snug">
+                Pilih Karakter Suara
+              </h4>
+              <button
+                type="button"
+                onClick={() => setIsPresetDropdownOpen(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--claude-sidebar)] hover:bg-[var(--claude-hover)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                aria-label="Tutup daftar karakter suara"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div
+              role="listbox"
+              aria-label="Daftar karakter suara"
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-1.5"
+            >
+              {(
+                [
+                  { title: "Wanita", items: FEMALE_PRESETS },
+                  { title: "Pria", items: MALE_PRESETS },
+                ] as const
+              ).map((group, groupIdx) => (
+                <div key={group.title}>
+                  <div
+                    className={`px-4 pt-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--claude-text-muted)]/85 ${
+                      groupIdx > 0 ? "border-t border-[var(--claude-border)]/60 mt-1" : ""
+                    }`}
                   >
-                    {customFeedback}
-                  </p>
-                )}
-              </div>
-            )}
+                    {group.title}
+                  </div>
+                  {group.items.map((preset) => {
+                    const selected = draftPreset?.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => handleSelectPreset(preset)}
+                        className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                          selected
+                            ? "bg-[var(--claude-accent)]/10 text-[var(--claude-accent)]"
+                            : "hover:bg-[var(--claude-hover)]/75 text-[var(--claude-text)]"
+                        }`}
+                      >
+                        <span className="text-[13.5px] font-medium leading-snug truncate">
+                          {preset.label}
+                        </span>
+                        {selected && (
+                          <Check className="w-4 h-4 text-[var(--claude-accent)] shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

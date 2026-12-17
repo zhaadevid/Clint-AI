@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -8,8 +8,10 @@ import {
   faCheck,
   faCode,
   faEye,
+  faArrowUpRightFromSquare,
 } from "@fortawesome/free-solid-svg-icons";
 import { ArtifactItem } from "../types/chat";
+import { isCrossOriginUrl, isSafeHttpUrl } from "../utils/domains";
 import {
   renderHighlightedCode,
   renderHighlightedLine,
@@ -20,16 +22,31 @@ interface ArtifactPanelProps {
   onClose: () => void;
 }
 
+function isAllowedPreviewUrl(raw: string | undefined): raw is string {
+  if (!raw || typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (isSafeHttpUrl(trimmed)) return true;
+  return trimmed.startsWith("/preview/") && !trimmed.startsWith("//");
+}
+
 function supportsPreview(artifact: ArtifactItem): boolean {
-  if (artifact.previewUrl) return true;
+  if (isAllowedPreviewUrl(artifact.previewUrl)) return true;
   const l = artifact.language.toLowerCase();
   return ["html", "htm", "svg", "markdown", "md"].includes(l);
 }
 
 export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose }) => {
+  const safePreviewUrl = isAllowedPreviewUrl(artifact.previewUrl)
+    ? artifact.previewUrl.trim()
+    : undefined;
   const canPreview = supportsPreview(artifact);
   const [tab, setTab] = useState<"preview" | "code">(canPreview ? "preview" : "code");
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setTab(canPreview ? "preview" : "code");
+    setCopied(false);
+  }, [artifact.id, canPreview]);
 
   const activeTab = canPreview ? tab : "code";
 
@@ -107,6 +124,18 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
         )}
 
         <div className="flex items-center gap-1 shrink-0">
+          {safePreviewUrl && activeTab === "preview" && (
+            <a
+              href={safePreviewUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
+              title={`Buka ${safePreviewUrl} di tab baru`}
+              aria-label="Buka live preview di tab baru"
+            >
+              <FontAwesomeIcon icon={faArrowUpRightFromSquare} className="text-[12.5px]" />
+            </a>
+          )}
           {activeTab === "code" && (
             <button
               type="button"
@@ -138,11 +167,15 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
 
       <div className="flex-1 overflow-auto">
         {activeTab === "preview" && canPreview ? (
-          artifact.previewUrl ? (
+          safePreviewUrl ? (
             <iframe
               title={artifact.title}
-              sandbox="allow-scripts allow-forms allow-same-origin"
-              src={artifact.previewUrl}
+              sandbox={
+                isCrossOriginUrl(safePreviewUrl)
+                  ? "allow-scripts allow-forms allow-same-origin"
+                  : "allow-scripts allow-forms"
+              }
+              src={safePreviewUrl}
               className="w-full h-full bg-white border-0"
             />
           ) : artifact.language.toLowerCase() === "markdown" ||

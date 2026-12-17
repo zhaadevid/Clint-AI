@@ -126,9 +126,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               className="flex items-center gap-2.5 px-1.5 py-1 rounded-lg hover:bg-[var(--claude-hover)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
             >
-              <ClaudeLogo className="w-5 h-5" />
+              <ClaudeLogo className="w-6 h-6" />
               <span className="font-serif text-[18px] font-semibold tracking-tight text-[var(--claude-text)]">
-                Clint AI
+                ClinAI
               </span>
             </button>
           </div>
@@ -147,7 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Cari riwayat..."
                   aria-label="Cari riwayat percakapan"
-                  className="w-full pl-8 pr-7 py-1.5 text-[13px] rounded-lg bg-transparent border border-transparent focus:border-[var(--claude-border)] focus:bg-[var(--claude-surface)] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/80 focus:outline-none transition-colors"
+                  className="w-full pl-8 pr-7 py-1.5 text-[16px] sm:text-[13px] rounded-lg bg-transparent border border-transparent focus:border-[var(--claude-border)] focus:bg-[var(--claude-surface)] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/80 focus:outline-none transition-colors"
                 />
                 {searchQuery && (
                   <button

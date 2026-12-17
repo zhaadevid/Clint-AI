@@ -38,6 +38,12 @@
   body,
   #root {
     height: 100%;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
     font-family: var(--font-sans);
     background-color: var(--claude-bg);
     color: var(--claude-text);
@@ -53,7 +59,85 @@
   }
 }
 
-/* Minimal warm scrollbar matching Claude desktop/web */
+/* Mobile-safe fixed visual viewport shell */
+.app-viewport-shell {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--app-vv-top, 0px);
+  height: var(--app-vv-height, 100dvh);
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.composer-card {
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.composer-dock {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+  transition: padding 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.empty-state-wrap {
+  padding-bottom: calc(2.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.keyboard-open .composer-dock {
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+  padding-top: 0.375rem;
+  padding-bottom: 0.5rem;
+}
+
+.keyboard-open .composer-card {
+  box-shadow:
+    0 12px 32px -6px rgba(0, 0, 0, 0.16),
+    0 2px 10px rgba(0, 0, 0, 0.08);
+  border-color: #c7c2b6;
+}
+
+.dark.keyboard-open .composer-card {
+  box-shadow:
+    0 14px 36px -6px rgba(0, 0, 0, 0.56),
+    0 2px 12px rgba(0, 0, 0, 0.34);
+  border-color: #595750;
+}
+
+.keyboard-open .composer-disclaimer {
+  margin-top: 0.3rem;
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.keyboard-open .empty-state-wrap {
+  justify-content: flex-end;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+  padding-top: 0.25rem;
+  padding-bottom: 0.625rem;
+}
+
+.keyboard-open .empty-state-inner {
+  min-height: 100%;
+  justify-content: flex-end;
+}
+
+.keyboard-open .empty-state-hero {
+  margin-top: auto;
+  margin-bottom: auto;
+  padding-bottom: 0.75rem;
+}
+
+.keyboard-open .empty-starter-prompts {
+  display: none;
+}
+
+/* Minimal warm scrollbar matching ClinAI desktop/web */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -72,7 +156,7 @@
   background: rgba(120, 116, 108, 0.42);
 }
 
-/* Subtle Claude starburst breathing rotation while generating */
+/* Subtle ClinAI breathing rotation while generating */
 @keyframes claude-spin-soft {
   0% {
     transform: rotate(0deg) scale(1);
@@ -254,7 +338,44 @@
     transform: translate(-50%, -50%) scale(1);
   }
 }
+@keyframes thinking-shimmer-sweep {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: -100% 50%;
+  }
+}
 
+.thinking-shimmer {
+  display: inline-block;
+  background-image: linear-gradient(
+    90deg,
+    var(--claude-text-muted) 0%,
+    var(--claude-text-muted) 34%,
+    #1f1e1c 50%,
+    var(--claude-text-muted) 66%,
+    var(--claude-text-muted) 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinking-shimmer-sweep 1.85s linear infinite;
+}
+
+.dark .thinking-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    rgba(158, 156, 149, 0.72) 0%,
+    rgba(158, 156, 149, 0.72) 34%,
+    #ffffff 50%,
+    rgba(158, 156, 149, 0.72) 66%,
+    rgba(158, 156, 149, 0.72) 100%
+  );
+}
 @keyframes sheet-slide-up {
   0% {
     opacity: 0;
@@ -484,6 +605,7 @@
   .animate-claude-spin,
   .tri-loader-active .tri-loader-orbit,
   .tri-loader-active .tri-dot,
+  .thinking-shimmer,
   .animate-sheet-slide-up,
   .animate-step-in,
   .animate-call-overlay,
@@ -492,6 +614,11 @@
   .call-halo-ripple-delay,
   .siri-orb::before {
     animation: none;
+  }
+  .thinking-shimmer {
+    background-image: none;
+    color: var(--claude-text-muted);
+    -webkit-text-fill-color: var(--claude-text-muted);
   }
   .tri-loader-active .tri-dot-1 {
     transform: translate(-50%, calc(-50% - 4px)) scale(0.88);

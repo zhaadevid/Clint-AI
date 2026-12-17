@@ -23,12 +23,12 @@ export const BUILTIN_MODELS: Array<{
 }> = [
   {
     id: BUILTIN_MODEL_ID,
-    label: "Clint Core",
+    label: "ClinAI Core",
     description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
   },
   {
     id: DEEP_REASONING_MODEL_ID,
-    label: "Clint 4 Hydrogen",
+    label: "ClinAI 4 Hydrogen",
     description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
   },
 ];
@@ -46,42 +46,42 @@ export const FEATURED_CLINT_MODELS: Array<{
 }> = [
   {
     id: "qwen/qwen3.8-max:free",
-    label: "Clint 3.8 Max",
+    label: "ClinAI 3.8 Max",
     description: "Penalaran kompleks, visi, dan analisis mendalam",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-max:free",
-    label: "Clint 3.7 Soul",
+    label: "ClinAI 3.7 Soul",
     description: "Penulisan reflektif, logika kuat, dan sintesis terstruktur",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-plus:free",
-    label: "Clint 3.7 Chart",
+    label: "ClinAI 3.7 Chart",
     description: "Analisis data, diagram, dokumen visual, dan tabel",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-flash:free",
-    label: "Clint 3.6 Flash",
+    label: "ClinAI 3.6 Flash",
     description: "Respons cepat dengan dukungan multimodal dan tool",
     vision: true,
     thinkingLevel: "medium",
   },
   {
     id: "qwen/qwen3-coder-plus:free",
-    label: "Clint 3 Coder",
+    label: "ClinAI 3 Coder",
     description: "Spesialis pemrograman penuh, arsitektur, dan debugging",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "meta/muse-ember-1.1:free",
-    label: "Clint 1.1 Omni",
+    label: "ClinAI 1.1 Omni",
     description: "Model serbaguna konteks panjang dan reasoning aktif",
     vision: true,
     thinkingLevel: "high",
@@ -110,7 +110,7 @@ export function buildMergedModelCatalog(): {
     id: f.id,
     label: f.label,
     provider: "xkiro",
-    ownedBy: f.id.split("/")[0] || "clint",
+    ownedBy: f.id.split("/")[0] || "clinai",
     vision: f.vision,
     tools: true,
     reasoning: true,
@@ -370,8 +370,16 @@ export function normalizeEnumValue<T extends string>(
   return partial ?? fallback;
 }
 
+function getPartialTagHoldback(buf: string, tag: string): number {
+  const lastLt = buf.lastIndexOf("<");
+  if (lastLt === -1) return 0;
+  const tail = buf.slice(lastLt);
+  return tag.startsWith(tail) ? tail.length : 0;
+}
+
 /**
- * Helper to split inline <think>...</think> blocks cleanly across streaming chunks.
+ * Helper to split inline <think>...</think> blocks cleanly across streaming chunks
+ * without delaying or truncating ordinary trailing text when no partial tag is present.
  */
 export class ThinkTagSplitter {
   private buffer = "";
@@ -386,7 +394,8 @@ export class ThinkTagSplitter {
       if (!this.insideThink) {
         const openIdx = this.buffer.indexOf("<think>");
         if (openIdx === -1) {
-          const safeLen = Math.max(0, this.buffer.length - 6);
+          const holdback = getPartialTagHoldback(this.buffer, "<think>");
+          const safeLen = this.buffer.length - holdback;
           if (safeLen > 0) {
             outText += this.buffer.slice(0, safeLen);
             this.buffer = this.buffer.slice(safeLen);
@@ -399,7 +408,8 @@ export class ThinkTagSplitter {
       } else {
         const closeIdx = this.buffer.indexOf("</think>");
         if (closeIdx === -1) {
-          const safeLen = Math.max(0, this.buffer.length - 7);
+          const holdback = getPartialTagHoldback(this.buffer, "</think>");
+          const safeLen = this.buffer.length - holdback;
           if (safeLen > 0) {
             outThought += this.buffer.slice(0, safeLen);
             this.buffer = this.buffer.slice(safeLen);

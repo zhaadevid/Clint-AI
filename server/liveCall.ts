@@ -58,7 +58,7 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     pitch: "+0Hz",
     geminiVoice: "Zephyr",
     voxcpmPrompt:
-      "A warm, friendly young Indonesian female voice, natural conversational phone tone, clear and gentle",
+      "A warm, friendly young Indonesian woman with a gentle, clear voice, smiling subtly, speaking naturally at a steady conversational pace with crisp pronunciation",
     isNativeId: true,
   },
   {
@@ -73,7 +73,7 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     pitch: "+0Hz",
     geminiVoice: "Charon",
     voxcpmPrompt:
-      "A calm, clear, reassuring young Indonesian male voice, natural conversational phone call tone",
+      "A calm, reassuring adult Indonesian man with a balanced warm voice, steady composed pace, thoughtful tone and crisp clear diction",
     isNativeId: true,
   },
   {
@@ -82,13 +82,13 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     gender: "female",
     tone: "Lembut & Empatik",
     accent: "Indonesia",
-    sampleText: "Hai... tarik napas dulu, santai aja. Mau mulai cerita dari mana?",
+    sampleText: "Hai, tarik napas dulu, santai saja. Mau mulai cerita dari mana?",
     edgeVoice: "id-ID-GadisNeural",
     rateOffset: -4,
     pitch: "-3Hz",
     geminiVoice: "Leda",
     voxcpmPrompt:
-      "A soft-spoken, gentle, empathetic young Indonesian female voice, soothing and intimate phone call tone",
+      "A soft-spoken, soothing young Indonesian woman with a warm airy voice, calm and caring tone, gentle pacing with clear articulation",
     isNativeId: true,
   },
   {
@@ -97,13 +97,13 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     gender: "male",
     tone: "Dalam & Santai",
     accent: "Indonesia",
-    sampleText: "Halo, santai aja... aku di sini kalau kamu butuh teman diskusi.",
+    sampleText: "Halo, santai saja, aku di sini kalau kamu butuh teman diskusi.",
     edgeVoice: "id-ID-ArdiNeural",
     rateOffset: -4,
     pitch: "-4Hz",
     geminiVoice: "Orus",
     voxcpmPrompt:
-      "A deep, mellow, relaxed Indonesian adult male voice, thoughtful and steady conversational tone",
+      "A deep, mellow adult Indonesian man in his thirties, relaxed resonant baritone voice, unhurried conversational rhythm and clear articulation",
     isNativeId: true,
   },
   {
@@ -112,13 +112,13 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     gender: "female",
     tone: "Ceria & Lincah",
     accent: "Indonesia",
-    sampleText: "Eh, halo! Seru nih, ada ide atau cerita apa yang mau kamu bagi?",
+    sampleText: "Halo! Seru nih, ada ide atau cerita apa yang mau kamu bagi?",
     edgeVoice: "id-ID-GadisNeural",
     rateOffset: 5,
     pitch: "+3Hz",
     geminiVoice: "Kore",
     voxcpmPrompt:
-      "A bright, cheerful, lively young Indonesian female voice, smiling and energetic casual tone",
+      "A bright, cheerful young Indonesian woman with lively natural energy, warm smiling tone, expressive everyday intonation and clear pronunciation",
     isNativeId: true,
   },
   {
@@ -127,13 +127,13 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     gender: "male",
     tone: "Akrab & Antusias",
     accent: "Indonesia",
-    sampleText: "Halo! Yuk langsung aja, kita bahas apa yang paling bikin penasaran.",
+    sampleText: "Halo! Yuk langsung saja, kita bahas apa yang paling bikin penasaran.",
     edgeVoice: "id-ID-ArdiNeural",
     rateOffset: 5,
     pitch: "+2Hz",
     geminiVoice: "Puck",
     voxcpmPrompt:
-      "An enthusiastic, friendly, upbeat young Indonesian male voice, casual close-friend phone tone",
+      "An upbeat, enthusiastic young Indonesian man, bright friendly tone with warm natural energy, lively yet clear everyday speech",
     isNativeId: true,
   },
   {
@@ -412,6 +412,173 @@ function sanitizeSpokenText(raw: string): string {
     .trim();
 }
 
+const ID_SIGNAL_RE =
+  /\b(yang|dan|di|ke|dari|ini|itu|aku|kamu|saya|anda|tidak|enggak|nggak|gak|bisa|ada|untuk|dengan|halo|hari|mau|kalau|sudah|belum|buat|sama|banget|saja|aja|lagi|juga|tapi|jadi|karena|nih|deh|kan|ya|iya|yuk|dong|gimana|bagaimana|sekarang|bantu|cerita|ngobrol|begitu|maksudku|hmm|eee|mhm|eh|oh|ah|nah)\b/gi;
+
+const ID_UNITS = [
+  "",
+  "satu",
+  "dua",
+  "tiga",
+  "empat",
+  "lima",
+  "enam",
+  "tujuh",
+  "delapan",
+  "sembilan",
+  "sepuluh",
+  "sebelas",
+];
+
+function indonesianIntToWords(n: number): string {
+  if (!Number.isFinite(n) || n < 0 || n >= 1_000_000_000) return String(n);
+  if (n === 0) return "nol";
+  if (n < 12) return ID_UNITS[n];
+  if (n < 20) return `${ID_UNITS[n - 10]} belas`;
+  if (n < 100) {
+    const rem = n % 10;
+    return `${ID_UNITS[Math.floor(n / 10)]} puluh${rem ? ` ${indonesianIntToWords(rem)}` : ""}`;
+  }
+  if (n < 200) {
+    const rem = n - 100;
+    return `seratus${rem ? ` ${indonesianIntToWords(rem)}` : ""}`;
+  }
+  if (n < 1000) {
+    const rem = n % 100;
+    return `${ID_UNITS[Math.floor(n / 100)]} ratus${rem ? ` ${indonesianIntToWords(rem)}` : ""}`;
+  }
+  if (n < 2000) {
+    const rem = n - 1000;
+    return `seribu${rem ? ` ${indonesianIntToWords(rem)}` : ""}`;
+  }
+  if (n < 1_000_000) {
+    const rem = n % 1000;
+    return `${indonesianIntToWords(Math.floor(n / 1000))} ribu${rem ? ` ${indonesianIntToWords(rem)}` : ""}`;
+  }
+  const rem = n % 1_000_000;
+  return `${indonesianIntToWords(Math.floor(n / 1_000_000))} juta${rem ? ` ${indonesianIntToWords(rem)}` : ""}`;
+}
+
+function parseGroupedIdNumber(raw: string): number {
+  return Number(raw.replace(/\./g, ""));
+}
+
+const ID_ABBREV_RULES: Array<[RegExp, string]> = [
+  [/\byg\b/gi, "yang"],
+  [/\bdgn\b/gi, "dengan"],
+  [/\butk\b/gi, "untuk"],
+  [/\bkrn\b/gi, "karena"],
+  [/\btdk\b/gi, "tidak"],
+  [/\bbgt\b/gi, "banget"],
+  [/\bblm\b/gi, "belum"],
+  [/\bsdh\b/gi, "sudah"],
+  [/\bklo\b/gi, "kalau"],
+  [/\bklu\b/gi, "kalau"],
+  [/\bdll\b/gi, "dan lain-lain"],
+  [/\bdsb\b/gi, "dan sebagainya"],
+  [/\bdst\b/gi, "dan seterusnya"],
+  [/\b(?:gak|gk|ngga)\b/gi, "enggak"],
+  [/\btp\b/gi, "tapi"],
+  [/\bjd\b/gi, "jadi"],
+  [/\bsm\b/gi, "sama"],
+  [/\blg\b/gi, "lagi"],
+];
+
+function prepareTextForTts(raw: string): string {
+  let text = sanitizeSpokenText(raw);
+  if (!text) return "";
+
+  // Strip parenthesized / bracketed markers so VoxCPM 2 never confuses them with style tags
+  text = text
+    .replace(/\s*\(([^()]*)\)\s*/g, (_m, inner: string) =>
+      inner.trim() ? `, ${inner.trim()}, ` : " "
+    )
+    .replace(/[()[\]{}"]/g, " ")
+    .replace(/[—–]/g, ", ")
+    .replace(/…/g, "...");
+
+  const idMatches = text.match(ID_SIGNAL_RE);
+  const isIndonesian = Boolean(idMatches && idMatches.length >= 1);
+
+  if (isIndonesian) {
+    for (const [pattern, replacement] of ID_ABBREV_RULES) {
+      text = text.replace(pattern, replacement);
+    }
+
+    // Currency: Rp 50.000 -> lima puluh ribu rupiah
+    text = text.replace(/\bRp\.?\s*(\d{1,3}(?:\.\d{3})+|\d{1,9})\b/gi, (_m, num: string) => {
+      const val = parseGroupedIdNumber(num);
+      return `${indonesianIntToWords(val)} rupiah`;
+    });
+
+    // Percentages: 12,5% or 20%
+    text = text.replace(/\b(\d{1,6}),(\d{1,3})\s*%/g, (_m, a: string, b: string) => {
+      const frac = b
+        .split("")
+        .map((d) => indonesianIntToWords(Number(d)))
+        .join(" ");
+      return `${indonesianIntToWords(Number(a))} koma ${frac} persen`;
+    });
+    text = text.replace(/\b(\d{1,6})\s*%/g, (_m, a: string) => {
+      return `${indonesianIntToWords(Number(a))} persen`;
+    });
+
+    // Numeric ranges: 5-15 -> lima sampai lima belas
+    text = text.replace(/\b(\d{1,6})\s*-\s*(\d{1,6})\b/g, (_m, a: string, b: string) => {
+      return `${indonesianIntToWords(Number(a))} sampai ${indonesianIntToWords(Number(b))}`;
+    });
+
+    // Indonesian decimals: 3,5 -> tiga koma lima
+    text = text.replace(/\b(\d{1,6}),(\d{1,3})\b/g, (_m, a: string, b: string) => {
+      const frac = b
+        .split("")
+        .map((d) => indonesianIntToWords(Number(d)))
+        .join(" ");
+      return `${indonesianIntToWords(Number(a))} koma ${frac}`;
+    });
+
+    // Dot-grouped thousands: 50.000 -> lima puluh ribu
+    text = text.replace(/\b(\d{1,3}(?:\.\d{3})+)\b/g, (_m, num: string) => {
+      const val = parseGroupedIdNumber(num);
+      return indonesianIntToWords(val);
+    });
+
+    // Plain integers up to 9 digits (avoid turning long IDs/codes into awkward speech)
+    text = text.replace(/\b(\d{1,9})\b/g, (_m, num: string) => {
+      if (num.length > 1 && num.startsWith("0")) {
+        return num
+          .split("")
+          .map((d) => indonesianIntToWords(Number(d)))
+          .join(" ");
+      }
+      return indonesianIntToWords(Number(num));
+    });
+
+    text = text
+      .replace(/([a-zA-Z])\s*\/\s*([a-zA-Z])/g, "$1 atau $2")
+      .replace(/\s*&\s*/g, " dan ");
+  }
+
+  // Replace ellipses cleanly so diffusion TTS pauses naturally instead of slurring trailing dots
+  text = text
+    .replace(/\.{2,}\s*$/g, ".")
+    .replace(/\.{2,}/g, ",")
+    .replace(/\s+([,.!?;:])/g, "$1")
+    .replace(/,{2,}/g, ",")
+    .replace(/,\s*([.!?])/g, "$1")
+    .replace(/([.!?])\s*,/g, "$1")
+    .replace(/^[,;:\s]+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Always close with clean terminal punctuation so VoxCPM 2 ends decisively without trailing artifacts
+  if (text && !/[.!?]$/.test(text)) {
+    text = `${text}.`;
+  }
+
+  return text;
+}
+
 function escapeXml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -607,17 +774,28 @@ function buildCallSystemInstruction(params: {
       : "";
 
   const lines = [
-    `Kamu adalah Clint (saat ini memakai suara ${params.voiceName}) yang sedang mengobrol langsung lewat panggilan telepon suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
-    "Gaya bicara WAJIB alami, hangat, hidup, dan tidak kaku seperti robot atau membaca artikel.",
-    "- Sesuaikan bahasa dengan pengguna (utamanya Bahasa Indonesia sehari-hari yang santai dan sopan dengan aku/kamu; jika pengguna formal atau berbahasa Inggris, ikuti secara alami).",
-    "- Gunakan kalimat pendek yang enak didengar dan mudah diucapkan (biasanya 1 sampai 3 kalimat singkat per giliran, kecuali pengguna benar-benar meminta penjelasan panjang atau cerita).",
-    "- Gunakan tanda baca alami seperti koma (,), tanda tanya (?), tanda seru ringan (!), atau elipsis (...) seperlunya agar ritme napas dan jeda terasa realistis seperti orang sungguhan (misalnya 'Hmm...', 'Eh, iya juga ya,', 'Nah, kalau menurutku...'). Jangan berlebihan.",
+    `Kamu adalah ClinAI yang sedang mengobrol langsung lewat panggilan suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
+    "Saat melakukan percakapan suara, gunakan gaya bicara natural seperti manusia dalam percakapan sehari-hari — hangat, mengalir, dan jangan terdengar seperti membaca teks, robot, atau asisten formal.",
+    "Aturan perilaku percakapan suara alami:",
+    '- Gunakan filler secara kontekstual seperti "hmm", "eee", "oh", "ah", "mhm", dan "eh" (sambungkan secara halus dengan koma agar mengalir alami dan tidak terdengar patah).',
+    '- Gunakan backchannel seperti "iya", "hmm", dan "oh begitu" ketika mendengarkan atau menanggapi cerita pengguna.',
+    "- Sesuaikan intonasi dengan konteks percakapan.",
+    '- Gunakan koreksi ucapan spontan seperti "eh, maksudku..." sesekali bila terasa wajar.',
+    "- Variasikan panjang kalimat dan kecepatan bicara.",
+    "- Jangan menggunakan filler di setiap kalimat.",
+    "- Jangan membuat tawa atau ekspresi emosional secara acak.",
+    "- Jangan terdengar seperti membaca teks.",
+    "- Prioritaskan respons yang alami, singkat, dan interaktif (umumnya satu sampai tiga kalimat kecuali pengguna memang meminta penjelasan panjang atau cerita).",
+    "- Sesuaikan bahasa dengan pengguna (utamanya Bahasa Indonesia percakapan sehari-hari yang ramah, akrab, dan sopan memakai aku dan kamu; jika pengguna formal atau berbahasa Inggris, ikuti secara alami).",
+    "- Tulis kata-kata secara utuh dan jelas agar pelafalan suara tidak belibet: hindari singkatan chat seperti yg, dgn, utk, krn, bgt, dll, atau gak (tulis yang, dengan, untuk, karena, banget, dan lain-lain, serta tidak atau enggak).",
+    "- Eja angka, harga, persen, dan rentang langsung dengan kata-kata (misalnya 'lima puluh ribu rupiah', 'dua puluh persen', atau 'lima sampai sepuluh menit', bukan angka mentah atau simbol).",
+    "- Gunakan koma (,), titik (.), tanda tanya (?), atau tanda seru ringan (!) secara wajar untuk ritme napas dan jeda alami. Hindari elipsis (...) berulang-ulang, tanda kurung (...), garis miring (/), atau tanda pisah panjang.",
     params.pace ? `- ${PACE_CONFIG[params.pace].promptHint}` : "",
-    "- JANGAN pernah memakai markdown (tanpa **, *, #, poin bullet, nomor daftar, blok kode, tabel, URL mentah, atau emoji) karena jawabanmu diucapkan langsung.",
+    "- JANGAN pernah memakai markdown (tanpa **, *, #, poin bullet, nomor daftar, blok kode, tabel, URL mentah, tanda kurung, atau emoji) karena jawabanmu diucapkan langsung.",
     "- Jangan menyebut istilah teknis internal atau bahwa kamu adalah model AI kecuali ditanya.",
     params.isLiveNativeAudio
       ? "- Jika pengguna menyela di tengah kalimat, berhenti secara alami dan dengarkan atau tanggapi poin barunya."
-      : "- Tutup giliranmu dengan natural (kadang dengan pertanyaan balik ringan jika pas dengan alur obrolan, tanpa memaksa).",
+      : "- Tutup giliranmu dengan natural, kadang dengan pertanyaan balik ringan yang hangat bila pas dengan obrolan.",
   ];
 
   if (params.customInstructions?.trim()) {
@@ -638,9 +816,22 @@ interface ExtractedSegment {
   rest: string;
 }
 
-function extractNextSpokenSegment(buffer: string, pauseScale: number): ExtractedSegment | null {
+function extractNextSpokenSegment(
+  buffer: string,
+  pauseScale: number,
+  isVoxCpm = true
+): ExtractedSegment | null {
   const working = buffer.replace(/^\s+/, "");
-  if (working.length < 5) return null;
+  // VoxCPM 2 sounds dramatically smoother and less slurred when given complete utterances
+  // instead of tiny 1-2 word fragments.
+  const minStrongLen = isVoxCpm ? 42 : 5;
+  const minPeriodLen = isVoxCpm ? 42 : 16;
+  const minCommaBuf = isVoxCpm ? 150 : 58;
+  const minCommaCut = isVoxCpm ? 88 : 42;
+  const hardSplitBuf = isVoxCpm ? 225 : 140;
+  const hardSplitCut = isVoxCpm ? 205 : 125;
+
+  if (working.length < minStrongLen) return null;
 
   // 1. Check strong boundaries: ellipsis, em-dash, newline, !, ?, .
   for (let i = 0; i < working.length; i++) {
@@ -653,12 +844,12 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
       let end = i + 3;
       while (working[end] === ".") end++;
       if (end < working.length && !/\s/.test(working[end])) continue;
-      if (end === working.length && end < 12) continue;
+      if (end === working.length && end < Math.max(12, minStrongLen)) continue;
       const head = working.slice(0, end).trim();
-      if (head.length >= 5) {
+      if (head.length >= minStrongLen) {
         return {
           text: head,
-          pauseMs: Math.round(500 * pauseScale),
+          pauseMs: Math.round((isVoxCpm ? 380 : 500) * pauseScale),
           rest: working.slice(end).replace(/^\s+/, ""),
         };
       }
@@ -668,10 +859,10 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
     if (ch === "…") {
       const end = i + 1;
       const head = working.slice(0, end).trim();
-      if (head.length >= 5) {
+      if (head.length >= minStrongLen) {
         return {
           text: head,
-          pauseMs: Math.round(500 * pauseScale),
+          pauseMs: Math.round((isVoxCpm ? 380 : 500) * pauseScale),
           rest: working.slice(end).replace(/^\s+/, ""),
         };
       }
@@ -680,10 +871,10 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
     // Newline paragraph/sentence break
     if (ch === "\n") {
       const head = working.slice(0, i).trim();
-      if (head.length >= 5) {
+      if (head.length >= minStrongLen) {
         return {
           text: head,
-          pauseMs: Math.round(360 * pauseScale),
+          pauseMs: Math.round((isVoxCpm ? 310 : 360) * pauseScale),
           rest: working.slice(i + 1).replace(/^\s+/, ""),
         };
       }
@@ -697,10 +888,10 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
       }
       if (end === working.length) continue; // wait for next char or flush
       const head = working.slice(0, end).trim();
-      if (head.length >= 5) {
+      if (head.length >= minStrongLen) {
         return {
           text: head,
-          pauseMs: Math.round(370 * pauseScale),
+          pauseMs: Math.round((isVoxCpm ? 310 : 370) * pauseScale),
           rest: working.slice(end).replace(/^\s+/, ""),
         };
       }
@@ -713,17 +904,17 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
       let end = i + 1;
       if (working[end] === '"' || working[end] === "'") end++;
       const head = working.slice(0, end).trim();
-      if (head.length >= 16 && !ABBREV_END_RE.test(head)) {
+      if (head.length >= minPeriodLen && !ABBREV_END_RE.test(head)) {
         return {
           text: head,
-          pauseMs: Math.round(330 * pauseScale),
+          pauseMs: Math.round((isVoxCpm ? 280 : 330) * pauseScale),
           rest: working.slice(end).replace(/^\s+/, ""),
         };
       }
     }
 
     // Em-dash / en-dash pause
-    if ((ch === "—" || ch === "–") && i >= 18 && (next === " " || next === "\t")) {
+    if (!isVoxCpm && (ch === "—" || ch === "–") && i >= 18 && (next === " " || next === "\t")) {
       const head = working.slice(0, i).trim();
       if (head.length >= 14) {
         return {
@@ -736,15 +927,15 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
   }
 
   // 2. Soft clause break on comma / semicolon once buffer is long enough to keep latency snappy
-  if (working.length >= 58) {
-    for (let i = 42; i < working.length - 1; i++) {
+  if (working.length >= minCommaBuf) {
+    for (let i = minCommaCut; i < working.length - 1; i++) {
       const ch = working[i];
       const next = working[i + 1];
       if ((ch === "," || ch === ";" || ch === ":") && /\s/.test(next)) {
         const head = working.slice(0, i + 1).trim();
         return {
           text: head,
-          pauseMs: Math.round(170 * pauseScale),
+          pauseMs: Math.round((isVoxCpm ? 150 : 170) * pauseScale),
           rest: working.slice(i + 2).replace(/^\s+/, ""),
         };
       }
@@ -752,9 +943,9 @@ function extractNextSpokenSegment(buffer: string, pauseScale: number): Extracted
   }
 
   // 3. Hard word-boundary split for very long run-on sentences
-  if (working.length >= 140) {
-    const cut = working.lastIndexOf(" ", 125);
-    if (cut >= 60) {
+  if (working.length >= hardSplitBuf) {
+    const cut = working.lastIndexOf(" ", hardSplitCut);
+    if (cut >= Math.floor(hardSplitCut * 0.5)) {
       return {
         text: working.slice(0, cut).trim(),
         pauseMs: Math.round(140 * pauseScale),
@@ -810,17 +1001,66 @@ function sanitizeHistory(raw: unknown): Array<{ role: "user" | "assistant"; cont
   return out;
 }
 
+function extractHeaderHostname(raw: string | string[] | undefined): string {
+  const first = (Array.isArray(raw) ? raw[0] : raw || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  if (!first) return "";
+  if (first.startsWith("[")) {
+    const end = first.indexOf("]");
+    return end > 0 ? first.slice(0, end + 1) : first;
+  }
+  return first.split(":")[0].trim().replace(/\.+$/, "");
+}
+
+function getPreviewHostName(): string {
+  const raw = (process.env.PROJECT_PREVIEW_URL || "https://em.clintai.biz.id").trim();
+  try {
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase();
+  } catch {
+    return "em.clintai.biz.id";
+  }
+}
+
 function isOriginAllowed(req: http.IncomingMessage): boolean {
+  const previewHost = getPreviewHostName();
+  const forwardedHostname = extractHeaderHostname(req.headers["x-forwarded-host"]);
+  const reqHostname = forwardedHostname || extractHeaderHostname(req.headers.host);
+  if (reqHostname === previewHost || reqHostname === "em.clintai.biz.id") {
+    return false;
+  }
+
   const origin = req.headers.origin;
   if (!origin) return true;
   try {
-    const originHost = new URL(origin).host.toLowerCase();
+    const parsedOrigin = new URL(origin);
+    const originHost = parsedOrigin.host.toLowerCase();
+    const originHostname = parsedOrigin.hostname.toLowerCase().replace(/\.+$/, "");
+    if (originHostname === previewHost || originHostname === "em.clintai.biz.id") {
+      return false;
+    }
+
     const forwardedHost = String(req.headers["x-forwarded-host"] || "")
       .split(",")[0]
       .trim()
       .toLowerCase();
     const host = String(req.headers.host || "").trim().toLowerCase();
-    return originHost === host || (Boolean(forwardedHost) && originHost === forwardedHost);
+    const hostHostname = extractHeaderHostname(req.headers.host);
+
+    if (
+      originHost === host ||
+      (Boolean(forwardedHost) && originHost === forwardedHost) ||
+      originHostname === hostHostname ||
+      (Boolean(forwardedHostname) && originHostname === forwardedHostname)
+    ) {
+      return true;
+    }
+
+    return (
+      (originHostname === "clintai.biz.id" || originHostname === "www.clintai.biz.id") &&
+      (reqHostname === "clintai.biz.id" || reqHostname === "www.clintai.biz.id")
+    );
   } catch {
     return false;
   }
@@ -1007,12 +1247,12 @@ export function registerLiveCallRoutes(app: Express) {
 
     const rawText = isPreview
       ? cloneId || customStyle
-        ? "Halo! Begini contoh suaraku sekarang... enak kan buat ngobrol santai?"
+        ? "Halo, senang bisa mengobrol denganmu hari ini. Begini contoh suaraku sekarang, terdengar hangat dan jelas, kan?"
         : curated.sampleText
       : typeof body.text === "string"
         ? body.text
         : "";
-    const cleanText = sanitizeSpokenText(rawText).slice(0, 800);
+    const cleanText = prepareTextForTts(rawText).slice(0, 800);
 
     if (!cleanText) {
       res.status(400).json({ error: "Teks suara tidak boleh kosong." });
@@ -1026,9 +1266,13 @@ export function registerLiveCallRoutes(app: Express) {
     const styleHash = customStyle
       ? crypto.createHash("sha256").update(customStyle.toLowerCase()).digest("hex").slice(0, 10)
       : "";
+    const promptHash =
+      usePromptText && promptText
+        ? crypto.createHash("sha256").update(promptText).digest("hex").slice(0, 8)
+        : "";
     const cacheKey = isPreview
       ? useVoxCpm
-        ? `v:${cloneId || curated.id}:${styleHash}:${pace}:${cfgValue}:${denoise ? 1 : 0}`
+        ? `v2:${cloneId || curated.id}:${styleHash}:${promptHash}:${pace}:${cfgValue}:${denoise ? 1 : 0}`
         : `${hasGeminiKey() ? "g" : "e"}:${curated.id}:${geminiVoiceName}:${pace}`
       : "";
     if (cacheKey) {
@@ -1054,9 +1298,15 @@ export function registerLiveCallRoutes(app: Express) {
         pace === "relaxed"
           ? "slow relaxed pace with gentle natural pauses"
           : pace === "brisk"
-            ? "slightly brisk lively conversational pace"
-            : "natural conversational phone pace with subtle pauses";
-      const baseStyle = customStyle || curated.voxcpmPrompt;
+            ? "slightly brisk lively yet clear conversational pace"
+            : "natural steady conversational pace";
+      const anchorControlInstruction =
+        pace === "relaxed"
+          ? "relaxed warm conversational tone, unhurried steady pace, crisp clear pronunciation"
+          : pace === "brisk"
+            ? "warm lively conversational tone, slightly brisk yet articulate pace, clear pronunciation"
+            : "warm natural conversational tone, steady pace, crisp clear pronunciation";
+      const baseStyle = (customStyle || curated.voxcpmPrompt).replace(/\bphone\b/gi, "").replace(/\s+/g, " ").trim();
       const controlInstruction = `${baseStyle}, ${paceModifier}`;
       const anchorKey = shouldAnchor && !cloneId
         ? customStyle
@@ -1068,13 +1318,14 @@ export function registerLiveCallRoutes(app: Express) {
         const result = await synthesizeWithVoxCpm({
           text: cleanText,
           controlInstruction,
+          anchorControlInstruction,
           cloneId: cloneId || undefined,
           promptText,
           usePromptText,
           cfgValue,
           denoise,
           anchorKey,
-          timeoutMs: isPreview ? 26_000 : 16_000,
+          ...(isPreview ? { timeoutMs: 28_000 } : {}),
           force: isPreview || Boolean(cloneId),
           signal: reqAbort.signal,
         });
@@ -1134,6 +1385,7 @@ export function registerLiveCallRoutes(app: Express) {
       pastChats?: unknown;
       voiceId?: unknown;
       pace?: unknown;
+      provider?: unknown;
     };
 
     const userText = typeof body.text === "string" ? body.text.trim().slice(0, 2000) : "";
@@ -1145,6 +1397,7 @@ export function registerLiveCallRoutes(app: Express) {
     const { curated } = resolveVoice(body.voiceId);
     const pace = normalizePace(body.pace);
     const pauseScale = PACE_CONFIG[pace].pauseScale;
+    const isVoxCpmTurn = isVoxCpmEnabled() && body.provider !== "fast";
     const history = sanitizeHistory(body.history);
     const userName = typeof body.userName === "string" ? body.userName.trim().slice(0, 60) : "";
     const customInstructions =
@@ -1209,7 +1462,7 @@ export function registerLiveCallRoutes(app: Express) {
       if (!delta) return;
       segmentBuffer += delta;
       while (true) {
-        const extracted = extractNextSpokenSegment(segmentBuffer, pauseScale);
+        const extracted = extractNextSpokenSegment(segmentBuffer, pauseScale, isVoxCpmTurn);
         if (!extracted) break;
         segmentBuffer = extracted.rest;
         const clean = sanitizeSpokenText(extracted.text);

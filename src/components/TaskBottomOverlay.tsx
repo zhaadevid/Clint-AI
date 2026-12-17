@@ -64,12 +64,12 @@ export const TaskBottomOverlay: React.FC<TaskBottomOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-end justify-center bg-black/25 dark:bg-black/45 backdrop-blur-[2px] p-2 sm:p-4"
+      className="fixed left-0 right-0 top-[var(--app-vv-top,0px)] h-[var(--app-vv-height,100dvh)] z-40 flex items-end justify-center bg-black/25 dark:bg-black/45 backdrop-blur-[2px] p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Klarifikasi Kebutuhan"
     >
-      <div className="animate-sheet-slide-up w-full max-w-[700px] rounded-t-3xl sm:rounded-3xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-[0_-10px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_-10px_44px_rgba(0,0,0,0.48)] overflow-hidden flex flex-col max-h-[78vh]">
+      <div className="animate-sheet-slide-up w-full max-w-[700px] rounded-t-3xl sm:rounded-3xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-[0_-10px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_-10px_44px_rgba(0,0,0,0.48)] overflow-hidden flex flex-col max-h-[min(78dvh,calc(var(--app-vv-height,100dvh)-1rem))]">
         {/* Header */}
         <div className="px-5 pt-3 pb-2.5 border-b border-[var(--claude-border)]/70 flex items-center justify-between gap-3 bg-[var(--claude-sidebar)]/55">
           <div className="flex items-center gap-2 min-w-0">
@@ -148,7 +148,7 @@ export const TaskBottomOverlay: React.FC<TaskBottomOverlayProps> = ({
                         ? "Atau tulis detail lain sesuai kebutuhan Anda..."
                         : "Tulis jawaban spesifik Anda..."
                     }
-                    className="w-full px-3.5 py-2 rounded-xl bg-[var(--claude-bg)] border border-[var(--claude-border)] text-[13px] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/70 focus:outline-none focus:border-[var(--claude-accent)]"
+                    className="w-full px-3.5 py-2 rounded-xl bg-[var(--claude-bg)] border border-[var(--claude-border)] text-[16px] sm:text-[13px] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/70 focus:outline-none focus:border-[var(--claude-accent)]"
                   />
                 </div>
               );
