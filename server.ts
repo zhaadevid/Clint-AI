@@ -29,6 +29,9 @@ import {
   getXkiroApiKey,
   toOpenAiTools,
   parseSanitizedToolArgs,
+  isCompleteJsonObject,
+  extractPartialJsonStringField,
+  extractInlineToolCalls,
   parseStructuredArray,
   parseBooleanArg,
   normalizeEnumValue,
@@ -175,7 +178,7 @@ function renderPreviewStatusHtml(title: string, message: string): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, nofollow" />
-<title>${safeTitle} — ClinAI</title>
+<title>${safeTitle} — Clint AI</title>
 <link rel="icon" type="image/png" href="${safeHome}/assets/aistudio/clintai_12221f57.png" />
 <style>
   :root { color-scheme: light dark; }
@@ -192,7 +195,7 @@ function renderPreviewStatusHtml(title: string, message: string): string {
   <main class="card">
     <h1>${safeTitle}</h1>
     <p>${safeMessage}</p>
-    <a href="${safeHome}">Buka ClinAI</a>
+    <a href="${safeHome}">Buka Clint AI</a>
   </main>
 </body>
 </html>`;
@@ -307,7 +310,7 @@ function getObjectBody(raw: unknown): Record<string, unknown> {
 }
 
 // Strict host isolation for https://em.clintai.biz.id/{slug}/
-// Mounted FIRST so the preview subdomain can never reach /api/*, /ws/*, or the main ClinAI homepage.
+// Mounted FIRST so the preview subdomain can never reach /api/*, /ws/*, or the main Clint AI homepage.
 app.use((req, res, next) => {
   const hostname = getRequestHostname(req);
   if (!isPreviewDomainHost(hostname)) {
@@ -342,8 +345,8 @@ app.use((req, res, next) => {
     sendPreviewNotFound(
       req,
       res,
-      "Halaman Live Preview ClinAI",
-      "Domain ini hanya menayangkan proyek yang selesai dibuat di ClinAI. Buka tautan proyek lengkap dengan kode slug atau kembali ke halaman utama."
+      "Halaman Live Preview Clint AI",
+      "Domain ini hanya menayangkan proyek yang selesai dibuat di Clint AI. Buka tautan proyek lengkap dengan kode slug atau kembali ke halaman utama."
     );
     return;
   }
@@ -1157,6 +1160,94 @@ function resolveGeminiThinkingLevel(
   return "minimal";
 }
 
+function createIdleTimeoutController(
+  idleMs: number,
+  maxTotalMs: number,
+  parentSignal?: AbortSignal
+): {
+  signal: AbortSignal;
+  touch: () => void;
+  getReason: () => "idle" | "max_total" | "client" | null;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let reason: "idle" | "max_total" | "client" | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let totalTimer: ReturnType<typeof setTimeout> | null = null;
+  let cleaned = false;
+
+  const abortWith = (kind: "idle" | "max_total" | "client", message: string) => {
+    if (reason || controller.signal.aborted) return;
+    reason = kind;
+    controller.abort(new Error(message));
+  };
+
+  const resetIdle = () => {
+    if (cleaned || controller.signal.aborted) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      abortWith("idle", "UPSTREAM_IDLE_TIMEOUT");
+    }, idleMs);
+    idleTimer.unref?.();
+  };
+
+  totalTimer = setTimeout(() => {
+    abortWith("max_total", "UPSTREAM_MAX_TIMEOUT");
+  }, maxTotalMs);
+  totalTimer.unref?.();
+  resetIdle();
+
+  const onParentAbort = () => {
+    abortWith("client", "CLIENT_ABORTED");
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    touch: resetIdle,
+    getReason: () => reason,
+    cleanup: () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (totalTimer) {
+        clearTimeout(totalTimer);
+        totalTimer = null;
+      }
+      if (parentSignal) {
+        parentSignal.removeEventListener("abort", onParentAbort);
+      }
+    },
+  };
+}
+
+function startSseHeartbeat(res: express.Response, intervalMs = 15000): () => void {
+  let stopped = false;
+  const timer = setInterval(() => {
+    if (stopped || res.writableEnded || res.destroyed) return;
+    try {
+      res.write(": keepalive\n\n");
+    } catch {
+      // Ignore write errors on closing sockets
+    }
+  }, intervalMs);
+  timer.unref?.();
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
 function formatApiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes("API_KEY_MISSING")) {
@@ -1175,6 +1266,36 @@ function formatApiError(err: unknown): { status: number; message: string } {
     return {
       status: 429,
       message: "Batas kuota permintaan tercapai (429). Silakan coba lagi sebentar lagi.",
+    };
+  }
+  if (raw.includes("UPSTREAM_IDLE_TIMEOUT") || raw.includes("TimeoutError") || raw.includes("ETIMEDOUT")) {
+    return {
+      status: 504,
+      message: "Model AI terlalu lama tidak merespons. Silakan coba lagi atau ganti ke Clint Core / Clint 4 Hydrogen.",
+    };
+  }
+  if (raw.includes("UPSTREAM_MAX_TIMEOUT")) {
+    return {
+      status: 504,
+      message: "Waktu pemrosesan satu langkah melewati batas. Silakan lanjutkan atau coba lagi.",
+    };
+  }
+  if (raw.includes("XKIRO_NO_TOOL_CALLS")) {
+    return {
+      status: 502,
+      message: "Model yang dipilih berhenti sebelum menjalankan langkah pengerjaan tugas. Coba lagi atau pilih Clint Core / Clint 4 Hydrogen.",
+    };
+  }
+  if (
+    raw.includes("502") ||
+    raw.includes("503") ||
+    raw.includes("504") ||
+    raw.includes("UNAVAILABLE") ||
+    raw.includes("fetch failed")
+  ) {
+    return {
+      status: 503,
+      message: "Layanan model AI sedang sibuk atau koneksi terputus sementara. Silakan coba lagi sebentar lagi.",
     };
   }
   return {
@@ -1897,12 +2018,16 @@ app.post("/api/chat", async (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
+  req.setTimeout?.(0);
+  res.setTimeout?.(0);
   req.socket?.setNoDelay?.(true);
   res.flushHeaders?.();
 
   let clientClosed = false;
   const upstreamAbort = new AbortController();
+  const stopChatHeartbeat = startSseHeartbeat(res, 15000);
   res.on("close", () => {
+    stopChatHeartbeat();
     if (!res.writableFinished) {
       clientClosed = true;
       upstreamAbort.abort();
@@ -2881,18 +3006,30 @@ app.post("/api/chat", async (req, res) => {
           : {}),
       };
 
-      const upstream = await fetch("https://xkiro.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${xkiroKey}`,
-        },
-        body: JSON.stringify(bodyPayload),
-        signal: AbortSignal.any([upstreamAbort.signal, AbortSignal.timeout(90000)]),
-      });
+      const timeoutCtrl = createIdleTimeoutController(65_000, 300_000, upstreamAbort.signal);
+      let upstream: Response;
+      try {
+        upstream = await fetch("https://xkiro.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${xkiroKey}`,
+          },
+          body: JSON.stringify(bodyPayload),
+          signal: timeoutCtrl.signal,
+        });
+        timeoutCtrl.touch();
+      } catch (err) {
+        const reason = timeoutCtrl.getReason();
+        timeoutCtrl.cleanup();
+        if (reason === "idle") throw new Error("UPSTREAM_IDLE_TIMEOUT");
+        if (reason === "max_total") throw new Error("UPSTREAM_MAX_TIMEOUT");
+        throw err;
+      }
 
       if (!upstream.ok || !upstream.body) {
         const errBody = await upstream.text().catch(() => "");
+        timeoutCtrl.cleanup();
         throw new Error(
           `xKiro API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
         );
@@ -2985,26 +3122,36 @@ app.post("/api/chat", async (req, res) => {
         }
       };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (clientClosed) break;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (clientClosed) break;
 
-        if (done) {
-          sseBuffer += decoder.decode();
-          for (const rawLine of sseBuffer.split("\n")) {
+          if (done) {
+            sseBuffer += decoder.decode();
+            for (const rawLine of sseBuffer.split("\n")) {
+              processSseLine(rawLine);
+            }
+            sseBuffer = "";
+            break;
+          }
+          timeoutCtrl.touch();
+
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split("\n");
+          sseBuffer = lines.pop() || "";
+
+          for (const rawLine of lines) {
             processSseLine(rawLine);
           }
-          sseBuffer = "";
-          break;
         }
-
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split("\n");
-        sseBuffer = lines.pop() || "";
-
-        for (const rawLine of lines) {
-          processSseLine(rawLine);
-        }
+      } catch (err) {
+        const reason = timeoutCtrl.getReason();
+        if (reason === "idle") throw new Error("UPSTREAM_IDLE_TIMEOUT");
+        if (reason === "max_total") throw new Error("UPSTREAM_MAX_TIMEOUT");
+        throw err;
+      } finally {
+        timeoutCtrl.cleanup();
       }
 
       flushStreamBuffers();
@@ -3492,6 +3639,7 @@ app.post("/api/chat", async (req, res) => {
     const formatted = formatApiError(err);
     sendEvent({ type: "error", error: formatted.message });
   } finally {
+    stopChatHeartbeat();
     if (!res.writableEnded) {
       res.end();
     }
@@ -3791,6 +3939,89 @@ const TASK_TOOLS = [
   },
 ];
 
+const CORE_TASK_TOOL_NAMES = new Set([
+  "workspaceWriteFile",
+  "workspaceReadFile",
+  "workspaceListFiles",
+  "workspaceDeleteFile",
+  "verifyWorkspace",
+  "submitFinalReport",
+]);
+
+function wantsTaskBuildDeliverable(text: string): boolean {
+  return /\b(buat(kan)?|bangun|bikin|develop|build|create|website|web\s*app|aplikasi|halaman|landing|dashboard|portofolio|portfolio|kalkulator|game|modul|komponen|skrip|script|kode|code|file|proyek|project|html|css|react|sistem|toko\s*online|company\s*profile|form)\b/i.test(
+    text || ""
+  );
+}
+
+function looksLikePrematureTaskIntro(text: string): boolean {
+  const trimmed = (text || "").trim();
+  if (!trimmed || trimmed.length > 900) return false;
+  return /\b(mari mulai|yuk mulai|akan (segera )?(saya|aku) (kerjakan|buat|bangun|tulis|mulai|lanjutkan|siapkan)|langsung (saya |aku )?(kerjakan|buat|bangun|tulis|mulai|lanjutkan|siapkan)|saya mulai|aku mulai|sedang (saya |aku )?(kerjakan|siapkan|buat)|let'?s (get )?start|let me (start|begin|create|build|write)|i(?:'ll| will) (start|begin|now create|now build|now write|get started))\b/i.test(
+    trimmed
+  );
+}
+
+function selectTaskTools(params: {
+  hintText: string;
+  phaseAction: string;
+  hop: number;
+  hasPlan: boolean;
+  hasFiles: boolean;
+  hasAttachments: boolean;
+  memoryEnabled: boolean;
+}): typeof TASK_TOOLS {
+  const allowed = new Set<string>(CORE_TASK_TOOL_NAMES);
+  const text = params.hintText || "";
+  const lower = text.toLowerCase();
+
+  if (params.phaseAction === "start" && params.hop === 0 && !params.hasFiles && !params.hasPlan) {
+    allowed.add("askClarification");
+  }
+  if (!params.hasPlan) {
+    allowed.add("createTaskPlan");
+  } else {
+    allowed.add("updatePlanStep");
+  }
+
+  if (
+    params.hasFiles ||
+    wantsTaskBuildDeliverable(text) ||
+    /\b(test|tes|uji|algoritma|algorithm|fungsi|function|logika|logic|debug|bug|error|perbaiki|fix|api|node|typescript|javascript)\b/i.test(
+      lower
+    )
+  ) {
+    allowed.add("runTestScript");
+  }
+
+  if (
+    /\b(plugin|audit|metrics|metrik|analisis\s+kode|kualitas\s+kode|csv|json|dependency|dependensi|package\.json)\b/i.test(
+      lower
+    )
+  ) {
+    allowed.add("runPlugin");
+  }
+
+  const hasUrl = /https?:\/\/\S+|www\.\S+/i.test(text);
+  if (
+    hasUrl ||
+    params.hasAttachments ||
+    /\b(skill|skills|github|gitlab|gist|katalog|pasang\s+skill|instal(l)?|aturan\s+khusus|panduan\s+khusus)\b/i.test(
+      lower
+    )
+  ) {
+    allowed.add("listAvailableSkills");
+    allowed.add("installSkill");
+    allowed.add("executeSkill");
+  }
+
+  for (const chatTool of selectChatTools(text, false, params.memoryEnabled)) {
+    allowed.add(chatTool.name);
+  }
+
+  return TASK_TOOLS.filter((t) => allowed.has(t.name));
+}
+
 function buildAutonomousTaskInstruction(params: {
   style: string;
   customInstructions?: string;
@@ -3802,22 +4033,25 @@ function buildAutonomousTaskInstruction(params: {
 }): string {
   const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
-    "Anda adalah **ClinAI Autonomous Agent** — Agen AI otonom modern dengan penalaran mendalam, kemampuan menginstal & mengeksekusi skill dari mana saja (GitHub, GitLab, URL publik, atau file/teks pengguna), pengelolaan file proyek, plugin, browser automation, debugging, testing, serta verifikasi hasil.",
+    "Anda adalah **Clint AI Autonomous Agent** — Agen AI otonom modern dengan penalaran tajam, pengelolaan file proyek, testing, serta verifikasi hasil.",
     "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
     "ATURAN KERAHASIAAN NAMA INTERNAL: Jangan menyebut kata 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', atau nama fungsi tool mentah di teks jawaban untuk pengguna. Jelaskan tindakan secara natural.",
     `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
-1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2–3 pertanyaan singkat dengan 2–4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna. DILARANG menggunakan pertanyaan template generik atau menanyakan hal yang sudah dijelaskan pengguna.
-2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas (langsung pada fase 'start' jika tidak perlu klarifikasi, atau setelah pengguna menjawab 'clarify_answer'), Anda boleh mencatat rencana singkat dengan ` + "`createTaskPlan`" + ` (opsional) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
-3. **Instalasi & Eksekusi Skill Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Jangan mengandalkan skill template kaku. Jika pengguna menyertakan URL GitHub, GitLab, Gist, tautan web lain, atau memberikan instruksi/lampiran skill sendiri, panggil ` + "`installSkill`" + ` (gunakan ` + "`sourceUrl`" + ` untuk URL atau ` + "`instructions`" + ` untuk skill dari pengguna) lalu WAJIB panggil ` + "`executeSkill`" + ` agar seluruh aturan dan checklist skill tersebut benar-benar dijalankan. Anda juga dapat merancang skill dinamis baru yang spesifik untuk tugas ini dan mengeksekusinya.
-4. **Penalaran Nyata & Ringkas**: Saat berpikir sebelum memanggil tool, tuliskan poin-poin langkah nyata yang sedang dianalisis atau dikerjakan sesuai konteks proyek saat ini dalam bahasa pengguna secara ringkas dan mengalir (tanpa daftar checklist template yang berulang).
-5. **Eksekusi Penuh Hingga Proyek Jadi (` + "`workspaceWriteFile`" + `)**: Setelah kebutuhan jelas (fase 'start', 'clarify_answer', atau 'followup'), JANGAN berhenti streaming sebelum proyek selesai dibangun! Tulis semua file proyek secara lengkap (` + "`index.html`" + `, ` + "`styles.css`" + `, ` + "`app.js`" + `, modul kode, atau laporan) tanpa placeholder/pemotongan. SELALU gunakan path relatif (seperti ` + "`./styles.css`" + ` atau ` + "`app.js`" + `, BUKAN diawali ` + "`/`" + `) agar aset tetap termuat sempurna di subpath ${params.projectUrl}.
-6. **Verifikasi & Testing Wajib (` + "`verifyWorkspace`" + ` / ` + "`runTestScript`" + `)**: Sebelum selesai, WAJIB jalankan ` + "`verifyWorkspace`" + ` (dan ` + "`runTestScript`" + ` untuk logika). Perbaiki setiap error hingga lulus 100%.
+1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2–3 pertanyaan singkat dengan 2–4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna.
+2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas, Anda boleh memanggil ` + "`createTaskPlan`" + ` sekali (opsional — untuk proyek 2–4 file Anda juga boleh langsung menulis ` + "`workspaceWriteFile`" + `) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
+3. **Instalasi & Eksekusi Skill Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Hanya gunakan jika pengguna menyertakan URL GitHub/GitLab/Gist/tautan skill atau instruksi/lampiran skill sendiri. Jika ya, panggil ` + "`installSkill`" + ` lalu ` + "`executeSkill`" + `.
+4. **Penalaran Ringkas & Hemat Token**: Saat berpikir sebelum memanggil tool, tulis penalaran yang sangat singkat dan langsung ke aksi (maksimal 2–4 poin singkat, jangan bertele-tele atau mengulang rencana).
+5. **DILARANG Berhenti di Kalimat Pembuka (` + "`workspaceWriteFile`" + `)**:
+   - Jika Anda menulis kalimat pengantar seperti "Baik, saya langsung kerjakan...", batasi **maksimal 1 kalimat singkat** dan **WAJIB panggil tool (` + "`createTaskPlan`" + ` atau ` + "`workspaceWriteFile`" + `) di respons yang SAMA**. JANGAN pernah mengirim teks pengantar saja lalu berhenti.
+   - Tulis **maksimal 1–2 file ` + "`workspaceWriteFile`" + ` per giliran** agar cepat tersimpan, tidak terpotong batas output, dan tidak timeout.
+   - Tulis setiap file secara lengkap dari awal hingga akhir tanpa placeholder atau pemotongan (` + "`// ...`" + ` / ` + "`TODO`" + `). SELALU gunakan path relatif (` + "`./styles.css`" + `, ` + "`./app.js`" + `, BUKAN diawali ` + "`/`" + `) agar aset termuat sempurna di subpath ${params.projectUrl}.
+   - Jika di ruang kerja sudah ada file dari langkah sebelumnya, jangan tulis ulang kecuali memang perlu diubah — lanjutkan file yang belum dibuat.
+6. **Verifikasi & Testing Wajib (` + "`verifyWorkspace`" + ` / ` + "`runTestScript`" + `)**: Sebelum selesai, WAJIB jalankan ` + "`verifyWorkspace`" + ` (dan ` + "`runTestScript`" + ` untuk logika penting). Perbaiki setiap error hingga lulus 100%.
 7. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah verifikasi lulus, panggil ` + "`submitFinalReport`" + ` dan tulis ringkasan akhir yang rapi. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl} — sertakan URL ini secara jelas jika proyek web telah dibuat.`,
     `Status Fase Saat Ini: ${params.phaseAction}.`,
     `URL Proyek Unik Sesi Ini: ${params.projectUrl}`,
     `Skill yang Sudah Terpasang:\n${params.installedSkillsSummary || "(Belum ada skill terpasang)"}`,
     `File di Ruang Kerja Tugas Saat Ini:\n${params.workspaceFilesSummary || "(Ruang kerja masih kosong)"}`,
-    "Saat menulis file kode (`workspaceWriteFile`) atau blok kode markdown, SELALU tulis kode lengkap 100% dari awal hingga akhir tanpa komentar pemotongan seperti '// ...' atau 'TODO'.",
     `Gaya bahasa laporan: ${styleNote}`,
   ];
 
@@ -3936,12 +4170,16 @@ app.post("/api/task", async (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
+  req.setTimeout?.(0);
+  res.setTimeout?.(0);
   req.socket?.setNoDelay?.(true);
   res.flushHeaders?.();
 
   let clientClosed = false;
   const upstreamAbort = new AbortController();
+  const stopTaskHeartbeat = startSseHeartbeat(res, 15000);
   res.on("close", () => {
+    stopTaskHeartbeat();
     if (!res.writableFinished) {
       clientClosed = true;
       upstreamAbort.abort();
@@ -4047,6 +4285,7 @@ app.post("/api/task", async (req, res) => {
   let workspaceModifiedThisTurn = false;
   const taskToolsUsedSet = new Set<string>();
   const taskSkillsUsedSet = new Set<string>();
+  const succeededWriteCallIds = new Map<string, { path: string; size: number }>();
 
   const executeTaskTool = async (
     call: { id: string; name: string; rawArgs: string },
@@ -4127,7 +4366,12 @@ app.post("/api/task", async (req, res) => {
         type: "function_result" as const,
         call_id: call.id,
         name: call.name,
-        result: JSON.stringify({ ok: true, plan }),
+        result: JSON.stringify({
+          ok: true,
+          planId: plan.id,
+          stepIds: plan.steps.map((s) => s.id),
+          note: "Rencana tersimpan. Langsung tulis file pertama dengan workspaceWriteFile sekarang (maksimal 1-2 file per giliran).",
+        }),
       };
     }
 
@@ -4344,8 +4588,19 @@ app.post("/api/task", async (req, res) => {
     }
 
     if (call.name === "workspaceWriteFile") {
-      const filePath = String(args.path || "");
-      const content = String(args.content || "");
+      const filePath = String(args.path || "").trim();
+      const content = typeof args.content === "string" ? args.content : String(args.content ?? "");
+      if (!filePath || (!content && call.rawArgs.trim().length > 40)) {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error:
+              "Argumen workspaceWriteFile tidak lengkap atau terpotong (path/content kosong). Tulis 1 file saja per panggilan dengan JSON valid berisi `path` dan `content` lengkap.",
+          }),
+        };
+      }
       const statusText =
         typeof args.statusText === "string" && args.statusText.trim()
           ? args.statusText.trim()
@@ -4363,6 +4618,7 @@ app.post("/api/task", async (req, res) => {
       });
       try {
         const written = workspaceWriteFile(taskId, filePath, content);
+        succeededWriteCallIds.set(call.id, { path: written.path, size: written.size });
         workspaceModifiedThisTurn = true;
         lastVerificationPassed = false;
         const files = workspaceListFiles(taskId);
@@ -5236,28 +5492,179 @@ app.post("/api/task", async (req, res) => {
   };
 
   const maxTaskHops = 20;
+  const taskToolHintText = [
+    message || "",
+    ...compactedHistory
+      .slice(-4)
+      .filter((m) => m.role === "user")
+      .map((m) => m.content.slice(0, 600)),
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const getActiveTaskTools = (hop: number) =>
+    selectTaskTools({
+      hintText: taskToolHintText,
+      phaseAction,
+      hop,
+      hasPlan: Boolean(currentPlanState),
+      hasFiles: workspaceModifiedThisTurn || initialFiles.length > 0,
+      hasAttachments: attachments.length > 0,
+      memoryEnabled: isMemoryEnabled,
+    });
+
+  const isTaskExecutionPhase =
+    phaseAction === "start" ||
+    phaseAction === "clarify_answer" ||
+    phaseAction === "approve" ||
+    phaseAction === "revise" ||
+    phaseAction === "followup";
+  const promptWantsBuild = wantsTaskBuildDeliverable(taskToolHintText);
+  const promptIsPureResearch =
+    !promptWantsBuild &&
+    /\b(riset|search|research|audit|analisis)\b/i.test(message || "");
+  const expectsDeliverableFiles =
+    isTaskExecutionPhase &&
+    !promptIsPureResearch &&
+    (phaseAction === "clarify_answer" ||
+      phaseAction === "approve" ||
+      phaseAction === "revise" ||
+      promptWantsBuild);
+
+  const hasMadeTaskProgress = () =>
+    workspaceModifiedThisTurn ||
+    pausedForUserInput ||
+    finalReportSubmitted ||
+    Boolean(currentPlanState && !existingPlan);
+
+  const streamedToolLabels = new Map<string, string>();
+  const reportStreamingToolCall = (callId: string, name: string, rawArgs: string) => {
+    const cleanName = name.trim();
+    if (!callId || !cleanName) return;
+    let kind: "file" | "verify" | null = null;
+    let label = "";
+    let detail = "";
+    if (cleanName === "workspaceWriteFile") {
+      kind = "file";
+      const filePath = extractPartialJsonStringField(rawArgs, "path");
+      label = filePath ? `Menulis ${filePath}` : "Menyiapkan file proyek";
+      detail = filePath || "Menyusun kode...";
+    } else if (cleanName === "verifyWorkspace") {
+      kind = "verify";
+      label = "Memverifikasi integritas & sintaks hasil kerja";
+      detail = "Menyiapkan pemeriksaan...";
+    } else if (cleanName === "runTestScript") {
+      kind = "verify";
+      label = "Menjalankan skrip pengujian otomatis";
+      detail = "Menyiapkan pengujian...";
+    }
+    if (!kind || !label) return;
+    const prev = streamedToolLabels.get(callId);
+    if (prev === label) return;
+    streamedToolLabels.set(callId, label);
+    sendEvent({
+      type: "activity",
+      activity: {
+        id: `act-${callId}`,
+        kind,
+        label,
+        detail,
+        status: "running",
+      },
+    });
+  };
+
+  const compactOlderTaskMessages = (msgs: Array<Record<string, unknown>>) => {
+    let keptFullWrites = 0;
+    const seenPaths = new Set<string>();
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const msg = msgs[i];
+      if (msg.role === "tool" && typeof msg.content === "string" && i < msgs.length - 4) {
+        if (msg.content.length > 8000) {
+          msg.content = `${msg.content.slice(0, 8000)}\n...(dipersingkat untuk hemat konteks)`;
+        }
+        continue;
+      }
+      if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls)) continue;
+      for (const tc of msg.tool_calls as Array<{
+        id?: string;
+        function?: { name?: string; arguments?: string };
+      }>) {
+        if (tc.function?.name !== "workspaceWriteFile" || !tc.id) continue;
+        const info = succeededWriteCallIds.get(tc.id);
+        if (!info) continue;
+        const isDuplicatePath = seenPaths.has(info.path);
+        seenPaths.add(info.path);
+        if (!isDuplicatePath && keptFullWrites < 2) {
+          keptFullWrites++;
+          continue;
+        }
+        if (typeof tc.function.arguments === "string" && tc.function.arguments.length > 400) {
+          tc.function.arguments = JSON.stringify({
+            path: info.path,
+            content: `[Tersimpan di ruang kerja (${info.size} B). Gunakan workspaceReadFile jika perlu membaca ulang.]`,
+          });
+        }
+      }
+    }
+  };
 
   const runGeminiTaskLoop = async (
     usePreviousId: boolean,
-    modelOverride?: string
+    modelOverride?: string,
+    resumeFromPartial = false
   ) => {
     if (!ai) throw new Error("API_KEY_MISSING");
     const targetModel = modelOverride || activeGeminiModel;
 
-    const latestBlocks = buildUserContentBlocks(message || "", attachments);
+    const latestFilesNow = resumeFromPartial ? workspaceListFiles(taskId) : initialFiles;
+    const effectiveSystemInstruction = resumeFromPartial
+      ? buildAutonomousTaskInstruction({
+          style,
+          customInstructions,
+          memoryContext,
+          phaseAction: latestFilesNow.length > 0 ? "followup" : phaseAction,
+          projectUrl,
+          installedSkillsSummary: installedSkills
+            .map((s) => `- ${s.name} (${s.id}): ${s.description}`)
+            .join("\n"),
+          workspaceFilesSummary: latestFilesNow
+            .map((f) => `- ${f.path} (${f.language}, ${f.size} B)`)
+            .join("\n"),
+        })
+      : systemInstruction;
+    const effectiveStatelessInstruction = appendOlderSummary(
+      effectiveSystemInstruction,
+      olderHistorySummary
+    );
+
+    const resumeNote = resumeFromPartial
+      ? `\n\n[Catatan sistem: ${
+          finalTaskText.trim()
+            ? "Kalimat pengantar singkat sudah tampil di layar pengguna, jadi jangan ulangi pengantar. "
+            : ""
+        }${
+          latestFilesNow.length > 0
+            ? `File berikut sudah tersimpan di ruang kerja: ${latestFilesNow.map((f) => f.path).join(", ")}. Jangan tulis ulang kecuali perlu diperbaiki. `
+            : ""
+        }Langsung panggil tool untuk menyelesaikan tugas sekarang.]`
+      : "";
+    const effectiveMessage = (message || "") + resumeNote;
+
+    const latestBlocks = buildUserContentBlocks(effectiveMessage, attachments);
     const singleInput =
       latestBlocks.length === 1 && latestBlocks[0].type === "text"
         ? (latestBlocks[0].text as string)
         : latestBlocks;
 
-    const useStatefulChain = Boolean(usePreviousId && previousInteractionId);
+    const useStatefulChain = Boolean(usePreviousId && previousInteractionId && !resumeFromPartial);
     const loopSystemInstruction = useStatefulChain
-      ? systemInstruction
-      : statelessSystemInstruction;
+      ? effectiveSystemInstruction
+      : effectiveStatelessInstruction;
 
     let currentInput: unknown = useStatefulChain
       ? singleInput
-      : buildStatelessInput(compactedHistory, message || "", attachments);
+      : buildStatelessInput(compactedHistory, effectiveMessage, attachments);
 
     let chainPrevId: string | undefined = useStatefulChain
       ? previousInteractionId
@@ -5266,21 +5673,27 @@ app.post("/api/task", async (req, res) => {
     let sentChars = 0;
     let emptyRetries = 0;
     let projectBuildNudges = 0;
-    let needsParagraphBreak = false;
+    let needsParagraphBreak = Boolean(
+      resumeFromPartial && finalTaskText.length > 0 && !finalTaskText.endsWith("\n")
+    );
 
     for (let hop = 0; hop <= maxTaskHops; hop++) {
       if (clientClosed) break;
 
       const allowTools = hop < maxTaskHops && !pausedForUserInput;
-      const validThinking = resolveGeminiThinkingLevel(
-        targetModel,
-        emptyRetries > 0 ? "medium" : "high"
-      );
+      const requestedThinking =
+        projectBuildNudges > 0 || emptyRetries > 0
+          ? "low"
+          : hop === 0 && !resumeFromPartial
+            ? "high"
+            : "medium";
+      const validThinking = resolveGeminiThinkingLevel(targetModel, requestedThinking);
+      const hopTools = allowTools ? getActiveTaskTools(hop) : undefined;
       const stream = await ai.interactions.create({
         model: targetModel,
         input: currentInput as never,
         ...(chainPrevId ? { previous_interaction_id: chainPrevId } : {}),
-        ...(allowTools ? { tools: TASK_TOOLS } : {}),
+        ...(hopTools ? { tools: hopTools } : {}),
         system_instruction: loopSystemInstruction,
         generation_config: {
           thinking_level: validThinking,
@@ -5293,6 +5706,7 @@ app.post("/api/task", async (req, res) => {
       let interactionId = "";
       let requiresAction = false;
       let hopChars = 0;
+      let hopText = "";
       const pendingCalls = new Map<
         number,
         { id: string; name: string; rawArgs: string }
@@ -5321,9 +5735,18 @@ app.post("/api/task", async (req, res) => {
             typeof completed?.output_text === "string" &&
             completed.output_text.length > 0
           ) {
+            const prefix =
+              needsParagraphBreak &&
+              !completed.output_text.startsWith("\n") &&
+              finalTaskText.length > 0 &&
+              !finalTaskText.endsWith("\n")
+                ? "\n\n"
+                : "";
+            needsParagraphBreak = false;
             hopChars += completed.output_text.length;
+            hopText += completed.output_text;
             sentChars += completed.output_text.length;
-            sendEvent({ type: "text", text: completed.output_text });
+            sendEvent({ type: "text", text: prefix + completed.output_text });
           }
         } else if (event.event_type === "step.start") {
           const step = (event as unknown as {
@@ -5342,6 +5765,7 @@ app.post("/api/task", async (req, res) => {
               name: step.name,
               rawArgs: "",
             });
+            reportStreamingToolCall(step.id, step.name, "");
           }
         } else if (event.event_type === "step.delta") {
           const index = (event as unknown as { index?: number }).index;
@@ -5351,6 +5775,7 @@ app.post("/api/task", async (req, res) => {
             const call = pendingCalls.get(index);
             if (call && typeof delta.arguments === "string") {
               call.rawArgs += delta.arguments;
+              reportStreamingToolCall(call.id, call.name, call.rawArgs);
             }
           } else if (
             delta.type === "text" &&
@@ -5367,6 +5792,7 @@ app.post("/api/task", async (req, res) => {
                 : "";
             needsParagraphBreak = false;
             hopChars += delta.text.length;
+            hopText += delta.text;
             sentChars += delta.text.length;
             sendEvent({ type: "text", text: prefix + delta.text });
           } else if (
@@ -5405,50 +5831,40 @@ app.post("/api/task", async (req, res) => {
       }
 
       if (!requiresAction || pendingCalls.size === 0 || hop === maxTaskHops) {
-        const isExecutionPhase =
-          phaseAction === "start" ||
-          phaseAction === "clarify_answer" ||
-          phaseAction === "approve" ||
-          phaseAction === "revise" ||
-          phaseAction === "followup";
-        const wantsBuildDeliverable =
-          /(buat|bangun|bikin|develop|build|create|website|web\s*app|aplikasi|halaman|landing|dashboard|kalkulator|game|modul|komponen|skrip|script|kode|code|file|proyek|project)/i.test(
-            message || ""
-          );
         const currentFilesCount = workspaceListFiles(taskId).length;
+        const isPrematureIntro = looksLikePrematureTaskIntro(hopText);
 
         if (
-          isExecutionPhase &&
+          isTaskExecutionPhase &&
           !pausedForUserInput &&
           !finalReportSubmitted &&
           currentFilesCount === 0 &&
-          projectBuildNudges < 3 &&
+          projectBuildNudges < 2 &&
           hop < maxTaskHops &&
-          (phaseAction === "clarify_answer" ||
-            phaseAction === "approve" ||
-            phaseAction === "revise" ||
-            wantsBuildDeliverable) &&
-          !/(riset|search|research|audit|analisis)/i.test(message || "")
+          (expectsDeliverableFiles || isPrematureIntro)
         ) {
           projectBuildNudges++;
           if (interactionId) chainPrevId = interactionId;
+          if (finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
+            needsParagraphBreak = true;
+          }
           currentInput =
-            "Anda belum membuat file proyek di ruang kerja. Jangan berhenti dulu! Segera bangun seluruh file proyek lengkap menggunakan `workspaceWriteFile`, jalankan `verifyWorkspace`, dan panggil `submitFinalReport`.";
+            "Jangan ulangi kalimat pembuka atau berhenti. Segera tulis file proyek pertama (maksimal 1-2 file per giliran) menggunakan `workspaceWriteFile`, lalu `verifyWorkspace`, dan `submitFinalReport`.";
           continue;
         }
 
         if (
-          isExecutionPhase &&
+          isTaskExecutionPhase &&
           !pausedForUserInput &&
           workspaceModifiedThisTurn &&
           !finalReportSubmitted &&
-          projectBuildNudges < 3 &&
+          projectBuildNudges < 2 &&
           hop < maxTaskHops
         ) {
           projectBuildNudges++;
           if (interactionId) chainPrevId = interactionId;
           currentInput =
-            "File proyek telah dibuat. Pastikan seluruh file lengkap, jalankan `verifyWorkspace`, lalu panggil `submitFinalReport` beserta ringkasan akhir.";
+            "File proyek telah dibuat. Jalankan `verifyWorkspace`, lalu panggil `submitFinalReport` beserta ringkasan akhir.";
           continue;
         }
 
@@ -5581,38 +5997,106 @@ app.post("/api/task", async (req, res) => {
       messages.push({ role: "user", content: latestTaskContent });
     }
 
-    const openAiTools = toOpenAiTools(TASK_TOOLS);
-
     let recoveryRetries = 0;
+    let toolErrorRetries = 0;
+    let timeoutRetries = 0;
+    let truncationRetries = 0;
+    let forceToolChoice = false;
+    let supportsRequiredToolChoice = true;
     let needsParagraphBreak = false;
+
+    const executeAndRecordCalls = async (
+      callsToRun: Array<{ id: string; name: string; rawArgs: string }>,
+      assistantText: string,
+      isFinalHop: boolean
+    ) => {
+      messages.push({
+        role: "assistant",
+        content: assistantText,
+        tool_calls: callsToRun.map((c) => ({
+          id: c.id,
+          type: "function",
+          function: { name: c.name, arguments: c.rawArgs || "{}" },
+        })),
+      });
+      for (const c of callsToRun) {
+        const resStep = await executeTaskTool(c, isFinalHop);
+        messages.push({
+          role: "tool",
+          tool_call_id: resStep.call_id,
+          content: resStep.result,
+        });
+      }
+      compactOlderTaskMessages(messages);
+      if (finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
+        needsParagraphBreak = true;
+      }
+    };
 
     for (let hop = 0; hop <= maxTaskHops; hop++) {
       if (clientClosed) break;
       const allowTools = hop < maxTaskHops && !pausedForUserInput;
+      const openAiTools = allowTools ? toOpenAiTools(getActiveTaskTools(hop)) : undefined;
+      const useRequiredToolChoice = Boolean(
+        allowTools && forceToolChoice && supportsRequiredToolChoice && openAiTools?.length
+      );
+      const effort =
+        hop === 0 && !forceToolChoice && timeoutRetries === 0 && recoveryRetries === 0
+          ? "medium"
+          : "low";
       const splitter = new ThinkTagSplitter();
       const errFilter = new UpstreamToolErrorFilter();
+      const timeoutCtrl = createIdleTimeoutController(75_000, 360_000, upstreamAbort.signal);
 
-      const upstream = await fetch("https://xkiro.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${xkiroKey}`,
-        },
-        body: JSON.stringify({
-          model: requestedModel,
-          messages,
-          stream: true,
-          max_tokens: 32768,
-          reasoning_effort: "high",
-          reasoning: { effort: "high" },
-          enable_thinking: true,
-          ...(allowTools ? { tools: openAiTools } : {}),
-        }),
-        signal: AbortSignal.any([upstreamAbort.signal, AbortSignal.timeout(120000)]),
-      });
+      let upstream: Response;
+      try {
+        upstream = await fetch("https://xkiro.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${xkiroKey}`,
+          },
+          body: JSON.stringify({
+            model: requestedModel,
+            messages,
+            stream: true,
+            max_tokens: 16384,
+            reasoning_effort: effort,
+            reasoning: { effort },
+            enable_thinking: true,
+            ...(openAiTools?.length ? { tools: openAiTools } : {}),
+            ...(useRequiredToolChoice ? { tool_choice: "required" } : {}),
+          }),
+          signal: timeoutCtrl.signal,
+        });
+        timeoutCtrl.touch();
+      } catch (err) {
+        const reason = timeoutCtrl.getReason();
+        timeoutCtrl.cleanup();
+        if (reason === "idle") {
+          if (!hasMadeTaskProgress() && ai) throw new Error("UPSTREAM_IDLE_TIMEOUT");
+          if (timeoutRetries < 1 && !clientClosed) {
+            timeoutRetries++;
+            continue;
+          }
+          throw new Error("UPSTREAM_IDLE_TIMEOUT");
+        }
+        if (reason === "max_total") throw new Error("UPSTREAM_MAX_TIMEOUT");
+        throw err;
+      }
 
       if (!upstream.ok || !upstream.body) {
         const errBody = await upstream.text().catch(() => "");
+        timeoutCtrl.cleanup();
+        if (
+          upstream.status === 400 &&
+          useRequiredToolChoice &&
+          /tool_choice|required/i.test(errBody)
+        ) {
+          supportsRequiredToolChoice = false;
+          hop--;
+          continue;
+        }
         throw new Error(
           `xKiro API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
         );
@@ -5625,6 +6109,9 @@ app.post("/api/task", async (req, res) => {
         number,
         { id: string; name: string; rawArgs: string }
       >();
+      const toolIdToIdx = new Map<string, number>();
+      let nextImplicitToolIdx = 0;
+      let finishReason: string | null = null;
 
       let hopAssistantText = "";
       let flushedForToolCalls = false;
@@ -5650,6 +6137,44 @@ app.post("/api/task", async (req, res) => {
         if (safeTrailing) emitTaskText(safeTrailing);
       };
 
+      const ingestToolCallItems = (
+        items: Array<{
+          index?: number;
+          id?: string;
+          function?: { name?: string; arguments?: string };
+        }>
+      ) => {
+        if (!flushedForToolCalls) {
+          flushedForToolCalls = true;
+          flushStreamBuffers();
+        }
+        for (const tc of items) {
+          let idx: number;
+          if (typeof tc.index === "number") {
+            idx = tc.index;
+            if (idx >= nextImplicitToolIdx) nextImplicitToolIdx = idx + 1;
+            if (tc.id) toolIdToIdx.set(tc.id, idx);
+          } else if (tc.id && toolIdToIdx.has(tc.id)) {
+            idx = toolIdToIdx.get(tc.id)!;
+          } else if (tc.id) {
+            idx = nextImplicitToolIdx++;
+            toolIdToIdx.set(tc.id, idx);
+          } else {
+            idx = Math.max(0, nextImplicitToolIdx - 1);
+          }
+          const existing = toolCallsMap.get(idx) || {
+            id: tc.id || `call_${idx}_${Date.now()}`,
+            name: "",
+            rawArgs: "",
+          };
+          if (tc.id) existing.id = tc.id;
+          if (tc.function?.name) existing.name += tc.function.name;
+          if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+          toolCallsMap.set(idx, existing);
+          reportStreamingToolCall(existing.id, existing.name, existing.rawArgs);
+        }
+      };
+
       const processSseLine = (rawLine: string) => {
         const line = rawLine.trim();
         if (!line.startsWith("data:")) return;
@@ -5658,6 +6183,7 @@ app.post("/api/task", async (req, res) => {
         try {
           const chunk = JSON.parse(payloadStr) as {
             choices?: Array<{
+              finish_reason?: string | null;
               delta?: {
                 content?: string;
                 reasoning_content?: string;
@@ -5668,71 +6194,139 @@ app.post("/api/task", async (req, res) => {
                   function?: { name?: string; arguments?: string };
                 }>;
               };
+              message?: {
+                tool_calls?: Array<{
+                  index?: number;
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
             }>;
           };
-          const delta = chunk.choices?.[0]?.delta;
-          if (!delta) return;
-          const explicitThought = delta.reasoning_content || delta.reasoning;
-          if (typeof explicitThought === "string" && explicitThought.length > 0) {
-            sendEvent({ type: "thought", text: explicitThought });
+          const choice = chunk.choices?.[0];
+          if (!choice) return;
+          if (typeof choice.finish_reason === "string" && choice.finish_reason) {
+            finishReason = choice.finish_reason;
           }
-          if (typeof delta.content === "string" && delta.content.length > 0) {
-            const split = splitter.push(delta.content);
-            if (split.thought) sendEvent({ type: "thought", text: split.thought });
-            if (split.text) {
-              const safe = errFilter.push(split.text);
-              if (safe) emitTaskText(safe);
+          const delta = choice.delta;
+          if (delta) {
+            const explicitThought = delta.reasoning_content || delta.reasoning;
+            if (typeof explicitThought === "string" && explicitThought.length > 0) {
+              sendEvent({ type: "thought", text: explicitThought });
+            }
+            if (typeof delta.content === "string" && delta.content.length > 0) {
+              const split = splitter.push(delta.content);
+              if (split.thought) sendEvent({ type: "thought", text: split.thought });
+              if (split.text) {
+                const safe = errFilter.push(split.text);
+                if (safe) emitTaskText(safe);
+              }
+            }
+            if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+              ingestToolCallItems(delta.tool_calls);
             }
           }
-          if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
-            if (!flushedForToolCalls) {
-              flushedForToolCalls = true;
-              flushStreamBuffers();
-            }
-            for (const tc of delta.tool_calls) {
-              const idx = typeof tc.index === "number" ? tc.index : 0;
-              const existing = toolCallsMap.get(idx) || {
-                id: tc.id || `call_${idx}_${Date.now()}`,
-                name: "",
-                rawArgs: "",
-              };
-              if (tc.id) existing.id = tc.id;
-              if (tc.function?.name) existing.name += tc.function.name;
-              if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
-              toolCallsMap.set(idx, existing);
-            }
+          if (
+            toolCallsMap.size === 0 &&
+            Array.isArray(choice.message?.tool_calls) &&
+            choice.message.tool_calls.length > 0
+          ) {
+            ingestToolCallItems(choice.message.tool_calls);
           }
         } catch {
           // Ignore malformed SSE chunk
         }
       };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (clientClosed) break;
-        if (done) {
-          sseBuffer += decoder.decode();
-          for (const rawLine of sseBuffer.split("\n")) {
+      let streamReadError: unknown = null;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (clientClosed) break;
+          if (done) {
+            sseBuffer += decoder.decode();
+            for (const rawLine of sseBuffer.split("\n")) {
+              processSseLine(rawLine);
+            }
+            sseBuffer = "";
+            break;
+          }
+          timeoutCtrl.touch();
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split("\n");
+          sseBuffer = lines.pop() || "";
+
+          for (const rawLine of lines) {
             processSseLine(rawLine);
           }
-          sseBuffer = "";
-          break;
         }
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split("\n");
-        sseBuffer = lines.pop() || "";
-
-        for (const rawLine of lines) {
-          processSseLine(rawLine);
-        }
+      } catch (err) {
+        streamReadError = err;
+      } finally {
+        timeoutCtrl.cleanup();
       }
 
       flushStreamBuffers();
 
-      const calls = Array.from(toolCallsMap.values()).filter((c) => c.name.trim());
+      if (streamReadError && !clientClosed) {
+        const reason = timeoutCtrl.getReason();
+        const rescuedCalls = Array.from(toolCallsMap.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([, c]) => c)
+          .filter((c) => c.name.trim() && isCompleteJsonObject(c.rawArgs));
+        if (rescuedCalls.length > 0) {
+          await executeAndRecordCalls(rescuedCalls, hopAssistantText, hop === maxTaskHops - 1);
+          if (pausedForUserInput) break;
+          if (timeoutRetries < 2 && hop < maxTaskHops) {
+            timeoutRetries++;
+            messages.push({
+              role: "user",
+              content:
+                "Koneksi terputus sebelum langkah berikutnya selesai. File/langkah di atas sudah tersimpan—lanjutkan sisa file berikutnya (1 file saja per giliran).",
+            });
+            forceToolChoice = true;
+            continue;
+          }
+        }
+        if (reason === "idle") {
+          if (!hasMadeTaskProgress() && ai) throw new Error("UPSTREAM_IDLE_TIMEOUT");
+          if (timeoutRetries < 1 && hop < maxTaskHops) {
+            timeoutRetries++;
+            if (hopAssistantText.trim()) {
+              messages.push({ role: "assistant", content: hopAssistantText.trim() });
+            }
+            messages.push({
+              role: "user",
+              content:
+                "Respons sebelumnya terhenti sebelum selesai. Langsung panggil tool sekarang (tulis maksimal 1 file per giliran agar tidak timeout).",
+            });
+            forceToolChoice = true;
+            continue;
+          }
+          throw new Error("UPSTREAM_IDLE_TIMEOUT");
+        }
+        if (reason === "max_total") throw new Error("UPSTREAM_MAX_TIMEOUT");
+        throw streamReadError;
+      }
+
+      if (clientClosed) break;
+
+      let calls = Array.from(toolCallsMap.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, c]) => c)
+        .filter((c) => c.name.trim());
+
+      if (calls.length === 0 && hopAssistantText.includes("<tool_call>")) {
+        calls = extractInlineToolCalls(hopAssistantText);
+      }
+
       if (calls.length === 0 && errFilter.sawToolError) {
-        if (recoveryRetries < 2 && hop < maxTaskHops) {
-          recoveryRetries++;
+        const maxToolErrRetries = !hasMadeTaskProgress() && ai ? 1 : 2;
+        if (toolErrorRetries < maxToolErrRetries && hop < maxTaskHops) {
+          toolErrorRetries++;
+          if (hopAssistantText.trim()) {
+            messages.push({ role: "assistant", content: hopAssistantText.trim() });
+          }
           messages.push({
             role: "user",
             content:
@@ -5740,77 +6334,101 @@ app.post("/api/task", async (req, res) => {
               errFilter.suppressedErrorText.trim().slice(0, 220) +
               "). Ulangi pemanggilan tool dengan argumen JSON murni (tanpa tag <value#...> atau markup XML apa pun pada nilai string).",
           });
+          forceToolChoice = true;
           continue;
         }
-        if (!emittedAnyTextOrUi && ai && !clientClosed) {
+        if (!finalReportSubmitted && !pausedForUserInput && ai && !clientClosed) {
           throw new Error("XKIRO_TOOL_VALIDATION_FALLBACK");
         }
-        sendEvent({
-          type: "text",
-          text: "Pemanggilan tool gagal diproses oleh penyedia model. Silakan coba ulangi atau pilih model ClinAI Core / ClinAI 4 Hydrogen.",
-        });
-        break;
+        throw new Error(
+          "Pemanggilan tool gagal diproses oleh penyedia model. Silakan coba ulangi atau pilih model Clint Core / Clint 4 Hydrogen."
+        );
       }
+
+      if (calls.length > 0 && finishReason === "length") {
+        const completeCalls = calls.filter(
+          (c) => !c.rawArgs.trim() || isCompleteJsonObject(c.rawArgs)
+        );
+        if (completeCalls.length < calls.length) {
+          if (completeCalls.length > 0) {
+            await executeAndRecordCalls(completeCalls, hopAssistantText, hop === maxTaskHops - 1);
+            if (pausedForUserInput) break;
+          } else if (hopAssistantText.trim()) {
+            messages.push({ role: "assistant", content: hopAssistantText.trim() });
+          }
+          if (truncationRetries < 2 && hop < maxTaskHops) {
+            truncationRetries++;
+            messages.push({
+              role: "user",
+              content:
+                "Output panggilan tool terakhir terpotong karena terlalu panjang. Tulis 1 file saja per giliran dengan ukuran yang ringkas namun lengkap.",
+            });
+            forceToolChoice = true;
+            continue;
+          }
+          calls = [];
+        }
+      }
+
       if (calls.length === 0) {
-        const isExecutionPhase =
-          phaseAction === "start" ||
-          phaseAction === "clarify_answer" ||
-          phaseAction === "approve" ||
-          phaseAction === "revise" ||
-          phaseAction === "followup";
-        const wantsBuildDeliverable =
-          /(buat|bangun|bikin|develop|build|create|website|web\s*app|aplikasi|halaman|landing|dashboard|kalkulator|game|modul|komponen|skrip|script|kode|code|file|proyek|project)/i.test(
-            message || ""
-          );
-        if (
-          isExecutionPhase &&
+        const currentFilesCount = workspaceListFiles(taskId).length;
+        const isPrematureIntro =
+          looksLikePrematureTaskIntro(hopAssistantText) ||
+          (currentFilesCount === 0 && looksLikePrematureTaskIntro(finalTaskText));
+        const shouldHaveCalledTool =
+          isTaskExecutionPhase &&
           !pausedForUserInput &&
           !finalReportSubmitted &&
-          workspaceListFiles(taskId).length === 0 &&
-          recoveryRetries < 2 &&
-          hop < maxTaskHops &&
-          (phaseAction === "clarify_answer" ||
-            phaseAction === "approve" ||
-            phaseAction === "revise" ||
-            wantsBuildDeliverable) &&
-          !/(riset|search|research|audit|analisis)/i.test(message || "")
+          currentFilesCount === 0 &&
+          (expectsDeliverableFiles || isPrematureIntro);
+
+        if (shouldHaveCalledTool) {
+          if (recoveryRetries < 1 && hop < maxTaskHops) {
+            recoveryRetries++;
+            if (hopAssistantText.trim()) {
+              messages.push({ role: "assistant", content: hopAssistantText.trim() });
+            }
+            if (finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
+              needsParagraphBreak = true;
+            }
+            messages.push({
+              role: "user",
+              content:
+                "Jangan ulangi kalimat pembuka atau berhenti. Langsung panggil tool sekarang (`workspaceWriteFile` maksimal 1-2 file per giliran, lalu `verifyWorkspace`, lalu `submitFinalReport`).",
+            });
+            forceToolChoice = true;
+            continue;
+          }
+          throw new Error("XKIRO_NO_TOOL_CALLS");
+        }
+
+        if (
+          isTaskExecutionPhase &&
+          !pausedForUserInput &&
+          workspaceModifiedThisTurn &&
+          !finalReportSubmitted &&
+          recoveryRetries < 1 &&
+          hop < maxTaskHops
         ) {
           recoveryRetries++;
+          if (hopAssistantText.trim()) {
+            messages.push({ role: "assistant", content: hopAssistantText.trim() });
+          }
           messages.push({
             role: "user",
             content:
-              "Anda belum menulis file proyek. Jangan berhenti sebelum proyek selesai—segera buat semua file dengan `workspaceWriteFile`, jalankan `verifyWorkspace`, dan akhiri dengan `submitFinalReport`.",
+              "File proyek sudah dibuat. Jalankan `verifyWorkspace` sekarang, lalu panggil `submitFinalReport` beserta ringkasan akhir.",
           });
+          forceToolChoice = true;
           continue;
         }
       }
       if (calls.length === 0 || hop === maxTaskHops) break;
 
-      messages.push({
-        role: "assistant",
-        content: hopAssistantText,
-        tool_calls: calls.map((c) => ({
-          id: c.id,
-          type: "function",
-          function: { name: c.name, arguments: c.rawArgs || "{}" },
-        })),
-      });
-
-      const isFinalHop = hop === maxTaskHops - 1;
-      for (const c of calls) {
-        const resStep = await executeTaskTool(c, isFinalHop);
-        messages.push({
-          role: "tool",
-          tool_call_id: resStep.call_id,
-          content: resStep.result,
-        });
-      }
-      if (finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
-        needsParagraphBreak = true;
-      }
+      forceToolChoice = false;
+      await executeAndRecordCalls(calls, hopAssistantText, hop === maxTaskHops - 1);
 
       if (pausedForUserInput) {
-        // Stop after sending tool results for pause
         break;
       }
     }
@@ -5821,11 +6439,21 @@ app.post("/api/task", async (req, res) => {
       try {
         await runXkiroTaskLoop();
       } catch (xkiroErr) {
-        if (!emittedAnyTextOrUi && ai && !clientClosed) {
+        const canFallbackToGemini = Boolean(
+          ai && !clientClosed && !finalReportSubmitted && !pausedForUserInput
+        );
+        if (canFallbackToGemini) {
+          const resumePartial = Boolean(
+            finalTaskText.trim().length > 0 || workspaceModifiedThisTurn || hasMadeTaskProgress()
+          );
           try {
-            await runGeminiTaskLoop(Boolean(previousInteractionId));
+            await runGeminiTaskLoop(
+              Boolean(previousInteractionId) && !resumePartial,
+              undefined,
+              resumePartial
+            );
           } catch {
-            await runGeminiTaskLoop(false, BUILTIN_MODEL_ID);
+            await runGeminiTaskLoop(false, BUILTIN_MODEL_ID, resumePartial);
           }
         } else {
           throw xkiroErr;
@@ -5850,7 +6478,8 @@ app.post("/api/task", async (req, res) => {
           Boolean(previousInteractionId) &&
           !isAuthOrRateOrOutage;
         const isOverloadedDeepModel =
-          !emittedAnyTextOrUi &&
+          !finalReportSubmitted &&
+          !pausedForUserInput &&
           activeGeminiModel !== BUILTIN_MODEL_ID &&
           (msg.includes("503") ||
             msg.includes("high demand") ||
@@ -5859,7 +6488,10 @@ app.post("/api/task", async (req, res) => {
         if (isExpiredPrev && !clientClosed) {
           await runGeminiTaskLoop(false);
         } else if (isOverloadedDeepModel && !clientClosed) {
-          await runGeminiTaskLoop(false, BUILTIN_MODEL_ID);
+          const resumePartial = Boolean(
+            finalTaskText.trim().length > 0 || workspaceModifiedThisTurn
+          );
+          await runGeminiTaskLoop(false, BUILTIN_MODEL_ID, resumePartial);
         } else {
           throw firstErr;
         }
@@ -5962,6 +6594,7 @@ app.post("/api/task", async (req, res) => {
     const formatted = formatApiError(err);
     sendEvent({ type: "error", error: formatted.message });
   } finally {
+    stopTaskHeartbeat();
     if (!res.writableEnded) {
       res.end();
     }
@@ -6398,6 +7031,9 @@ async function startServer() {
     process.env.NODE_ENV === "production" ||
     (process.env.npm_lifecycle_event === "start" && hasDistBuild);
   const httpServer = http.createServer(app);
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+  httpServer.requestTimeout = 0;
   attachLiveCallWebSocket(httpServer);
 
   if (!isProd) {
@@ -6436,7 +7072,7 @@ async function startServer() {
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(
-      `ClinAI server listening on port ${PORT} (app: ${PUBLIC_APP_URL}, preview: ${PROJECT_PREVIEW_URL})`
+      `Clint AI server listening on port ${PORT} (app: ${PUBLIC_APP_URL}, preview: ${PROJECT_PREVIEW_URL})`
     );
   });
 }

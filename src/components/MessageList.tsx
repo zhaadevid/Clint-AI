@@ -23,6 +23,7 @@ import {
   faScrewdriverWrench,
   faShieldHalved,
   faListCheck,
+  faPlay,
 } from "@fortawesome/free-solid-svg-icons";
 import {
   ArtifactItem,
@@ -38,6 +39,7 @@ interface MessageListProps {
   messages: ChatMessage[];
   readingFont: ReadingFont;
   onRegenerate: (assistantMessageId: string) => void;
+  onContinueTask?: (assistantMessageId: string) => void;
   onEditUserMessage: (messageId: string, newContent: string) => void;
   onFeedback: (messageId: string, feedback: "up" | "down" | null) => void;
   onOpenArtifact: (artifact: ArtifactItem) => void;
@@ -563,6 +565,7 @@ interface MessageRowProps {
   onSubmitEdit: (id: string) => void;
   onToggleThought: (id: string) => void;
   onRegenerate: (id: string) => void;
+  onContinueTask?: (id: string) => void;
   onFeedback: (id: string, feedback: "up" | "down" | null) => void;
   onOpenArtifact: (artifact: ArtifactItem) => void;
   onOpenWorkspaceFile?: (taskId: string, file: WorkspaceFileInfo) => void;
@@ -586,6 +589,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
     onSubmitEdit,
     onToggleThought,
     onRegenerate,
+    onContinueTask,
     onFeedback,
     onOpenArtifact,
     onOpenWorkspaceFile,
@@ -756,27 +760,86 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               <div className="flex-1 space-y-2">
                 <p>{msg.content}</p>
                 {!isGenerating && (
-                  <button
-                    type="button"
-                    onClick={() => onRegenerate(msg.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#30302E] border border-red-200 dark:border-red-800/60 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
-                  >
-                    <FontAwesomeIcon icon={faRotateRight} className="text-[11px]" />
-                    <span>Coba lagi</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {msg.taskData &&
+                      onContinueTask &&
+                      (msg.taskData.workspaceFiles?.length ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onContinueTask(msg.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
+                        >
+                          <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
+                          <span>Lanjutkan</span>
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={() => onRegenerate(msg.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#30302E] border border-red-200 dark:border-red-800/60 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                    >
+                      <FontAwesomeIcon icon={faRotateRight} className="text-[11px]" />
+                      <span>
+                        {(msg.taskData?.workspaceFiles?.length ?? 0) > 0
+                          ? "Ulangi"
+                          : "Coba lagi"}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
           ) : msg.content ? (
-            <SmoothStreamingContent
-              content={msg.content}
-              isStreaming={Boolean(msg.isStreaming)}
-              readingFont={readingFont}
-              onOpenArtifact={onOpenArtifact}
-            />
+            <>
+              <SmoothStreamingContent
+                content={msg.content}
+                isStreaming={Boolean(msg.isStreaming)}
+                readingFont={readingFont}
+                onOpenArtifact={onOpenArtifact}
+              />
+              {!msg.isStreaming && msg.streamError && (
+                <div className="mt-3 p-3.5 rounded-xl bg-red-50/80 dark:bg-red-950/25 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-300 text-sm flex items-start gap-3">
+                  <FontAwesomeIcon
+                    icon={faCircleExclamation}
+                    className="text-[15px] mt-0.5 shrink-0"
+                  />
+                  <div className="flex-1 space-y-2 min-w-0">
+                    <p className="break-words">{msg.streamError}</p>
+                    {!isGenerating && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {msg.taskData &&
+                          onContinueTask &&
+                          (msg.taskData.workspaceFiles?.length ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onContinueTask(msg.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
+                            >
+                              <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
+                              <span>Lanjutkan</span>
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          onClick={() => onRegenerate(msg.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#30302E] border border-red-200 dark:border-red-800/60 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                        >
+                          <FontAwesomeIcon icon={faRotateRight} className="text-[11px]" />
+                          <span>
+                            {(msg.taskData?.workspaceFiles?.length ?? 0) > 0
+                              ? "Ulangi"
+                              : "Coba lagi"}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
           ) : null}
 
-          {!msg.isStreaming && !msg.isError && msg.content && (
+          {!msg.isStreaming && !msg.isError && !msg.streamError && msg.content && (
             <div
               className={`flex items-center gap-1 mt-2 transition-opacity ${
                 isLast
@@ -862,6 +925,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   messages,
   readingFont,
   onRegenerate,
+  onContinueTask,
   onEditUserMessage,
   onFeedback,
   onOpenArtifact,
@@ -950,6 +1014,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               toggleThought(id, resolvedOpen, isActivelyThinking)
             }
             onRegenerate={onRegenerate}
+            onContinueTask={onContinueTask}
             onFeedback={onFeedback}
             onOpenArtifact={onOpenArtifact}
             onOpenWorkspaceFile={onOpenWorkspaceFile}

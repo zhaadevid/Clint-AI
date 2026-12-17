@@ -179,6 +179,7 @@ export interface ChatMessage {
   createdAt: number;
   isStreaming?: boolean;
   isError?: boolean;
+  streamError?: string;
   feedback?: "up" | "down" | null;
   taskData?: TaskExecutionData;
 }

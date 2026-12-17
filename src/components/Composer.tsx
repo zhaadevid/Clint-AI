@@ -1333,7 +1333,7 @@ export const Composer: React.FC<ComposerProps> = ({
             aria-haspopup="listbox"
           >
             <span className="truncate">
-              {currentModelObj?.label || "ClinAI 3.8 Max"}
+              {currentModelObj?.label || "Clint 3.8 Max"}
             </span>
             <FontAwesomeIcon
               icon={faChevronUp}

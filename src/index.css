@@ -137,7 +137,7 @@
   display: none;
 }
 
-/* Minimal warm scrollbar matching ClinAI desktop/web */
+/* Minimal warm scrollbar matching Clint AI desktop/web */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -156,7 +156,7 @@
   background: rgba(120, 116, 108, 0.42);
 }
 
-/* Subtle ClinAI breathing rotation while generating */
+/* Subtle Clint AI breathing rotation while generating */
 @keyframes claude-spin-soft {
   0% {
     transform: rotate(0deg) scale(1);

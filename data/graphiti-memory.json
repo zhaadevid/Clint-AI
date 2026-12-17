@@ -1,0 +1,67 @@
+{
+  "episodes": [
+    {
+      "id": "fc9411e1-bce6-4774-a823-e421c6ccdddc",
+      "name": "Langsung buat 1 file index.html sederhana bertuliskan Halo C",
+      "content": "Pengguna: Langsung buat 1 file index.html sederhana bertuliskan Halo ClinAI tanpa klarifikasi.\nAsisten: Halaman Sederhana \"Halo ClinAI\" — File index.html berhasil dibuat berisi teks \"Halo ClinAI\" dengan tata letak terpusat dan styling minimal. Verifikasi HTML lulus 100% tanpa error. — URL: https://em.clintai.biz.id/tsw1cq1znsslv705n95y8qftfn/ ✅ **Selesai!** Halaman \"Halo ClinAI\" berhasil dibuat dan terverifikasi. **Ringkasan:** - **File:** `index.html` — halaman sederhana dengan teks **\"Halo ClinAI\"** di tengah layar, styling minimal dan bersih. - **Verifikasi:** Seluruh pemeriksaan lulus (kelengk",
+      "sourceDescription": "task",
+      "groupId": "default",
+      "createdAt": "2026-12-17T09:55:03.341Z",
+      "updatedAt": "2026-12-17T09:55:03.341Z",
+      "conversationId": "smoke-test-hello",
+      "kind": "conversation"
+    },
+    {
+      "id": "33f9eb7d-86dc-4f85-9fea-91cc8210882a",
+      "name": "Panggilan Suara",
+      "content": "Pengguna: hallo\nAsisten: Halo lagi, senang banget bisa dengar suara kamu lagi. Kamu apa kabar hari ini, ada yang ingin kita obrolkan bareng?",
+      "sourceDescription": "conversation",
+      "groupId": "mem_577763af836f4d318aa7",
+      "createdAt": "2026-12-17T09:01:20.321Z",
+      "updatedAt": "2026-12-17T09:01:20.321Z",
+      "kind": "conversation"
+    },
+    {
+      "id": "9c63bec4-9265-42ac-864d-0bd8c68dcd98",
+      "name": "Panggilan Suara",
+      "content": "Pengguna: yo bro apa kabar Bro\nAsisten: Yo, halo juga, kabarku baik nih dan senang banget bisa ngobrol lagi sama kamu. Kamu sendiri apa kabar hari ini, lagi santai atau ada rencana seru?",
+      "sourceDescription": "conversation",
+      "groupId": "mem_577763af836f4d318aa7",
+      "createdAt": "2026-12-17T08:59:13.235Z",
+      "updatedAt": "2026-12-17T08:59:13.235Z",
+      "kind": "conversation"
+    },
+    {
+      "id": "2758d869-f730-4164-a1ab-41a715da6a16",
+      "name": "Panggilan Suara",
+      "content": "Pengguna: halo\nAsisten: Halo, apa kabar kamu hari ini? Aku senang bisa ngobrol denganmu lagi, ada hal yang ingin kamu ceritakan atau tanyakan?",
+      "sourceDescription": "conversation",
+      "groupId": "mem_577763af836f4d318aa7",
+      "createdAt": "2026-12-17T08:44:32.149Z",
+      "updatedAt": "2026-12-17T08:44:32.149Z",
+      "kind": "conversation"
+    },
+    {
+      "id": "679a13ce-1383-4984-8885-468f333bc0da",
+      "name": "Panggilan Suara",
+      "content": "Pengguna: halo\nAsisten: Halo lagi... aku masih di sini kok, denger kamu. Apa kabar? Ada yang mau kamu obrolkan hari ini?",
+      "sourceDescription": "conversation",
+      "groupId": "mem_577763af836f4d318aa7",
+      "createdAt": "2026-12-17T08:19:04.134Z",
+      "updatedAt": "2026-12-17T08:19:04.134Z",
+      "kind": "conversation"
+    },
+    {
+      "id": "4db1b3a8-7cf9-48ea-8b1c-2d8352be36c4",
+      "name": "Panggilan Suara",
+      "content": "Pengguna: halo\nAsisten: Halo... apa kabar? Ada yang bisa aku bantu hari ini?",
+      "sourceDescription": "conversation",
+      "groupId": "mem_577763af836f4d318aa7",
+      "createdAt": "2026-12-17T08:18:22.036Z",
+      "updatedAt": "2026-12-17T08:18:22.036Z",
+      "kind": "conversation"
+    }
+  ],
+  "nodes": [],
+  "edges": []
+}

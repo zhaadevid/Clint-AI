@@ -623,7 +623,7 @@ export async function installAgentSkillFromSource(params: {
           const r = await fetch(current.toString(), {
             redirect: "manual",
             headers: {
-              "User-Agent": "Mozilla/5.0 (compatible; ClinAISkillInstaller/1.0)",
+              "User-Agent": "Mozilla/5.0 (compatible; ClintAISkillInstaller/1.0)",
               Accept: "text/plain,text/markdown,application/json,text/html,*/*",
             },
             signal: AbortSignal.timeout(10000),

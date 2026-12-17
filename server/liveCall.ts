@@ -774,7 +774,7 @@ function buildCallSystemInstruction(params: {
       : "";
 
   const lines = [
-    `Kamu adalah ClinAI yang sedang mengobrol langsung lewat panggilan suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
+    `Kamu adalah Clint AI yang sedang mengobrol langsung lewat panggilan suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
     "Saat melakukan percakapan suara, gunakan gaya bicara natural seperti manusia dalam percakapan sehari-hari — hangat, mengalir, dan jangan terdengar seperti membaca teks, robot, atau asisten formal.",
     "Aturan perilaku percakapan suara alami:",
     '- Gunakan filler secara kontekstual seperti "hmm", "eee", "oh", "ah", "mhm", dan "eh" (sambungkan secara halus dengan koma agar mengalir alami dan tidak terdengar patah).',

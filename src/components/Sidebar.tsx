@@ -128,7 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <ClaudeLogo className="w-6 h-6" />
               <span className="font-serif text-[18px] font-semibold tracking-tight text-[var(--claude-text)]">
-                ClinAI
+                Clint AI
               </span>
             </button>
           </div>

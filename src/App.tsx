@@ -48,7 +48,6 @@ import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsModal } from "./components/SettingsModal";
 import { LiveCallModal } from "./components/LiveCallModal";
 import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
-import { ClaudeLogo } from "./components/ClaudeLogo";
 import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
 import { resolveProjectLiveUrl } from "./utils/domains";
 
@@ -64,7 +63,7 @@ const TEXT_EXTENSIONS = new Set([
 const INITIAL_MODELS: ModelOption[] = [
   {
     id: "gemini-3.5-flash-lite",
-    label: "ClinAI Core",
+    label: "Clint Core",
     provider: "built-in",
     ownedBy: "core",
     vision: true,
@@ -78,7 +77,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "gemini-4-hydrogen",
-    label: "ClinAI 4 Hydrogen",
+    label: "Clint 4 Hydrogen",
     provider: "built-in",
     ownedBy: "core",
     vision: true,
@@ -92,7 +91,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.8-max:free",
-    label: "ClinAI 3.8 Max",
+    label: "Clint 3.8 Max",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -106,7 +105,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.7-max:free",
-    label: "ClinAI 3.7 Soul",
+    label: "Clint 3.7 Soul",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -120,7 +119,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.7-plus:free",
-    label: "ClinAI 3.7 Chart",
+    label: "Clint 3.7 Chart",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -134,7 +133,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3.7-flash:free",
-    label: "ClinAI 3.6 Flash",
+    label: "Clint 3.6 Flash",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -148,7 +147,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "qwen/qwen3-coder-plus:free",
-    label: "ClinAI 3 Coder",
+    label: "Clint 3 Coder",
     provider: "xkiro",
     ownedBy: "qwen",
     vision: true,
@@ -162,7 +161,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "meta/muse-ember-1.1:free",
-    label: "ClinAI 1.1 Omni",
+    label: "Clint 1.1 Omni",
     provider: "xkiro",
     ownedBy: "meta",
     vision: true,
@@ -902,6 +901,16 @@ export default function App() {
     let pendingText = "";
     let pendingThought = "";
     let flushTimer: number | null = null;
+    const finalizeRunningActivities = (
+      activities: SearchActivity[] | undefined,
+      nextStatus: "done" | "error"
+    ): SearchActivity[] | undefined => {
+      if (!activities || activities.length === 0) return activities;
+      if (!activities.some((a) => a.status === "running")) return activities;
+      return activities.map((a) =>
+        a.status === "running" ? { ...a, status: nextStatus } : a
+      );
+    };
 
     try {
       const response = await fetch(endpoint, {
@@ -946,6 +955,12 @@ export default function App() {
       const decoder = new TextDecoder();
       let buffer = "";
       let receivedAnyTextOrTaskUi = false;
+      let receivedDoneEvent = false;
+      const existingAssistantMsg = conversationsRef.current
+        .find((c) => c.id === convId)
+        ?.messages.find((m) => m.id === assistantMsgId);
+      let latestWorkspaceFileCount =
+        existingAssistantMsg?.taskData?.workspaceFiles?.length ?? 0;
       let hasFlushedFirstDelta = false;
 
       const updateTaskData = (
@@ -1203,6 +1218,7 @@ export default function App() {
                 });
               } else if (payload.event === "workspace_files" && payload.files) {
                 const files = payload.files;
+                latestWorkspaceFileCount = files.length;
                 const hasPreviewEntry = "previewEntryPath" in payload;
                 const previewEntryPath = payload.previewEntryPath;
                 const pSlug = payload.projectSlug;
@@ -1248,6 +1264,7 @@ export default function App() {
               throw new Error(payload.error || "Terjadi kesalahan pada AI.");
             } else if (payload.type === "done") {
               flushBufferedDeltas();
+              receivedDoneEvent = true;
               if (payload.pausedForUserInput) {
                 receivedAnyTextOrTaskUi = true;
               }
@@ -1263,17 +1280,34 @@ export default function App() {
 
       flushBufferedDeltas();
 
-      if (!receivedAnyTextOrTaskUi) {
+      if (!receivedDoneEvent && !controller.signal.aborted) {
+        throw new Error(
+          mode === "task" && latestWorkspaceFileCount > 0
+            ? "Koneksi ke server terputus sebelum tugas selesai. File yang sudah dibuat tetap tersimpan — klik Lanjutkan agar tidak mengulang dari awal."
+            : "Koneksi ke server terputus sebelum respons selesai. Silakan coba lagi."
+        );
+      }
+
+      const hadValidPriorContent = Boolean(
+        existingAssistantMsg?.content && !existingAssistantMsg.isError
+      );
+      if (!receivedAnyTextOrTaskUi && !hadValidPriorContent) {
         throw new Error(
           "Tidak ada respons yang diterima dari server. Silakan coba lagi."
         );
       }
     } catch (err) {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      const errTailText = pendingText;
+      const errTailThought = pendingThought;
+      pendingText = "";
+      pendingThought = "";
+      if (errTailText) collectedAssistantText += errTailText;
+
       if ((err as Error)?.name === "AbortError") {
-        // User stopped streaming cleanly
-      } else {
-        const message =
-          err instanceof Error ? err.message : "Terjadi kesalahan tak terduga.";
         setConversations((prev) =>
           prev.map((c) =>
             c.id === convId
@@ -1283,12 +1317,52 @@ export default function App() {
                     m.id === assistantMsgId
                       ? {
                           ...m,
-                          content: m.content || message,
-                          isError: !m.content,
+                          content: errTailText ? m.content + errTailText : m.content,
+                          thought: errTailThought
+                            ? (m.thought || "") + errTailThought
+                            : m.thought,
+                          activities: finalizeRunningActivities(m.activities, "done"),
                           isStreaming: false,
                         }
                       : m
                   ),
+                }
+              : c
+          )
+        );
+      } else {
+        const message =
+          err instanceof Error ? err.message : "Terjadi kesalahan tak terduga.";
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) => {
+                    if (m.id !== assistantMsgId) return m;
+                    const combinedContent = errTailText
+                      ? m.content + errTailText
+                      : m.content;
+                    const hasPartialContent = combinedContent.trim().length > 0;
+                    const nextTaskData =
+                      m.taskData &&
+                      m.taskData.phase !== "completed" &&
+                      m.taskData.phase !== "clarifying"
+                        ? { ...m.taskData, phase: "error" as const }
+                        : m.taskData;
+                    return {
+                      ...m,
+                      content: hasPartialContent ? combinedContent : message,
+                      thought: errTailThought
+                        ? (m.thought || "") + errTailThought
+                        : m.thought,
+                      activities: finalizeRunningActivities(m.activities, "error"),
+                      taskData: nextTaskData,
+                      isError: !hasPartialContent,
+                      streamError: hasPartialContent ? message : undefined,
+                      isStreaming: false,
+                    };
+                  }),
                 }
               : c
           )
@@ -1318,6 +1392,7 @@ export default function App() {
                           thought: tailThought
                             ? (m.thought || "") + tailThought
                             : m.thought,
+                          activities: finalizeRunningActivities(m.activities, "done"),
                           isStreaming: false,
                           thinkingDurationMs: Math.max(100, Date.now() - m.createdAt),
                         }
@@ -1337,6 +1412,7 @@ export default function App() {
                     m.id === assistantMsgId
                       ? {
                           ...m,
+                          activities: finalizeRunningActivities(m.activities, "done"),
                           isStreaming: false,
                           thinkingDurationMs: Math.max(100, Date.now() - m.createdAt),
                         }
@@ -1818,6 +1894,68 @@ export default function App() {
     });
   };
 
+  const handleContinueTask = async (assistantMessageId: string) => {
+    if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const idx = activeConversation.messages.findIndex(
+      (m) => m.id === assistantMessageId
+    );
+    if (idx <= 0) return;
+    const targetMsg = activeConversation.messages[idx];
+    if (!targetMsg || !targetMsg.taskData) return;
+
+    const priorHistory = activeConversation.messages.slice(0, idx);
+    const existingPlan =
+      targetMsg.taskData.plan ||
+      [...priorHistory].reverse().find((m) => m.taskData?.plan)?.taskData?.plan;
+    const turnModel = preferencesRef.current.selectedModel;
+
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.id === activeConversation.id
+          ? {
+              ...c,
+              updatedAt: Date.now(),
+              messages: c.messages.map((m) =>
+                m.id === assistantMessageId
+                  ? {
+                      ...m,
+                      isStreaming: true,
+                      isError: false,
+                      streamError: undefined,
+                      content: m.isError
+                        ? ""
+                        : m.content && !m.content.endsWith("\n")
+                          ? `${m.content}\n\n`
+                          : m.content,
+                      taskData: m.taskData
+                        ? { ...m.taskData, phase: "executing" as const }
+                        : m.taskData,
+                    }
+                  : m
+              ),
+            }
+          : c
+      )
+    );
+
+    await streamAssistantTurn({
+      convId: activeConversation.id,
+      conversationTitle: activeConversation.title,
+      mode: "task",
+      taskId: targetMsg.taskData.taskId || activeConversation.id,
+      phaseAction: "followup",
+      existingPlan,
+      userText:
+        "Lanjutkan pengerjaan tugas yang terhenti dari progres terakhir tanpa mengulang kalimat pembuka atau file yang sudah tersimpan di ruang kerja.",
+      userAttachments: [],
+      priorHistory,
+      assistantMsgId: assistantMessageId,
+      turnThinking: thinkingLevel,
+      turnStyle: style,
+      turnModel,
+    });
+  };
+
   const handleEditUserMessage = async (
     messageId: string,
     newContent: string
@@ -2095,8 +2233,7 @@ export default function App() {
             <div className="empty-state-wrap flex-1 min-h-0 w-full max-w-full flex flex-col items-center justify-center px-3.5 sm:px-6 overflow-y-auto overflow-x-hidden">
               <div className="empty-state-inner w-full max-w-[680px] min-w-0 flex flex-col items-center">
                 <div className="empty-state-hero flex flex-col items-center mb-4 sm:mb-5 text-center max-w-full min-w-0">
-                  <div className="flex items-center justify-center gap-3 max-w-full min-w-0">
-                    <ClaudeLogo className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
+                  <div className="flex items-center justify-center max-w-full min-w-0">
                     <h1 className="font-serif text-[24px] sm:text-[34px] font-normal tracking-tight text-[var(--claude-text)] leading-tight break-words min-w-0">
                       {getGreeting()}
                       {preferences.userName && preferences.userName !== "Pengguna"
@@ -2162,6 +2299,7 @@ export default function App() {
                   messages={activeConversation.messages}
                   readingFont={preferences.readingFont}
                   onRegenerate={handleRegenerate}
+                  onContinueTask={handleContinueTask}
                   onEditUserMessage={handleEditUserMessage}
                   onFeedback={handleFeedback}
                   onOpenArtifact={setActiveArtifact}
@@ -2202,7 +2340,7 @@ export default function App() {
                     }
                   />
                   <p className="composer-disclaimer text-center text-[10.5px] sm:text-[11px] leading-snug text-[var(--claude-text-muted)] mt-2 px-1 w-full max-w-full break-words text-balance">
-                    ClinAI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
+                    Clint AI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
                   </p>
                 </div>
               </div>

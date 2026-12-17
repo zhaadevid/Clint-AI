@@ -23,12 +23,12 @@ export const BUILTIN_MODELS: Array<{
 }> = [
   {
     id: BUILTIN_MODEL_ID,
-    label: "ClinAI Core",
+    label: "Clint Core",
     description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
   },
   {
     id: DEEP_REASONING_MODEL_ID,
-    label: "ClinAI 4 Hydrogen",
+    label: "Clint 4 Hydrogen",
     description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
   },
 ];
@@ -46,42 +46,42 @@ export const FEATURED_CLINT_MODELS: Array<{
 }> = [
   {
     id: "qwen/qwen3.8-max:free",
-    label: "ClinAI 3.8 Max",
+    label: "Clint 3.8 Max",
     description: "Penalaran kompleks, visi, dan analisis mendalam",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-max:free",
-    label: "ClinAI 3.7 Soul",
+    label: "Clint 3.7 Soul",
     description: "Penulisan reflektif, logika kuat, dan sintesis terstruktur",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-plus:free",
-    label: "ClinAI 3.7 Chart",
+    label: "Clint 3.7 Chart",
     description: "Analisis data, diagram, dokumen visual, dan tabel",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-flash:free",
-    label: "ClinAI 3.6 Flash",
+    label: "Clint 3.6 Flash",
     description: "Respons cepat dengan dukungan multimodal dan tool",
     vision: true,
     thinkingLevel: "medium",
   },
   {
     id: "qwen/qwen3-coder-plus:free",
-    label: "ClinAI 3 Coder",
+    label: "Clint 3 Coder",
     description: "Spesialis pemrograman penuh, arsitektur, dan debugging",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "meta/muse-ember-1.1:free",
-    label: "ClinAI 1.1 Omni",
+    label: "Clint 1.1 Omni",
     description: "Model serbaguna konteks panjang dan reasoning aktif",
     vision: true,
     thinkingLevel: "high",
@@ -110,7 +110,7 @@ export function buildMergedModelCatalog(): {
     id: f.id,
     label: f.label,
     provider: "xkiro",
-    ownedBy: f.id.split("/")[0] || "clinai",
+    ownedBy: f.id.split("/")[0] || "clint",
     vision: f.vision,
     tools: true,
     reasoning: true,
@@ -308,6 +308,70 @@ export function parseSanitizedToolArgs(rawArgs: string): Record<string, unknown>
     }
   }
   return {};
+}
+
+export function isCompleteJsonObject(rawArgs: string): boolean {
+  if (!rawArgs || typeof rawArgs !== "string") return false;
+  const cleanedRaw = cleanToolString(rawArgs);
+  const parsed = tryParseJsonLenient(cleanedRaw);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return true;
+  }
+  const firstBrace = cleanedRaw.indexOf("{");
+  const lastBrace = cleanedRaw.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const sliced = tryParseJsonLenient(cleanedRaw.slice(firstBrace, lastBrace + 1));
+    if (sliced && typeof sliced === "object" && !Array.isArray(sliced)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractPartialJsonStringField(
+  rawArgs: string,
+  fieldName: string
+): string | null {
+  if (!rawArgs || !fieldName) return null;
+  const escapedField = fieldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`"${escapedField}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`);
+  const match = rawArgs.match(re);
+  if (!match) return null;
+  try {
+    const decoded = JSON.parse(`"${match[1]}"`);
+    return typeof decoded === "string" ? cleanToolString(decoded) : null;
+  } catch {
+    return cleanToolString(match[1]);
+  }
+}
+
+export function extractInlineToolCalls(
+  text: string
+): Array<{ id: string; name: string; rawArgs: string }> {
+  if (!text || !text.includes("<tool_call>")) return [];
+  const results: Array<{ id: string; name: string; rawArgs: string }> = [];
+  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = re.exec(text)) !== null) {
+    const parsed = tryParseJsonLenient(match[1]);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const rec = parsed as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? cleanToolString(rec.name) : "";
+    if (!name) continue;
+    const rawArgs =
+      typeof rec.arguments === "string"
+        ? rec.arguments
+        : rec.arguments && typeof rec.arguments === "object"
+          ? JSON.stringify(rec.arguments)
+          : "{}";
+    results.push({
+      id: `call_inline_${idx++}_${Date.now()}`,
+      name,
+      rawArgs,
+    });
+  }
+  return results;
 }
 
 export function parseStructuredArray<T = unknown>(val: unknown): T[] {
