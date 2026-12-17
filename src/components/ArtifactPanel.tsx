@@ -26,7 +26,10 @@ function isAllowedPreviewUrl(raw: string | undefined): raw is string {
   if (!raw || typeof raw !== "string") return false;
   const trimmed = raw.trim();
   if (isSafeHttpUrl(trimmed)) return true;
-  return trimmed.startsWith("/preview/") && !trimmed.startsWith("//");
+  return (
+    (trimmed.startsWith("/preview/") || trimmed.startsWith("/p/")) &&
+    !trimmed.startsWith("//")
+  );
 }
 
 function supportsPreview(artifact: ArtifactItem): boolean {
@@ -172,8 +175,8 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
               title={artifact.title}
               sandbox={
                 isCrossOriginUrl(safePreviewUrl)
-                  ? "allow-scripts allow-forms allow-same-origin"
-                  : "allow-scripts allow-forms"
+                  ? "allow-scripts allow-forms allow-same-origin allow-popups"
+                  : "allow-scripts allow-forms allow-same-origin allow-modals allow-popups"
               }
               src={safePreviewUrl}
               className="w-full h-full bg-white border-0"

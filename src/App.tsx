@@ -36,6 +36,7 @@ import {
   WritingStyle,
 } from "./types/chat";
 import {
+  DEFAULT_PREFERENCES,
   loadConversations,
   saveConversations,
   loadPreferences,
@@ -48,6 +49,7 @@ import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsModal } from "./components/SettingsModal";
 import { LiveCallModal } from "./components/LiveCallModal";
 import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
+import { LandingPage } from "./components/LandingPage";
 import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
 import { resolveProjectLiveUrl } from "./utils/domains";
 
@@ -541,13 +543,18 @@ export default function App() {
   const [models, setModels] = useState<ModelOption[]>(INITIAL_MODELS);
   const [installedSkills, setInstalledSkills] = useState<InstalledSkill[]>([]);
   const [thinkingLevel] = useState<ThinkingLevel>("minimal");
-  const [style] = useState<WritingStyle>(preferences.defaultStyle);
+  const style: WritingStyle = preferences.defaultStyle || "normal";
   const [streamingConvIds, setStreamingConvIds] = useState<
     Record<string, boolean>
   >({});
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCallOpen, setIsCallOpen] = useState(false);
+  const [showLanding, setShowLanding] = useState(true);
+  const [pendingLandingSend, setPendingLandingSend] = useState<{
+    prompt: string;
+    mode: WorkspaceMode;
+  } | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const callAudioCtxRef = useRef<AudioContext | null>(null);
@@ -816,6 +823,26 @@ export default function App() {
       setActiveId(null);
       setActiveArtifact(null);
     }
+  };
+
+  const handleClearAllChats = () => {
+    for (const ctrl of activeStreamsRef.current.values()) {
+      ctrl.abort();
+    }
+    activeStreamsRef.current.clear();
+    userRenamedIdsRef.current.clear();
+    setStreamingConvIds({});
+    setConversations([]);
+    setActiveId(null);
+    setActiveArtifact(null);
+    saveConversations([]);
+  };
+
+  const handleResetPreferences = () => {
+    setPreferences((prev) => ({
+      ...DEFAULT_PREFERENCES,
+      memoryGroupId: prev.memoryGroupId,
+    }));
   };
 
   const handleRenameConversation = (id: string, title: string) => {
@@ -2154,10 +2181,62 @@ export default function App() {
     return null;
   })();
 
+  const handleEnterWorkspace = (options?: {
+    mode?: WorkspaceMode;
+    initialPrompt?: string;
+    openCall?: boolean;
+    openSettings?: boolean;
+  }) => {
+    const targetMode = options?.mode || draftMode;
+    if (options?.mode) {
+      setDraftMode(options.mode);
+    }
+    if (options?.initialPrompt?.trim()) {
+      setActiveId(null);
+      setActiveArtifact(null);
+      setPendingLandingSend({
+        prompt: options.initialPrompt.trim(),
+        mode: targetMode,
+      });
+    }
+    setShowLanding(false);
+    if (options?.openSettings) {
+      setIsSettingsOpen(true);
+    }
+    if (options?.openCall) {
+      handleOpenCall();
+    }
+  };
+
+  useEffect(() => {
+    if (showLanding || !pendingLandingSend || activeId !== null) return;
+    const { prompt, mode } = pendingLandingSend;
+    setPendingLandingSend(null);
+    void sendMessage(prompt, undefined, mode);
+  }, [showLanding, pendingLandingSend, activeId]);
+
   const isDesktopViewport =
     typeof window !== "undefined" &&
     window.innerWidth >= 1024 &&
     window.matchMedia("(pointer: fine)").matches;
+
+  if (showLanding && !isSettingsOpen && !isCallOpen) {
+    return (
+      <div className="app-viewport-shell bg-[var(--claude-bg)]">
+        <LandingPage
+          savedConversationsCount={conversations.length}
+          theme={preferences.theme}
+          onToggleTheme={() =>
+            setPreferences((prev) => ({
+              ...prev,
+              theme: prev.theme === "dark" ? "light" : "dark",
+            }))
+          }
+          onEnterWorkspace={handleEnterWorkspace}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -2387,7 +2466,10 @@ export default function App() {
       {isSettingsOpen && (
         <SettingsModal
           preferences={preferences}
+          conversations={conversations}
           onSave={setPreferences}
+          onClearAllChats={handleClearAllChats}
+          onResetPreferences={handleResetPreferences}
           onClose={() => setIsSettingsOpen(false)}
         />
       )}
@@ -2397,6 +2479,8 @@ export default function App() {
           initialVoiceId={preferences.callVoiceId || "gadis"}
           initialPace={preferences.callPace || "normal"}
           initialVoiceProvider={preferences.callVoiceProvider || "voxcpm"}
+          initialVoiceEngine={preferences.callVoiceEngine || "auto"}
+          initialMood={preferences.callMood || "auto"}
           initialCustomStyle={preferences.callCustomStyle || ""}
           initialCfgValue={
             typeof preferences.callCfgValue === "number" ? preferences.callCfgValue : 2.0

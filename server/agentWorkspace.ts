@@ -52,12 +52,13 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
       "Merancang dan membangun aplikasi web multi-file (HTML5, CSS modern, TypeScript/JS, responsif, aksesibel) dengan arsitektur terstruktur.",
     category: "Web & UI Engineering",
     instructions:
-      "Gunakan struktur file yang modular, semantik HTML5, CSS responsif dengan kontras WCAG AA, state management bersih, dan pastikan semua handler tombol aktif tanpa placeholder.",
+      "Gunakan struktur file yang modular, semantik HTML5, CSS responsif dengan kontras WCAG AA, state management bersih, dan pastikan semua handler tombol aktif tanpa placeholder. DILARANG memakai emoji Unicode; gunakan ikon vektor dari lucide.dev atau fontawesome.com. Untuk proyek npm/Vite, pasang paket via installWorkspacePackages dan verifikasi build via runWorkspaceCommand serta verifyWorkspace.",
     checklist: [
       "Semantic HTML5 & landmark aksesibel",
+      "Tanpa emoji Unicode (pakai ikon lucide.dev atau fontawesome.com)",
       "Responsif desktop & mobile tanpa overflow",
       "Tidak ada fungsi/handler kosong atau kode terpotong",
-      "Validasi sintaks JS/TS & tag HTML seimbang",
+      "Validasi sintaks JS/TS, build, dan tag HTML seimbang",
     ],
   },
   {
@@ -67,11 +68,11 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
       "Menganalisis akar penyebab bug, melakukan static check, menulis unit test, dan memverifikasi perbaikan sebelum rilis.",
     category: "Debugging & QA",
     instructions:
-      "Selalu reproduksi masalah, periksa edge case (null/empty/async race), tulis skrip uji terisolasi, lalu verifikasi semua assertion lulus.",
+      "Selalu reproduksi masalah, periksa edge case (null/empty/async race), tulis skrip uji terisolasi, jalankan command typecheck/build bila tersedia, lalu verifikasi semua assertion lulus.",
     checklist: [
       "Identifikasi root cause secara eksplisit",
       "Tangani edge case dan error boundary",
-      "Jalankan uji otomatis dan pastikan 100% lulus",
+      "Jalankan uji otomatis dan verifikasi build lulus 100%",
     ],
   },
   {
@@ -81,7 +82,7 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
       "Mengorkestrasi riset multi-kueri, verifikasi silang sumber primer, dan menyusun laporan eksekutif dengan sitasi terstruktur.",
     category: "Research & Analysis",
     instructions:
-      "Bandingkan minimal 3 sumber kredibel, bedakan fakta terverifikasi dan opini, sertakan tautan sumber asli, serta rangkum temuan dengan matriks perbandingan.",
+      "Bandingkan minimal 3 sumber kredibel, bedakan fakta terverifikasi dan opini, sertakan tautan sumber asli, serta rangkum temuan dengan matriks perbandingan tanpa emoji Unicode.",
     checklist: [
       "Minimal 3 sumber kredibel terverifikasi",
       "Sitasi URL valid pada klaim utama",
@@ -95,7 +96,7 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
       "Mengolah data CSV/JSON, melakukan kalkulasi statistik, dan menghasilkan visualisasi SVG/Canvas/HTML interaktif.",
     category: "Data & Analytics",
     instructions:
-      "Gunakan angka tabular, validasi tipe data numerik, hitung agregasi akurat, dan sajikan grafik dengan label sumbu serta legenda yang jelas.",
+      "Gunakan angka tabular, validasi tipe data numerik, hitung agregasi akurat, sajikan grafik dengan label sumbu serta legenda yang jelas, dan pakai ikon lucide.dev atau fontawesome.com tanpa emoji.",
     checklist: [
       "Validasi integritas dataset input",
       "Kalkulasi metrik bebas NaN/undefined",
@@ -128,6 +129,22 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
       "Tidak ada secret/API key hardcoded",
       "Sanitasi HTML & URL input pengguna",
       "Validasi skema dan batas ukuran input",
+    ],
+  },
+  {
+    id: "anti-slop",
+    name: "Standar Kualitas Desain, Kode & Responsivitas",
+    description:
+      "Standar kualitas antarmuka, copywriting natural, aksesibilitas WCAG, tata letak responsif desktop/mobile, dan kebersihan kode.",
+    category: "Quality & UI Engineering",
+    instructions:
+      "Terapkan standar kualitas tinggi pada UI, copywriting, kode, aksesibilitas, dan tata letak mobile: larang emoji Unicode (pakai ikon lucide.dev / fontawesome.com), larang gradasi ungu generik, larang badge pill pengulang H1, larang kartu bersarang berlapis, larang data placeholder fiktif ('John Doe'), larang klise buzzword ('unlock', 'empower', 'supercharge', 'revolusioner'), pastikan kontras WCAG AA (>= 4.5:1) dan kontrol semantik native, pastikan tidak ada komponen melebar keluar layar mobile, serta jalankan pemeriksaan kualitas dan inspeksi browser desktop/mobile sebelum finalisasi.",
+    checklist: [
+      "Nol emoji Unicode pada UI, teks, dan komentar kode",
+      "Bebas pola UI generik, kartu bersarang berlebih, dan data fiktif",
+      "Copywriting natural tanpa klise pemasaran berlebihan",
+      "Kontras WCAG AA, fokus keyboard terlihat, dan elemen semantik native",
+      "Responsif desktop & mobile bebas horizontal overflow setelah dicek di browser",
     ],
   },
 ];
@@ -877,6 +894,16 @@ export function workspaceDeleteFile(taskId: string, relPath: string): { deleted:
   return { deleted: normalizedRel };
 }
 
+const IGNORED_WORKSPACE_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  ".next",
+  ".cache",
+  ".npm-cache",
+  ".vite",
+]);
+
 export function workspaceListFiles(taskId: string): WorkspaceFileSummary[] {
   const rootDir = getSafeTaskDir(taskId, false);
   if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
@@ -887,7 +914,9 @@ export function workspaceListFiles(taskId: string): WorkspaceFileSummary[] {
   const walk = (dir: string) => {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
+      if (entry.name.startsWith(".") || IGNORED_WORKSPACE_DIRS.has(entry.name)) {
+        continue;
+      }
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -1078,9 +1107,256 @@ export async function runWorkspacePlugin(params: {
   };
 }
 
+const UNICODE_EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
+
+function buildSanitizedWorkspaceEnv(rootDir: string): NodeJS.ProcessEnv {
+  return {
+    PATH: `${path.join(rootDir, "node_modules", ".bin")}:${process.env.PATH || "/usr/local/bin:/usr/bin:/bin"}`,
+    HOME: "/tmp",
+    TMPDIR: "/tmp",
+    NODE_ENV: "development",
+    CI: "true",
+    npm_config_cache: "/tmp/.npm-cache",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_update_notifier: "false",
+  };
+}
+
+function splitCommandArgs(commandLine: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let escape = false;
+
+  for (const ch of commandLine.trim()) {
+    if (escape) {
+      current += ch;
+      escape = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escape = true;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && (!quote || quote === ch)) {
+      quote = quote ? null : ch;
+      continue;
+    }
+    if (!quote && /\s/.test(ch)) {
+      if (current) {
+        args.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) args.push(current);
+  return args;
+}
+
+const ALLOWED_WORKSPACE_CMDS = new Set([
+  "npm",
+  "npx",
+  "node",
+  "tsc",
+  "vite",
+  "esbuild",
+  "vitest",
+  "eslint",
+  "prettier",
+  "ls",
+  "mkdir",
+  "cp",
+  "mv",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "grep",
+  "find",
+]);
+
+const NPM_PKG_SPEC_RE =
+  /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-z0-9^~>=<.*+-]+)?$/i;
+
+export async function runWorkspaceCommand(params: {
+  taskId: string;
+  command: string;
+  args?: string[];
+  timeoutMs?: number;
+}): Promise<{
+  passed: boolean;
+  exitCode: number;
+  command: string;
+  stdout: string;
+  stderr: string;
+}> {
+  const rootDir = getSafeTaskDir(params.taskId);
+  const rawCommand = (params.command || "").trim();
+  if (!rawCommand) {
+    throw new Error("Perintah tidak boleh kosong.");
+  }
+
+  if (/[;&|`$><\n\r]/.test(rawCommand)) {
+    throw new Error("Perintah tidak boleh mengandung operator shell berantai atau pengalihan.");
+  }
+
+  const parsedTokens = Array.isArray(params.args) && params.args.length > 0
+    ? [rawCommand, ...params.args.map((a) => String(a))]
+    : splitCommandArgs(rawCommand);
+
+  const binName = path.basename(parsedTokens[0] || "").toLowerCase();
+  const cmdArgs = parsedTokens.slice(1);
+
+  if (!ALLOWED_WORKSPACE_CMDS.has(binName)) {
+    throw new Error(
+      `Perintah '${binName}' tidak diizinkan. Gunakan npm, npx, node, tsc, vite, vitest, esbuild, eslint, atau utilitas file dasar.`
+    );
+  }
+
+  for (const arg of cmdArgs) {
+    if (arg.includes("..") || arg.startsWith("/etc") || arg.startsWith("/app") || arg.startsWith("/root")) {
+      throw new Error(`Argumen path '${arg}' melampaui batas ruang kerja.`);
+    }
+  }
+
+  let resolvedBin = binName;
+  if (binName === "npm" || binName === "npx") {
+    resolvedBin = process.platform === "win32" ? `${binName}.cmd` : binName;
+  } else if (binName === "node") {
+    resolvedBin = process.execPath;
+  } else if (["tsc", "vite", "esbuild", "vitest", "eslint", "prettier"].includes(binName)) {
+    const localBin = path.join(rootDir, "node_modules", ".bin", binName);
+    const parentBin = path.resolve(process.cwd(), "node_modules", ".bin", binName);
+    if (fs.existsSync(localBin)) {
+      resolvedBin = localBin;
+    } else if (fs.existsSync(parentBin)) {
+      resolvedBin = parentBin;
+    }
+  }
+
+  const timeout = Math.min(120_000, Math.max(5_000, Number(params.timeoutMs) || 60_000));
+  const safeEnv = buildSanitizedWorkspaceEnv(rootDir);
+
+  try {
+    const { stdout, stderr } = await execFileAsync(resolvedBin, cmdArgs, {
+      cwd: rootDir,
+      timeout,
+      maxBuffer: 512 * 1024,
+      env: safeEnv,
+    });
+    return {
+      passed: true,
+      exitCode: 0,
+      command: [binName, ...cmdArgs].join(" "),
+      stdout: (stdout || "").slice(0, 10000),
+      stderr: (stderr || "").slice(0, 5000),
+    };
+  } catch (err) {
+    const e = err as {
+      code?: number;
+      stdout?: string;
+      stderr?: string;
+      message?: string;
+    };
+    return {
+      passed: false,
+      exitCode: typeof e.code === "number" ? e.code : 1,
+      command: [binName, ...cmdArgs].join(" "),
+      stdout: (e.stdout || "").slice(0, 10000),
+      stderr: (e.stderr || e.message || "Perintah gagal dijalankan.").slice(0, 5000),
+    };
+  }
+}
+
+export async function installWorkspacePackages(params: {
+  taskId: string;
+  packages?: string[];
+  dev?: boolean;
+  action?: "install" | "update";
+}): Promise<{
+  passed: boolean;
+  action: "install" | "update";
+  installed: string[];
+  dev: boolean;
+  stdout: string;
+  stderr: string;
+  packageJson?: Record<string, unknown>;
+}> {
+  const rootDir = getSafeTaskDir(params.taskId);
+  const action: "install" | "update" = params.action === "update" ? "update" : "install";
+  const cleanPkgs = (Array.isArray(params.packages) ? params.packages : [])
+    .map((p) => String(p || "").trim())
+    .filter(Boolean);
+
+  for (const pkg of cleanPkgs) {
+    if (!NPM_PKG_SPEC_RE.test(pkg)) {
+      throw new Error(`Nama paket npm tidak valid: '${pkg}'.`);
+    }
+  }
+
+  const pkgJsonPath = path.join(rootDir, "package.json");
+  if (!fs.existsSync(pkgJsonPath)) {
+    if (cleanPkgs.length === 0) {
+      throw new Error("Daftar paket atau package.json diperlukan untuk menjalankan npm install/update.");
+    }
+    const safeName = sanitizeId(params.taskId);
+    fs.writeFileSync(
+      pkgJsonPath,
+      JSON.stringify(
+        {
+          name: safeName,
+          version: "1.0.0",
+          private: true,
+          type: "module",
+        },
+        null,
+        2
+      ),
+      "utf-8"
+    );
+  }
+
+  const npmArgs = [
+    action,
+    "--no-audit",
+    "--no-fund",
+    ...(action === "install" && params.dev ? ["--save-dev"] : []),
+    ...cleanPkgs,
+  ];
+  const runResult = await runWorkspaceCommand({
+    taskId: params.taskId,
+    command: "npm",
+    args: npmArgs,
+    timeoutMs: 120_000,
+  });
+
+  let packageJson: Record<string, unknown> | undefined;
+  try {
+    if (fs.existsSync(pkgJsonPath)) {
+      packageJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8")) as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore read error
+  }
+
+  return {
+    passed: runResult.passed,
+    action,
+    installed: runResult.passed ? cleanPkgs : [],
+    dev: Boolean(params.dev),
+    stdout: runResult.stdout,
+    stderr: runResult.stderr,
+    packageJson,
+  };
+}
+
 export async function verifyWorkspace(
   taskId: string
 ): Promise<WorkspaceVerificationReport> {
+  const rootDir = getSafeTaskDir(taskId, false);
   const files = workspaceListFiles(taskId);
   const checks: VerificationCheckItem[] = [];
 
@@ -1121,6 +1397,27 @@ export async function verifyWorkspace(
       placeholderHits.length === 0
         ? "Seluruh file lengkap tanpa komentar pemotongan atau placeholder."
         : `Ditemukan indikasi kode belum lengkap pada: ${placeholderHits.join(", ")}`,
+  });
+
+  // 1b. Zero Unicode Emoji check on UI/code files
+  const emojiFiles: string[] = [];
+  for (const f of files) {
+    if (
+      ["html", "css", "javascript", "typescript", "jsx", "tsx"].includes(f.language)
+    ) {
+      const { content } = workspaceReadFile(taskId, f.path);
+      if (UNICODE_EMOJI_RE.test(content)) {
+        emojiFiles.push(f.path);
+      }
+    }
+  }
+  checks.push({
+    name: "Kebijakan Bebas Emoji (Ikon Lucide/FontAwesome)",
+    passed: emojiFiles.length === 0,
+    detail:
+      emojiFiles.length === 0
+        ? "Tidak ada emoji Unicode di dalam kode atau antarmuka."
+        : `Ditemukan emoji Unicode pada: ${emojiFiles.join(", ")}. Ganti semua emoji dengan ikon vektor lucide.dev atau fontawesome.com.`,
   });
 
   // 2. Validate JSON files
@@ -1192,6 +1489,9 @@ export async function verifyWorkspace(
       if (!/<body[\s>]/i.test(content) || !/<\/body>/i.test(content)) {
         htmlIssues.push(`${hf.path}: Tag <body> tidak lengkap`);
       }
+      if (!/<meta[^>]+name=["']viewport["']/i.test(content)) {
+        htmlIssues.push(`${hf.path}: Meta viewport responsif belum dipasang`);
+      }
 
       // Check inline scripts with esbuild (validate JSON/importmap scripts as JSON, skip other non-JS types)
       const scriptBlocks = content.matchAll(
@@ -1250,7 +1550,8 @@ export async function verifyWorkspace(
         if (!cleanedRef) continue;
         const resolvedRel = path.posix
           .normalize(path.posix.join(path.posix.dirname(hf.path), cleanedRef))
-          .replace(/^\.\//, "");
+          .replace(/^\.\//, "")
+          .replace(/^\/+/, "");
         if (!fileSet.has(resolvedRel)) {
           htmlIssues.push(`${hf.path}: Referensi lokal tidak ditemukan (${ref})`);
         }
@@ -1265,6 +1566,54 @@ export async function verifyWorkspace(
           ? `${htmlFiles.length} halaman HTML tervalidasi beserta skrip dan tautan aset.`
           : htmlIssues.join("; "),
     });
+  }
+
+  // 5. TypeScript & Production Build verification if tsconfig.json / package.json build script exist
+  const hasTsconfig = files.some((f) => f.path === "tsconfig.json");
+  const hasLocalNodeModules = fs.existsSync(path.join(rootDir, "node_modules"));
+  const hasLocalTsc = fs.existsSync(path.join(rootDir, "node_modules", ".bin", "tsc"));
+
+  if (hasTsconfig && hasLocalTsc) {
+    const tscRes = await runWorkspaceCommand({
+      taskId,
+      command: "tsc",
+      args: ["--noEmit"],
+      timeoutMs: 45_000,
+    });
+    const detailText = tscRes.passed
+      ? "Pemeriksaan tipe TypeScript (`tsc --noEmit`) lulus tanpa error."
+      : (tscRes.stdout || tscRes.stderr).split("\n").slice(0, 6).join(" | ");
+    checks.push({
+      name: "Typecheck TypeScript (`tsc --noEmit`)",
+      passed: tscRes.passed,
+      detail: detailText,
+    });
+  }
+
+  const pkgFile = files.find((f) => f.path === "package.json");
+  if (pkgFile && hasLocalNodeModules) {
+    try {
+      const pkg = JSON.parse(workspaceReadFile(taskId, "package.json").content) as {
+        scripts?: Record<string, string>;
+      };
+      if (pkg.scripts && typeof pkg.scripts.build === "string") {
+        const buildRes = await runWorkspaceCommand({
+          taskId,
+          command: "npm",
+          args: ["run", "build"],
+          timeoutMs: 90_000,
+        });
+        checks.push({
+          name: "Verifikasi Build Produksi (`npm run build`)",
+          passed: buildRes.passed,
+          detail: buildRes.passed
+            ? "Build produksi berhasil dan siap dijalankan."
+            : (buildRes.stderr || buildRes.stdout).split("\n").slice(0, 8).join(" | "),
+        });
+      }
+    } catch {
+      // Handled by JSON check above
+    }
   }
 
   const allPassed = checks.every((c) => c.passed);

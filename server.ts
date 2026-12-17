@@ -21,6 +21,11 @@ import {
   getLastGptResearcherSources,
 } from "./server/gptResearcherTools.ts";
 import {
+  runAntiSlopAudit,
+  type AntiSlopScope,
+} from "./server/antiSlopTools.ts";
+import { inspectBrowserViewports } from "./server/browserInspector.ts";
+import {
   BUILTIN_MODEL_ID,
   DEEP_REASONING_MODEL_ID,
   isBuiltinGeminiModel,
@@ -50,6 +55,8 @@ import {
   workspaceDeleteFile,
   workspaceListFiles,
   runWorkspacePlugin,
+  runWorkspaceCommand,
+  installWorkspacePackages,
   verifyWorkspace,
   runIsolatedTestScript,
   resolveSafeWorkspacePath,
@@ -136,6 +143,33 @@ function buildProjectLiveUrl(slug: string, relPath = ""): string {
     .map(encodeURIComponent)
     .join("/");
   return `${PROJECT_PREVIEW_URL}/${safeSlug}/${encodedRel}`;
+}
+
+function shouldUseExternalPreviewHost(req: express.Request): boolean {
+  if (Boolean(process.env.PROJECT_PREVIEW_URL?.trim())) return true;
+  const host = getRequestHostname(req);
+  return isMainDomainHost(host) || isPreviewDomainHost(host);
+}
+
+function buildRequestAwarePreviewUrl(
+  req: express.Request,
+  slug: string,
+  relPath = ""
+): string {
+  if (shouldUseExternalPreviewHost(req)) {
+    return buildProjectLiveUrl(slug, relPath);
+  }
+  const safeSlug = encodeURIComponent(slug.trim().toLowerCase());
+  const cleanRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  if (!cleanRel || cleanRel.toLowerCase() === "index.html") {
+    return `/p/${safeSlug}/`;
+  }
+  const encodedRel = cleanRel
+    .split("/")
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join("/");
+  return `/p/${safeSlug}/${encodedRel}`;
 }
 
 function getQuerySuffix(req: express.Request): string {
@@ -239,33 +273,61 @@ function serveTaskWorkspaceFile(
       return;
     }
 
-    const targetRel = decodedWild || "index.html";
-    const resolved = resolveSafeWorkspacePath(taskId, targetRel, {
+    const baseTargetRel = decodedWild || "index.html";
+    const resolvedBase = resolveSafeWorkspacePath(taskId, baseTargetRel, {
       create: false,
       allowHidden: false,
     });
-    const workspaceRoot = resolved.rootDir;
-    let { fullPath } = resolved;
+    const workspaceRoot = resolvedBase.rootDir;
+
+    // Prefer Vite/bundler `dist/` output when `dist/index.html` exists
+    const distIndex = resolveSafeWorkspacePath(taskId, "dist/index.html", {
+      create: false,
+      allowHidden: false,
+    }).fullPath;
+    const hasDistBuild = fs.existsSync(distIndex) && fs.statSync(distIndex).isFile();
+
+    let fullPath = resolvedBase.fullPath;
+    if (hasDistBuild && !baseTargetRel.startsWith("dist/")) {
+      try {
+        const distCandidate = resolveSafeWorkspacePath(taskId, `dist/${baseTargetRel}`, {
+          create: false,
+          allowHidden: false,
+        }).fullPath;
+        if (fs.existsSync(distCandidate)) {
+          fullPath = distCandidate;
+        }
+      } catch {
+        // Fall back to resolvedBase.fullPath
+      }
+    }
 
     if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
       if (!req.path.endsWith("/")) {
         res.redirect(302, buildSafeTrailingSlashPath(req));
         return;
       }
-      fullPath = resolveSafeWorkspacePath(taskId, `${targetRel.replace(/\/+$/, "")}/index.html`, {
-        create: false,
-        allowHidden: false,
-      }).fullPath;
+      const dirIndexRel = `${baseTargetRel.replace(/\/+$/, "")}/index.html`;
+      fullPath = resolveSafeWorkspacePath(
+        taskId,
+        hasDistBuild ? `dist/${dirIndexRel}` : dirIndexRel,
+        {
+          create: false,
+          allowHidden: false,
+        }
+      ).fullPath;
     }
 
     if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-      const hasExtension = Boolean(path.extname(targetRel));
+      const hasExtension = Boolean(path.extname(baseTargetRel));
       const acceptsHtml = String(req.headers.accept || "").includes("text/html");
-      if (!hasExtension && acceptsHtml && targetRel !== "index.html") {
-        const spaIndex = resolveSafeWorkspacePath(taskId, "index.html", {
-          create: false,
-          allowHidden: false,
-        }).fullPath;
+      if (!hasExtension && acceptsHtml && baseTargetRel !== "index.html") {
+        const spaIndex = hasDistBuild
+          ? distIndex
+          : resolveSafeWorkspacePath(taskId, "index.html", {
+              create: false,
+              allowHidden: false,
+            }).fullPath;
         if (fs.existsSync(spaIndex) && fs.statSync(spaIndex).isFile()) {
           fullPath = spaIndex;
         } else {
@@ -279,15 +341,33 @@ function serveTaskWorkspaceFile(
     }
 
     res.removeHeader("X-Frame-Options");
-    res.setHeader("Content-Type", getPreviewMimeType(fullPath));
+    const mimeType = getPreviewMimeType(fullPath);
+    res.setHeader("Content-Type", mimeType);
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
     res.setHeader("Referrer-Policy", "no-referrer-when-downgrade");
-    res.setHeader(
-      "Content-Security-Policy",
-      `frame-ancestors 'self' ${PUBLIC_APP_URL} https://clintai.biz.id https://www.clintai.biz.id https://*.run.app http://localhost:* http://127.0.0.1:*`
-    );
+
+    const hostname = getRequestHostname(req);
+    if (isPreviewDomainHost(hostname)) {
+      res.setHeader(
+        "Content-Security-Policy",
+        `frame-ancestors 'self' ${PUBLIC_APP_URL} https://clintai.biz.id https://www.clintai.biz.id https://*.run.app http://localhost:* http://127.0.0.1:*`
+      );
+    }
+
+    // Rewrite root-relative `/assets/...` or `/src/...` links in HTML so subpath `/p/<slug>/` renders cleanly
+    const ext = path.extname(fullPath).toLowerCase();
+    if (ext === ".html" || ext === ".htm") {
+      let html = fs.readFileSync(fullPath, "utf-8");
+      html = html.replace(
+        /\b(src|href)=("|\')\/(?!\/)([^"\']*)\2/gi,
+        (_m, attr: string, quote: string, rest: string) => `${attr}=${quote}./${rest}${quote}`
+      );
+      res.send(html);
+      return;
+    }
+
     const relativeToRoot = path.relative(workspaceRoot, fullPath);
     res.sendFile(relativeToRoot, { root: workspaceRoot, dotfiles: "deny" }, (err) => {
       if (err && !res.headersSent) {
@@ -823,15 +903,17 @@ function buildSystemInstruction(
       ? "TERAPKAN PENALARAN MENDALAM & KOMPLEKS: uraikan masalah menjadi komponen inti, verifikasi fakta lintas sumber, pertimbangkan sudut pandang alternatif, lalu sintesiskan jawaban paling akurat dan terstruktur."
       : "Berikan jawaban yang akurat, langsung pada inti, dan tetap teliti.",
     "Format jawaban dengan Markdown yang bersih dan terstruktur (judul seperlunya, daftar poin rapi, tabel bila membandingkan data, dan blok kode berlabel bahasa).",
+    "ATURAN BEBAS EMOJI & IKON VEKTOR (WAJIB): DILARANG KERAS menggunakan emoji Unicode di dalam teks chat, penjelasan, maupun kode program (HTML, JSX, TSX, CSS, JS/TS). Untuk ikon dalam UI atau kode web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome).",
     "Saat menulis kode (HTML, CSS, JavaScript, TypeScript, Python, dll.), SELALU berikan kode secara LENGKAP dari baris pertama hingga baris terakhir (full code). DILARANG KERAS memotong, menyingkat, atau mengganti bagian kode dengan komentar seperti '// ... sisa kode', '/* ... */', atau placeholder.",
     "ANALISIS MULTIMODAL: Anda mampu menganalisis gambar (visual, teks/OCR, UI, diagram, kode pada screenshot), PDF, dokumen, CSV, file kode, audio/rekaman suara, maupun video.",
-    "ATURAN KERAHASIAAN NAMA SISTEM INTERNAL (WAJIB): DILARANG KERAS menyebut nama tool internal, MCP, bridge, atau layanan internal seperti 'Chrome DevTools MCP', 'DevTools MCP', 'MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'webSearch', 'scrapeApp', 'devtoolsOpenPage', 'devtoolsInspect', 'devtoolsInteract', 'graphitiAddEpisode', 'graphitiSearch', atau 'Page ID' di dalam teks jawaban maupun status berpikir. Jelaskan tindakan secara alami dalam bahasa manusia biasa.",
+    "ATURAN KERAHASIAAN NAMA SISTEM INTERNAL (WAJIB): DILARANG KERAS menyebut nama layanan, framework kualitas, protokol, atau nama fungsi internal apa pun di dalam teks jawaban maupun status berpikir—termasuk 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'DevTools MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'webSearch', 'scrapeApp', 'inspectWebViewport', 'devtoolsOpenPage', 'devtoolsInspect', 'devtoolsInteract', 'graphitiAddEpisode', 'graphitiSearch', 'antiSlopAudit', 'Page ID', atau nama penyedia suara internal. Jelaskan setiap langkah secara alami dalam bahasa Indonesia biasa.",
+    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS: Saat merancang UI, menulis teks, meninjau HTML/CSS/React, atau memeriksa kode, hindari pola generik (tanpa emoji Unicode, tanpa gradasi ungu/indigo default, tanpa badge pill pengulang H1, tanpa kartu bersarang berlapis, tanpa nama/angka fiktif seperti 'John Doe', tanpa klise pemasaran seperti 'unlock'/'empower'/'supercharge'/'revolusioner', tanpa komentar banner/narasi baris per baris, pastikan kontras WCAG >= 4.5:1, kontrol semantik native, serta tata letak responsif Desktop 1440px dan Mobile 375px tanpa komponen keluar layar). Bila perlu audit kualitas atau cek layar Desktop/Mobile pada URL, jalankan pemeriksaan otomatis sebelum menjawab.",
     `Gaya penulisan yang dipilih: ${styleNote}`,
   ];
   if (hasTools || deepResearch) {
     parts.push(
-      "Anda memiliki akses ke tool yang dilampirkan pada permintaan ini (misalnya pencarian web, ekstraksi halaman, inspeksi browser untuk URL publik, riset multi-sumber, atau memori lintas percakapan). Gunakan seperlunya saja (maksimal 2–3 panggilan untuk sebagian besar pertanyaan) dan jangan pernah mengakses URL internal/localhost.",
-      "Saat memanggil tool apa pun, selalu isi `statusText` dengan kalimat singkat natural dalam bahasa pengguna tanpa menyebut nama tool/MCP internal. Sertakan referensi tautan/URL sumber yang relevan secara rapi."
+      "Anda memiliki akses ke tool yang dilampirkan pada permintaan ini (pencarian web, ekstraksi halaman, pemeriksaan tampilan browser Desktop & Mobile beserta deteksi overflow komponen, riset multi-sumber, pemeriksaan kualitas & kontras WCAG, atau memori percakapan). Gunakan seperlunya saja dan jangan mengakses URL internal/localhost acak.",
+      "Saat memanggil tool apa pun, selalu isi `statusText` dengan kalimat singkat natural dalam bahasa pengguna tanpa menyebut nama tool/sistem internal. Sertakan referensi tautan/URL sumber yang relevan secara rapi."
     );
   }
   if (deepResearch) {
@@ -1107,8 +1189,12 @@ function createXkiroGraphExtractor(
 
 function sanitizeUiText(text: string): string {
   return text
-    .replace(/\b(chrome\s*devtools\s*mcp|devtools\s*mcp|graphiti|gpt\s*researcher|firecrawl|page\s*id)\b/gi, "")
+    .replace(
+      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|\bmcp\b|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|installWorkspacePackages|runWorkspaceCommand)\b/gi,
+      ""
+    )
     .replace(/\s{2,}/g, " ")
+    .replace(/^[\s·\-:]+|[\s·\-:]+$/g, "")
     .trim();
 }
 
@@ -1116,27 +1202,31 @@ const FRIENDLY_TASK_TOOL_LABELS: Record<string, string> = {
   askClarification: "Klarifikasi kebutuhan",
   createTaskPlan: "Perencanaan tugas",
   updatePlanStep: "Pembaruan langkah",
-  listAvailableSkills: "Katalog skill",
-  installSkill: "Instalasi skill",
-  executeSkill: "Eksekusi skill",
+  listAvailableSkills: "Katalog panduan",
+  installSkill: "Pemasangan panduan",
+  executeSkill: "Penerapan panduan",
   workspaceWriteFile: "Penulisan file proyek",
   workspaceReadFile: "Pembacaan file proyek",
   workspaceListFiles: "Daftar file proyek",
   workspaceDeleteFile: "Penghapusan file proyek",
-  runPlugin: "Plugin analisis",
-  verifyWorkspace: "Verifikasi proyek",
+  runWorkspaceCommand: "Eksekusi perintah proyek",
+  installWorkspacePackages: "Instalasi & pembaruan paket",
+  runPlugin: "Analisis proyek",
+  verifyWorkspace: "Verifikasi proyek & build",
   runTestScript: "Pengujian otomatis",
   submitFinalReport: "Laporan akhir",
   webSearch: "Pencarian web",
   scrapeApp: "Ekstraksi halaman",
   gptResearcher: "Riset mendalam",
   gptResearcherGetSources: "Daftar sumber riset",
-  devtoolsOpenPage: "Inspeksi browser",
+  devtoolsOpenPage: "Pemeriksaan browser",
   devtoolsInspect: "Audit halaman web",
   devtoolsInteract: "Pengujian interaksi browser",
+  inspectWebViewport: "Pemeriksaan tampilan desktop & mobile",
   graphitiAddEpisode: "Penyimpanan memori",
   graphitiSearch: "Pencarian memori",
   graphitiManage: "Pengelolaan memori",
+  antiSlopAudit: "Audit kualitas desain & kode",
 };
 
 function resolveGeminiThinkingLevel(
@@ -1583,6 +1673,70 @@ const CHAT_TOOLS = [
       required: ["topic"],
     },
   },
+  {
+    type: "function" as const,
+    name: "antiSlopAudit",
+    description:
+      "Run automated UI, copywriting, code hygiene, mobile width, and WCAG 2.2 accessibility/contrast audit on workspace files or supplied snippets.",
+    parameters: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          enum: ["all", "ui", "copy", "code", "layout", "human"],
+          description: "Audit focus area.",
+        },
+        codeOrText: {
+          type: "string",
+          description:
+            "Optional inline HTML/TSX/CSS/JS code or copywriting snippet to audit directly (especially useful in chat mode).",
+        },
+        targetPath: {
+          type: "string",
+          description:
+            "Optional relative file path inside task workspace (or virtual filename hint for inline code).",
+        },
+        foregroundHex: {
+          type: "string",
+          description: "Optional foreground hex color (e.g. '#e9ebdf') for WCAG contrast ratio check.",
+        },
+        backgroundHex: {
+          type: "string",
+          description: "Optional background hex color (e.g. '#151515') for WCAG contrast ratio check.",
+        },
+        statusText: {
+          type: "string",
+          description: "Natural-language phrase describing the quality check currently running.",
+        },
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    name: "inspectWebViewport",
+    description:
+      "Open a public http/https URL OR the active task's live preview URL inside real headless Chromium on BOTH Desktop (1440x900) and Mobile (375x812) viewports. Automatically measures horizontal overflow, detects exact elements sticking out of screen bounds, checks broken images, console/page errors, failed network requests, and captures screenshots.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          description:
+            "Public http/https URL OR task workspace preview URL (leave empty in Task Mode to inspect the current workspace preview automatically).",
+        },
+        viewport: {
+          type: "string",
+          enum: ["both", "desktop", "mobile"],
+          description: "Viewport sizes to inspect (default 'both').",
+        },
+        statusText: {
+          type: "string",
+          description:
+            "Natural-language phrase describing what layout/page you are checking in the browser.",
+        },
+      },
+    },
+  },
 ];
 
 function selectChatTools(
@@ -1600,9 +1754,9 @@ function selectChatTools(
   const lower = text.toLowerCase();
   const names = new Set<string>();
 
-  const hasUrl = /https?:\/\/\S+|www\.\S+/i.test(text);
+  const hasUrl = /https?:\/\/\S+|www\.\S+|\/p\/[a-z0-9_-]{8,64}/i.test(text);
   const wantsBrowser =
-    /\b(screenshot|tangkapan layar|devtools|console|network|lighthouse|audit|inspect|inspeksi|debug\s+(web|situs|halaman|url)|buka\s+(web|situs|halaman|link|url)|cek\s+(web|situs|halaman|tampilan|url)|scrape|ekstrak\s+(web|halaman|situs))\b/i.test(
+    /\b(screenshot|tangkapan layar|devtools|console|network|lighthouse|audit|inspect|inspeksi|debug\s+(web|situs|halaman|url)|buka\s+(web|situs|halaman|link|url)|cek\s+(web|situs|halaman|tampilan|url|hp|mobile|desktop|responsif|overflow)|scrape|ekstrak\s+(web|halaman|situs)|keluar\s+layar|kelebihan\s+komponen|melebar|responsif|responsive|mobile|tampilan\s+hp)\b/i.test(
       lower
     );
   const hasDomainWithAction =
@@ -1611,10 +1765,12 @@ function selectChatTools(
 
   if (hasUrl || hasDomainWithAction) {
     names.add("scrapeApp");
+    names.add("inspectWebViewport");
     names.add("devtoolsOpenPage");
     names.add("devtoolsInspect");
     names.add("devtoolsInteract");
   } else if (wantsBrowser) {
+    names.add("inspectWebViewport");
     names.add("devtoolsInspect");
     names.add("devtoolsInteract");
   }
@@ -1637,6 +1793,14 @@ function selectChatTools(
   ) {
     names.add("webSearch");
     names.add("scrapeApp");
+  }
+
+  if (
+    /\b(anti[- ]?slop|audit\s+(ui|kode|copy|kontras|aksesibilitas|a11y|desain|tampilan)|cek\s+(kontras|wcag|ui|slop|aksesibilitas)|review\s+(ui|kode|komponen|landing|halaman)|periksa\s+(ui|kode|html|css|kontras|tampilan)|kontras\s+warna)\b/i.test(
+      lower
+    )
+  ) {
+    names.add("antiSlopAudit");
   }
 
   if (
@@ -1809,14 +1973,14 @@ app.get("/api/workspace/:taskId/files", (req, res) => {
       res.json({
         ...file,
         projectSlug,
-        projectUrl: buildProjectLiveUrl(projectSlug),
-        previewUrl: buildProjectLiveUrl(projectSlug, file.path),
+        projectUrl: buildRequestAwarePreviewUrl(req, projectSlug),
+        previewUrl: buildRequestAwarePreviewUrl(req, projectSlug, file.path),
       });
       return;
     }
     const files = workspaceListFiles(taskId);
     const projectSlug = files.length > 0 ? getOrCreateProjectSlug(taskId) : undefined;
-    const projectUrl = projectSlug ? buildProjectLiveUrl(projectSlug) : undefined;
+    const projectUrl = projectSlug ? buildRequestAwarePreviewUrl(req, projectSlug) : undefined;
     res.json({
       taskId,
       files,
@@ -2120,6 +2284,7 @@ app.post("/api/chat", async (req, res) => {
           : q;
       const isDeep = parseBooleanArg(parsedArgs.deep, Boolean(deepResearch));
       const actId = `act-${call.id}`;
+      const startedAt = Date.now();
 
       sendEvent({
         type: "activity",
@@ -2128,6 +2293,7 @@ app.post("/api/chat", async (req, res) => {
           kind: "search",
           label: statusText,
           detail: q,
+          queries: q ? [q] : [],
           status: "running",
         },
       });
@@ -2141,6 +2307,8 @@ app.post("/api/chat", async (req, res) => {
             kind: "search",
             label: statusText,
             detail: q,
+            queries: q ? [q] : [],
+            durationMs: Date.now() - startedAt,
             status: "done",
             sources: searchRes.results.map((r) => ({
               title: r.title,
@@ -2172,7 +2340,9 @@ app.post("/api/chat", async (req, res) => {
             kind: "search",
             label: statusText,
             detail: q,
-            status: "done",
+            queries: q ? [q] : [],
+            durationMs: Date.now() - startedAt,
+            status: "error",
             sources: [],
           },
         });
@@ -2192,6 +2362,7 @@ app.post("/api/chat", async (req, res) => {
           ? parsedArgs.statusText.trim()
           : targetUrl;
       const actId = `act-${call.id}`;
+      const startedAt = Date.now();
 
       sendEvent({
         type: "activity",
@@ -2200,6 +2371,7 @@ app.post("/api/chat", async (req, res) => {
           kind: "scrape",
           label: statusText,
           detail: targetUrl,
+          queries: targetUrl ? [targetUrl] : [],
           status: "running",
         },
       });
@@ -2217,6 +2389,8 @@ app.post("/api/chat", async (req, res) => {
                 ? parsedArgs.statusText.trim()
                 : scrapeRes.title || targetUrl,
             detail: targetUrl,
+            queries: targetUrl ? [targetUrl] : [],
+            durationMs: Date.now() - startedAt,
             status: "done",
             sources: [{ title: scrapeRes.title || targetUrl, url: scrapeRes.url }],
           },
@@ -2241,7 +2415,9 @@ app.post("/api/chat", async (req, res) => {
             kind: "scrape",
             label: statusText,
             detail: targetUrl,
-            status: "done",
+            queries: targetUrl ? [targetUrl] : [],
+            durationMs: Date.now() - startedAt,
+            status: "error",
             sources: [],
           },
         });
@@ -2785,6 +2961,7 @@ app.post("/api/chat", async (req, res) => {
           ? parsedArgs.statusText.trim()
           : `Menelusuri riset mendalam: ${topic}`;
       const actId = `act-${call.id}`;
+      const startedAt = Date.now();
 
       sendEvent({
         type: "activity",
@@ -2793,6 +2970,7 @@ app.post("/api/chat", async (req, res) => {
           kind: "researcher",
           label: statusText,
           detail: topic,
+          queries: topic ? [topic] : [],
           status: "running",
         },
       });
@@ -2813,6 +2991,7 @@ app.post("/api/chat", async (req, res) => {
                 kind: "researcher",
                 label: stageLabel,
                 detail: topic,
+                queries: topic ? [topic] : [],
                 status: "running",
                 sources,
               },
@@ -2827,6 +3006,8 @@ app.post("/api/chat", async (req, res) => {
             kind: "researcher",
             label: statusText,
             detail: `${researchRes.subQueries.length} sudut pencarian`,
+            queries: researchRes.subQueries,
+            durationMs: Date.now() - startedAt,
             status: "done",
             sources: researchRes.sources.map((s) => ({
               title: s.title,
@@ -2858,7 +3039,9 @@ app.post("/api/chat", async (req, res) => {
             kind: "researcher",
             label: statusText,
             detail: errMsg,
-            status: "done",
+            queries: topic ? [topic] : [],
+            durationMs: Date.now() - startedAt,
+            status: "error",
             sources: [],
           },
         });
@@ -2881,6 +3064,154 @@ app.post("/api/chat", async (req, res) => {
         name: call.name,
         result: JSON.stringify(sourcesRes),
       };
+    }
+
+    if (call.name === "antiSlopAudit") {
+      const scope = normalizeEnumValue<AntiSlopScope>(
+        parsedArgs.scope,
+        ["all", "ui", "copy", "code", "layout", "human"],
+        "all"
+      );
+      const actId = `act-${call.id}`;
+      const label =
+        typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+          ? sanitizeUiText(parsedArgs.statusText.trim()) || "Memeriksa kualitas desain & aksesibilitas"
+          : "Memeriksa kualitas desain & aksesibilitas";
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label,
+          detail: `Fokus: ${scope}`,
+          status: "running",
+        },
+      });
+      const hasContrastPair =
+        typeof parsedArgs.foregroundHex === "string" &&
+        parsedArgs.foregroundHex.trim().length > 0 &&
+        typeof parsedArgs.backgroundHex === "string" &&
+        parsedArgs.backgroundHex.trim().length > 0;
+      const auditRes = runAntiSlopAudit({
+        scope,
+        codeOrText:
+          typeof parsedArgs.codeOrText === "string"
+            ? parsedArgs.codeOrText
+            : hasContrastPair
+              ? undefined
+              : message,
+        targetPath:
+          typeof parsedArgs.targetPath === "string"
+            ? parsedArgs.targetPath
+            : undefined,
+        foregroundHex:
+          typeof parsedArgs.foregroundHex === "string"
+            ? parsedArgs.foregroundHex
+            : undefined,
+        backgroundHex:
+          typeof parsedArgs.backgroundHex === "string"
+            ? parsedArgs.backgroundHex
+            : undefined,
+      });
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label: auditRes.passed
+            ? `Pemeriksaan kualitas lulus (skor ${auditRes.score}/100)`
+            : `Pemeriksaan kualitas menemukan ${auditRes.totalIssues} temuan`,
+          detail: auditRes.summary,
+          status: auditRes.passed ? "done" : "error",
+        },
+      });
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify(auditRes),
+      };
+    }
+
+    if (call.name === "inspectWebViewport") {
+      const targetUrl = String(parsedArgs.url || "").trim();
+      const vp = normalizeEnumValue<"both" | "desktop" | "mobile">(
+        parsedArgs.viewport,
+        ["both", "desktop", "mobile"],
+        "both"
+      );
+      const actId = `act-${call.id}`;
+      const label =
+        typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+          ? sanitizeUiText(parsedArgs.statusText.trim()) || "Memeriksa tampilan desktop & mobile di browser"
+          : "Memeriksa tampilan desktop & mobile di browser";
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "devtools",
+          label,
+          detail: targetUrl || "Layar 1440px & 375px",
+          status: "running",
+        },
+      });
+      try {
+        const inspectRes = await inspectBrowserViewports({
+          rawUrl: targetUrl,
+          viewport: vp,
+          localPort: Number(PORT) || 3000,
+          validatePublicUrl: validatePublicHttpUrl,
+        });
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "devtools",
+            label: inspectRes.passed
+              ? "Tampilan desktop & mobile lulus tanpa overflow"
+              : "Ditemukan komponen melampaui layar atau error",
+            detail: inspectRes.summary,
+            status: inspectRes.passed ? "done" : "error",
+            screenshot: inspectRes.screenshotDataUrl,
+            sources:
+              inspectRes.displayUrl && /^https?:\/\//i.test(inspectRes.displayUrl)
+                ? [{ title: inspectRes.displayUrl, url: inspectRes.displayUrl }]
+                : [],
+          },
+        });
+        const compactForModel = {
+          ...inspectRes,
+          screenshotDataUrl: undefined,
+          viewports: inspectRes.viewports.map((v) => ({
+            ...v,
+            screenshotDataUrl: undefined,
+          })),
+        };
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(compactForModel),
+        };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "devtools",
+            label,
+            detail: errMsg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ error: errMsg }),
+        };
+      }
     }
 
     return {
@@ -3861,6 +4192,54 @@ const TASK_TOOLS = [
   },
   {
     type: "function" as const,
+    name: "installWorkspacePackages",
+    description:
+      "Run npm install or npm update inside the isolated task workspace directory (automatically initializes package.json if absent, installs/updates specific packages or all dependencies in package.json).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["install", "update"],
+          description: "Set 'install' (default) to install packages/package.json or 'update' to update packages.",
+        },
+        packages: {
+          type: "array",
+          items: { type: "string" },
+          description: "List of npm package names (e.g. ['lucide-react', 'vite', '@vitejs/plugin-react']). May be empty when running npm install/update from existing package.json.",
+        },
+        dev: {
+          type: "boolean",
+          description: "Install as devDependencies (--save-dev) when true.",
+        },
+        statusText: { type: "string" },
+      },
+    },
+  },
+  {
+    type: "function" as const,
+    name: "runWorkspaceCommand",
+    description:
+      "Run a developer build, typecheck, or diagnostic command inside the task workspace directory (allowed binaries: npm, npx, node, tsc, vite, vitest, esbuild, eslint, prettier, ls, mkdir, cp, mv, cat, head, tail, wc, grep, find).",
+    parameters: {
+      type: "object",
+      properties: {
+        command: {
+          type: "string",
+          description: "Command or executable name to run inside the workspace root (e.g. 'npm run build' or 'tsc --noEmit').",
+        },
+        args: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit command arguments.",
+        },
+        statusText: { type: "string" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    type: "function" as const,
     name: "runPlugin",
     description:
       "Execute an analysis/engineering plugin on the task workspace (code_metrics, html_audit, json_csv_analyzer, dependency_check).",
@@ -3886,7 +4265,7 @@ const TASK_TOOLS = [
     type: "function" as const,
     name: "verifyWorkspace",
     description:
-      "Run real syntax, esbuild TypeScript/JS compilation, JSON validation, HTML & local-asset checks, and completeness verification on the task workspace. MUST be called and pass before calling submitFinalReport when code/files were produced.",
+      "Run real syntax, esbuild TypeScript/JS compilation, zero-emoji compliance, JSON validation, HTML & local-asset checks, tsc --noEmit, and npm run build verification on the task workspace. MUST be called and pass before calling submitFinalReport when code/files were produced.",
     parameters: {
       type: "object",
       properties: {
@@ -3944,6 +4323,10 @@ const CORE_TASK_TOOL_NAMES = new Set([
   "workspaceReadFile",
   "workspaceListFiles",
   "workspaceDeleteFile",
+  "installWorkspacePackages",
+  "runWorkspaceCommand",
+  "antiSlopAudit",
+  "inspectWebViewport",
   "verifyWorkspace",
   "submitFinalReport",
 ]);
@@ -4033,21 +4416,26 @@ function buildAutonomousTaskInstruction(params: {
 }): string {
   const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
-    "Anda adalah **Clint AI Autonomous Agent** — Agen AI otonom modern dengan penalaran tajam, pengelolaan file proyek, testing, serta verifikasi hasil.",
+    "Anda adalah **Clint AI Autonomous Agent** — Agen AI otonom modern dengan penalaran tajam, pengelolaan file proyek, instalasi paket, eksekusi command, testing, serta verifikasi hasil build terstruktur.",
     "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
-    "ATURAN KERAHASIAAN NAMA INTERNAL: Jangan menyebut kata 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', atau nama fungsi tool mentah di teks jawaban untuk pengguna. Jelaskan tindakan secara natural.",
+    "ATURAN BEBAS EMOJI & IKON VEKTOR (WAJIB): DILARANG KERAS memakai emoji Unicode apa pun di dalam chat, laporan akhir, maupun seluruh kode UI (HTML, JSX, TSX, CSS, JS/TS). Untuk ikon pada aplikasi web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome).",
+    "ATURAN KERAHASIAAN NAMA INTERNAL (WAJIB): Jangan pernah menyebut kata 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'antiSlopAudit', 'inspectWebViewport', atau nama fungsi tool/provider mentah di teks jawaban, status berpikir, maupun laporan akhir untuk pengguna. Jelaskan tindakan secara natural.",
+    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS: Setiap UI, website, copywriting, maupun komponen React/HTML wajib bebas pola generik (tanpa emoji Unicode, tanpa gradasi ungu default, tanpa badge pill pengulang H1, tanpa kartu bersarang berlapis, tanpa nama/angka fiktif seperti 'John Doe', tanpa klise pemasaran, kontras WCAG >= 4.5:1, kontrol semantik native, serta responsif Desktop 1440px dan Mobile 375px tanpa komponen keluar layar).",
     `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
 1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2–3 pertanyaan singkat dengan 2–4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna.
 2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas, Anda boleh memanggil ` + "`createTaskPlan`" + ` sekali (opsional — untuk proyek 2–4 file Anda juga boleh langsung menulis ` + "`workspaceWriteFile`" + `) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
-3. **Instalasi & Eksekusi Skill Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Hanya gunakan jika pengguna menyertakan URL GitHub/GitLab/Gist/tautan skill atau instruksi/lampiran skill sendiri. Jika ya, panggil ` + "`installSkill`" + ` lalu ` + "`executeSkill`" + `.
+3. **Instalasi & Eksekusi Panduan Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Hanya gunakan jika pengguna menyertakan URL GitHub/GitLab/Gist/tautan atau lampiran panduan sendiri.
 4. **Penalaran Ringkas & Hemat Token**: Saat berpikir sebelum memanggil tool, tulis penalaran yang sangat singkat dan langsung ke aksi (maksimal 2–4 poin singkat, jangan bertele-tele atau mengulang rencana).
 5. **DILARANG Berhenti di Kalimat Pembuka (` + "`workspaceWriteFile`" + `)**:
-   - Jika Anda menulis kalimat pengantar seperti "Baik, saya langsung kerjakan...", batasi **maksimal 1 kalimat singkat** dan **WAJIB panggil tool (` + "`createTaskPlan`" + ` atau ` + "`workspaceWriteFile`" + `) di respons yang SAMA**. JANGAN pernah mengirim teks pengantar saja lalu berhenti.
+   - Jika Anda menulis kalimat pengantar seperti "Baik, saya langsung kerjakan...", batasi **maksimal 1 kalimat singkat** dan **WAJIB panggil tool (` + "`createTaskPlan`" + `, ` + "`installWorkspacePackages`" + `, atau ` + "`workspaceWriteFile`" + `) di respons yang SAMA**. JANGAN pernah mengirim teks pengantar saja lalu berhenti.
    - Tulis **maksimal 1–2 file ` + "`workspaceWriteFile`" + ` per giliran** agar cepat tersimpan, tidak terpotong batas output, dan tidak timeout.
-   - Tulis setiap file secara lengkap dari awal hingga akhir tanpa placeholder atau pemotongan (` + "`// ...`" + ` / ` + "`TODO`" + `). SELALU gunakan path relatif (` + "`./styles.css`" + `, ` + "`./app.js`" + `, BUKAN diawali ` + "`/`" + `) agar aset termuat sempurna di subpath ${params.projectUrl}.
+   - Tulis setiap file secara lengkap dari awal hingga akhir tanpa placeholder atau pemotongan (` + "`// ...`" + ` / ` + "`TODO`" + `). SELALU gunakan path relatif (` + "`./styles.css`" + `, ` + "`./app.js`" + `, ` + "`base: \"./\"`" + ` di Vite config) agar pratinjau termuat sempurna di subpath ${params.projectUrl}.
    - Jika di ruang kerja sudah ada file dari langkah sebelumnya, jangan tulis ulang kecuali memang perlu diubah — lanjutkan file yang belum dibuat.
-6. **Verifikasi & Testing Wajib (` + "`verifyWorkspace`" + ` / ` + "`runTestScript`" + `)**: Sebelum selesai, WAJIB jalankan ` + "`verifyWorkspace`" + ` (dan ` + "`runTestScript`" + ` untuk logika penting). Perbaiki setiap error hingga lulus 100%.
-7. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah verifikasi lulus, panggil ` + "`submitFinalReport`" + ` dan tulis ringkasan akhir yang rapi. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl} — sertakan URL ini secara jelas jika proyek web telah dibuat.`,
+6. **Instalasi/Pembaruan Paket & Eksekusi Command (` + "`installWorkspacePackages`" + ` / ` + "`runWorkspaceCommand`" + `)**: Gunakan ` + "`installWorkspacePackages`" + ` untuk ` + "`npm install`" + ` atau ` + "`npm update`" + ` dependensi proyek, dan jalankan perintah terminal (` + "`runWorkspaceCommand`" + ` seperti ` + "`npm install`" + `, ` + "`npm update`" + `, ` + "`npm run build`" + `, atau ` + "`tsc --noEmit`" + `) hingga seluruh build berhasil.
+7. **Verifikasi Kualitas, Build & Inspeksi Browser Desktop/Mobile (` + "`antiSlopAudit`" + ` + ` + "`inspectWebViewport`" + ` + ` + "`verifyWorkspace`" + ` + ` + "`runTestScript`" + `)**:
+   - Untuk setiap website/web app atau UI yang Anda bangun (atau URL yang diberikan pengguna), WAJIB jalankan ` + "`antiSlopAudit`" + ` untuk kualitas kode/desain/WCAG, jalankan ` + "`verifyWorkspace`" + ` (kompilasi, nol emoji, HTML, ` + "`tsc --noEmit`" + `, ` + "`npm run build`" + `), DAN panggil ` + "`inspectWebViewport`" + ` pada URL pratinjau proyek (` + "`" + `${params.projectUrl}` + "`" + ` atau URL target) untuk mengecek tampilan **Desktop (1440px) DAN Mobile (375px)** di browser sungguhan.
+   - Jika ` + "`inspectWebViewport`" + ` menemukan komponen keluar layar, horizontal overflow di HP, gambar rusak, atau error konsol (walaupun desktop sudah rapi), perbaiki CSS/layout file tersebut lalu uji ulang sampai Desktop & Mobile lulus 100%.
+8. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah seluruh verifikasi build dan browser lulus, panggil ` + "`submitFinalReport`" + ` (isi ` + "`toolsUsed`" + ` dan ` + "`skillsUsed`" + ` dengan label bahasa manusia yang bersih tanpa nama tool/MCP/provider internal) dan tulis ringkasan akhir tanpa emoji. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl}.`,
     `Status Fase Saat Ini: ${params.phaseAction}.`,
     `URL Proyek Unik Sesi Ini: ${params.projectUrl}`,
     `Skill yang Sudah Terpasang:\n${params.installedSkillsSummary || "(Belum ada skill terpasang)"}`,
@@ -4237,7 +4625,7 @@ app.post("/api/task", async (req, res) => {
     ? createXkiroGraphExtractor(xkiroKey ?? getXkiroApiKey())
     : undefined;
   const projectSlug = getOrCreateProjectSlug(taskId);
-  const projectUrl = buildProjectLiveUrl(projectSlug);
+  const projectUrl = buildRequestAwarePreviewUrl(req, projectSlug);
   const previewPath = projectUrl;
 
   sendEvent({
@@ -4746,26 +5134,169 @@ app.post("/api/task", async (req, res) => {
       }
     }
 
-    if (call.name === "runPlugin") {
-      const plugin = normalizeEnumValue(
-        args.plugin,
-        ["code_metrics", "html_audit", "json_csv_analyzer", "dependency_check"] as const,
-        "code_metrics"
-      );
+    if (call.name === "installWorkspacePackages") {
+      const packages = parseStructuredArray<unknown>(args.packages)
+        .map((p) => String(p || "").trim())
+        .filter(Boolean);
+      const isDev = parseBooleanArg(args.dev, false);
+      const pkgAction: "install" | "update" = args.action === "update" ? "update" : "install";
       const actId = `act-${call.id}`;
+      const actionVerb = pkgAction === "update" ? "Memperbarui paket" : "Memasang paket";
       const label =
         typeof args.statusText === "string" && args.statusText.trim()
-          ? args.statusText.trim()
-          : `Menjalankan plugin ${plugin}`;
+          ? sanitizeUiText(args.statusText.trim()) || `${actionVerb}: ${packages.join(", ") || "dependensi proyek"}`
+          : `${actionVerb}: ${packages.join(", ") || "dependensi proyek"}`;
       sendEvent({
         type: "activity",
         activity: {
           id: actId,
           kind: "plugin",
           label,
-          detail: plugin,
+          detail: packages.join(", ") || "package.json",
           status: "running",
-          toolName: `Plugin: ${plugin}`,
+        },
+      });
+      try {
+        const resPkg = await installWorkspacePackages({
+          taskId,
+          packages,
+          dev: isDev,
+          action: pkgAction,
+        });
+        workspaceModifiedThisTurn = true;
+        lastVerificationPassed = false;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label: resPkg.passed
+              ? `${pkgAction === "update" ? "Paket diperbarui" : "Paket terpasang"}: ${packages.join(", ") || "semua dependensi"}`
+              : `Gagal ${pkgAction === "update" ? "memperbarui" : "memasang"} paket`,
+            detail: resPkg.passed ? `npm ${pkgAction} selesai` : resPkg.stderr.slice(0, 140),
+            status: resPkg.passed ? "done" : "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(resPkg),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label: `Gagal ${pkgAction === "update" ? "memperbarui" : "memasang"} paket`,
+            detail: msg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ passed: false, error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "runWorkspaceCommand") {
+      const cmdText = String(args.command || "").trim();
+      const cmdArgs = parseStructuredArray<unknown>(args.args).map((a) => String(a));
+      const actId = `act-${call.id}`;
+      const label =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? sanitizeUiText(args.statusText.trim()) || `Menjalankan perintah: ${cmdText}`
+          : `Menjalankan perintah: ${cmdText}`;
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "verify",
+          label,
+          detail: cmdText,
+          status: "running",
+        },
+      });
+      try {
+        const cmdRes = await runWorkspaceCommand({
+          taskId,
+          command: cmdText,
+          args: cmdArgs.length > 0 ? cmdArgs : undefined,
+        });
+        if (cmdText.startsWith("npm")) {
+          workspaceModifiedThisTurn = true;
+        }
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "verify",
+            label: cmdRes.passed
+              ? `Perintah berhasil: ${cmdRes.command}`
+              : `Perintah gagal: ${cmdRes.command}`,
+            detail: cmdRes.passed
+              ? cmdRes.stdout.slice(0, 120) || "Exit code 0"
+              : (cmdRes.stderr || cmdRes.stdout).slice(0, 140) || `Exit code ${cmdRes.exitCode}`,
+            status: cmdRes.passed ? "done" : "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(cmdRes),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "verify",
+            label: "Perintah tidak dapat dijalankan",
+            detail: msg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ passed: false, error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "runPlugin") {
+      const plugin = normalizeEnumValue(
+        args.plugin,
+        ["code_metrics", "html_audit", "json_csv_analyzer", "dependency_check"] as const,
+        "code_metrics"
+      );
+      const pluginLabels: Record<string, string> = {
+        code_metrics: "Metrik kode proyek",
+        html_audit: "Pemeriksaan struktur HTML",
+        json_csv_analyzer: "Analisis data JSON/CSV",
+        dependency_check: "Pemeriksaan tautan aset proyek",
+      };
+      const actId = `act-${call.id}`;
+      const label =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? sanitizeUiText(args.statusText.trim()) || pluginLabels[plugin] || "Menjalankan analisis proyek"
+          : pluginLabels[plugin] || "Menjalankan analisis proyek";
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "plugin",
+          label,
+          detail: pluginLabels[plugin] || "",
+          status: "running",
         },
       });
       try {
@@ -4782,7 +5313,6 @@ app.post("/api/task", async (req, res) => {
             label,
             detail: "Selesai",
             status: "done",
-            toolName: `Plugin: ${plugin}`,
           },
         });
         return {
@@ -4801,7 +5331,6 @@ app.post("/api/task", async (req, res) => {
             label,
             detail: msg,
             status: "error",
-            toolName: `Plugin: ${plugin}`,
           },
         });
         return {
@@ -4817,8 +5346,8 @@ app.post("/api/task", async (req, res) => {
       const actId = `act-${call.id}`;
       const label =
         typeof args.statusText === "string" && args.statusText.trim()
-          ? args.statusText.trim()
-          : "Memverifikasi integritas & sintaks hasil kerja";
+          ? sanitizeUiText(args.statusText.trim()) || "Memverifikasi integritas & build hasil kerja"
+          : "Memverifikasi integritas & build hasil kerja";
       sendEvent({
         type: "activity",
         activity: {
@@ -4827,7 +5356,6 @@ app.post("/api/task", async (req, res) => {
           label,
           detail: "Menjalankan pemeriksaan...",
           status: "running",
-          toolName: "Verifier",
         },
       });
       const report = await verifyWorkspace(taskId);
@@ -4841,7 +5369,6 @@ app.post("/api/task", async (req, res) => {
           label: report.passed ? "Verifikasi ruang kerja lulus" : "Verifikasi menemukan masalah",
           detail: report.summary,
           status: report.passed ? "done" : "error",
-          toolName: "Verifier",
         },
       });
       sendEvent({
@@ -4862,7 +5389,7 @@ app.post("/api/task", async (req, res) => {
       const actId = `act-${call.id}`;
       const label =
         typeof args.statusText === "string" && args.statusText.trim()
-          ? args.statusText.trim()
+          ? sanitizeUiText(args.statusText.trim()) || "Menjalankan skrip pengujian otomatis"
           : "Menjalankan skrip pengujian otomatis";
       sendEvent({
         type: "activity",
@@ -4872,7 +5399,6 @@ app.post("/api/task", async (req, res) => {
           label,
           detail: "Eksekusi tes terisolasi...",
           status: "running",
-          toolName: "Test Runner",
         },
       });
       const testRes = await runIsolatedTestScript({
@@ -4889,7 +5415,6 @@ app.post("/api/task", async (req, res) => {
             ? testRes.stdout.slice(0, 120) || "Exit code 0"
             : testRes.stderr.slice(0, 140) || `Exit code ${testRes.exitCode}`,
           status: testRes.passed ? "done" : "error",
-          toolName: "Test Runner",
         },
       });
       return {
@@ -4932,20 +5457,38 @@ app.post("/api/task", async (req, res) => {
       const nextStepsArr = parseStructuredArray<unknown>(args.nextSteps);
       const verPassedArg = parseBooleanArg(args.verificationPassed, lastVerificationPassed);
 
+      const cleanTools = Array.from(
+        new Set(
+          toolsUsedArr
+            .map((t) => {
+              const key = String(t || "").trim();
+              return FRIENDLY_TASK_TOOL_LABELS[key] || sanitizeUiText(key);
+            })
+            .filter(Boolean)
+        )
+      );
+      const cleanSkills = Array.from(
+        new Set(
+          skillsUsedArr
+            .map((s) => sanitizeUiText(String(s || "").trim()))
+            .filter(Boolean)
+        )
+      );
+
       const finalReport = {
-        title: String(args.title || "Laporan Akhir Tugas"),
-        summary: String(args.summary || ""),
+        title: sanitizeUiText(String(args.title || "Laporan Akhir Tugas")) || "Laporan Akhir Tugas",
+        summary: sanitizeUiText(String(args.summary || "")),
         deliverables:
           deliverablesArr.length > 0
             ? deliverablesArr.map((d) => String(d))
             : files.map((f) => f.path),
-        toolsUsed: toolsUsedArr.map((t) => String(t)),
-        skillsUsed: skillsUsedArr.map((s) => String(s)),
+        toolsUsed: cleanTools,
+        skillsUsed: cleanSkills,
         verificationPassed: Boolean(
           verPassedArg && (files.length === 0 || lastVerificationPassed)
         ),
-        verificationSummary: String(
-          args.verificationSummary || "Hasil telah diverifikasi."
+        verificationSummary: sanitizeUiText(
+          String(args.verificationSummary || "Hasil telah diverifikasi.")
         ),
         ...(files.length > 0
           ? {
@@ -4955,7 +5498,7 @@ app.post("/api/task", async (req, res) => {
             }
           : {}),
         nextSteps:
-          nextStepsArr.length > 0 ? nextStepsArr.map((n) => String(n)) : undefined,
+          nextStepsArr.length > 0 ? nextStepsArr.map((n) => sanitizeUiText(String(n))) : undefined,
       };
 
       finalReportSubmitted = true;
@@ -4988,6 +5531,7 @@ app.post("/api/task", async (req, res) => {
             ? parsedArgs.statusText.trim()
             : `Mencari: ${q}`;
         const actId = `act-${call.id}`;
+        const startedAt = Date.now();
         sendEvent({
           type: "activity",
           activity: {
@@ -4995,8 +5539,8 @@ app.post("/api/task", async (req, res) => {
             kind: "search",
             label: statusText,
             detail: q,
+            queries: q ? [q] : [],
             status: "running",
-            toolName: "Web Search",
           },
         });
         try {
@@ -5008,8 +5552,9 @@ app.post("/api/task", async (req, res) => {
               kind: "search",
               label: statusText,
               detail: q,
+              queries: q ? [q] : [],
+              durationMs: Date.now() - startedAt,
               status: "done",
-              toolName: "Web Search",
               sources: searchRes.results.map((r) => ({ title: r.title, url: r.url })),
             },
           });
@@ -5028,8 +5573,9 @@ app.post("/api/task", async (req, res) => {
               kind: "search",
               label: statusText,
               detail: msg,
+              queries: q ? [q] : [],
+              durationMs: Date.now() - startedAt,
               status: "error",
-              toolName: "Web Search",
             },
           });
           return {
@@ -5048,6 +5594,7 @@ app.post("/api/task", async (req, res) => {
             ? parsedArgs.statusText.trim()
             : `Membaca ${targetUrl}`;
         const actId = `act-${call.id}`;
+        const startedAt = Date.now();
         sendEvent({
           type: "activity",
           activity: {
@@ -5055,8 +5602,8 @@ app.post("/api/task", async (req, res) => {
             kind: "scrape",
             label: statusText,
             detail: targetUrl,
+            queries: targetUrl ? [targetUrl] : [],
             status: "running",
-            toolName: "Web Extractor",
           },
         });
         try {
@@ -5068,8 +5615,9 @@ app.post("/api/task", async (req, res) => {
               kind: "scrape",
               label: statusText,
               detail: scrapeRes.title || targetUrl,
+              queries: targetUrl ? [targetUrl] : [],
+              durationMs: Date.now() - startedAt,
               status: "done",
-              toolName: "Web Extractor",
               sources: [{ title: scrapeRes.title || targetUrl, url: scrapeRes.url }],
             },
           });
@@ -5088,8 +5636,9 @@ app.post("/api/task", async (req, res) => {
               kind: "scrape",
               label: statusText,
               detail: msg,
+              queries: targetUrl ? [targetUrl] : [],
+              durationMs: Date.now() - startedAt,
               status: "error",
-              toolName: "Web Extractor",
             },
           });
           return {
@@ -5115,6 +5664,7 @@ app.post("/api/task", async (req, res) => {
             ? parsedArgs.statusText.trim()
             : `Meneliti mendalam: ${topic}`;
         const actId = `act-${call.id}`;
+        const startedAt = Date.now();
         sendEvent({
           type: "activity",
           activity: {
@@ -5122,8 +5672,8 @@ app.post("/api/task", async (req, res) => {
             kind: "researcher",
             label: statusText,
             detail: topic,
+            queries: topic ? [topic] : [],
             status: "running",
-            toolName: "Deep Researcher",
           },
         });
         try {
@@ -5142,8 +5692,8 @@ app.post("/api/task", async (req, res) => {
                   kind: "researcher",
                   label: stageLabel,
                   detail: topic,
+                  queries: topic ? [topic] : [],
                   status: "running",
-                  toolName: "Deep Researcher",
                   sources,
                 },
               });
@@ -5156,8 +5706,9 @@ app.post("/api/task", async (req, res) => {
               kind: "researcher",
               label: statusText,
               detail: `${r.sources.length} sumber`,
+              queries: r.subQueries,
+              durationMs: Date.now() - startedAt,
               status: "done",
-              toolName: "Deep Researcher",
               sources: r.sources.map((s) => ({ title: s.title, url: s.url })),
             },
           });
@@ -5176,8 +5727,9 @@ app.post("/api/task", async (req, res) => {
               kind: "researcher",
               label: statusText,
               detail: msg,
+              queries: topic ? [topic] : [],
+              durationMs: Date.now() - startedAt,
               status: "error",
-              toolName: "Deep Researcher",
             },
           });
           return {
@@ -5202,11 +5754,150 @@ app.post("/api/task", async (req, res) => {
         };
       }
 
+      if (call.name === "antiSlopAudit") {
+        const scope = normalizeEnumValue<AntiSlopScope>(
+          parsedArgs.scope,
+          ["all", "ui", "copy", "code", "layout", "human"],
+          "all"
+        );
+        const actId = `act-${call.id}`;
+        const label =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? sanitizeUiText(parsedArgs.statusText.trim()) || "Memeriksa kualitas desain & aksesibilitas ruang kerja"
+            : "Memeriksa kualitas desain & aksesibilitas ruang kerja";
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "verify",
+            label,
+            detail: `Fokus: ${scope}`,
+            status: "running",
+          },
+        });
+        const auditRes = runAntiSlopAudit({
+          taskId,
+          scope,
+          codeOrText:
+            typeof parsedArgs.codeOrText === "string"
+              ? parsedArgs.codeOrText
+              : undefined,
+          targetPath:
+            typeof parsedArgs.targetPath === "string"
+              ? parsedArgs.targetPath
+              : undefined,
+          foregroundHex:
+            typeof parsedArgs.foregroundHex === "string"
+              ? parsedArgs.foregroundHex
+              : undefined,
+          backgroundHex:
+            typeof parsedArgs.backgroundHex === "string"
+              ? parsedArgs.backgroundHex
+              : undefined,
+        });
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "verify",
+            label: auditRes.passed
+              ? `Pemeriksaan kualitas lulus (skor ${auditRes.score}/100)`
+              : `Pemeriksaan kualitas menemukan ${auditRes.totalIssues} temuan`,
+            detail: auditRes.summary,
+            status: auditRes.passed ? "done" : "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(auditRes),
+        };
+      }
+
+      if (call.name === "inspectWebViewport") {
+        const targetUrl = String(parsedArgs.url || "").trim();
+        const vp = normalizeEnumValue<"both" | "desktop" | "mobile">(
+          parsedArgs.viewport,
+          ["both", "desktop", "mobile"],
+          "both"
+        );
+        const actId = `act-${call.id}`;
+        const label =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? sanitizeUiText(parsedArgs.statusText.trim()) || "Memeriksa tampilan desktop & mobile di browser"
+            : "Memeriksa tampilan desktop & mobile di browser";
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "devtools",
+            label,
+            detail: targetUrl || "Layar 1440px & 375px",
+            status: "running",
+          },
+        });
+        try {
+          const inspectRes = await inspectBrowserViewports({
+            rawUrl: targetUrl || undefined,
+            taskId,
+            viewport: vp,
+            localPort: Number(PORT) || 3000,
+            validatePublicUrl: validatePublicHttpUrl,
+          });
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "devtools",
+              label: inspectRes.passed
+                ? "Tampilan desktop & mobile lulus tanpa overflow"
+                : "Ditemukan komponen melampaui layar atau error",
+              detail: inspectRes.summary,
+              status: inspectRes.passed ? "done" : "error",
+              screenshot: inspectRes.screenshotDataUrl,
+            },
+          });
+          const compactForModel = {
+            ...inspectRes,
+            screenshotDataUrl: undefined,
+            viewports: inspectRes.viewports.map((v) => ({
+              ...v,
+              screenshotDataUrl: undefined,
+            })),
+          };
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(compactForModel),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "devtools",
+              label,
+              detail: msg,
+              status: "error",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ error: msg }),
+          };
+        }
+      }
+
       if (call.name.startsWith("devtools")) {
         const actId = `act-${call.id}`;
         const label =
           typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
-            ? parsedArgs.statusText.trim()
+            ? sanitizeUiText(parsedArgs.statusText.trim())
             : call.name === "devtoolsOpenPage"
               ? `Membuka halaman ${String(parsedArgs.url || "")}`
               : call.name === "devtoolsInspect"
@@ -5218,9 +5909,8 @@ app.post("/api/task", async (req, res) => {
             id: actId,
             kind: "devtools",
             label,
-            detail: "Browser Automation",
+            detail: "Pemeriksaan browser",
             status: "running",
-            toolName: "Browser Automation",
           },
         });
         try {
@@ -5241,7 +5931,6 @@ app.post("/api/task", async (req, res) => {
                 label,
                 detail: safeUrl.hostname,
                 status: "done",
-                toolName: "Browser Automation",
                 sources: [{ title: safeUrl.hostname, url: safeUrl.toString() }],
               },
             });
@@ -5316,7 +6005,6 @@ app.post("/api/task", async (req, res) => {
                 label,
                 detail: screenshot ? "Tangkapan layar diambil" : "Selesai",
                 status: "done",
-                toolName: "Browser Automation",
                 screenshot,
               },
             });
@@ -5380,7 +6068,6 @@ app.post("/api/task", async (req, res) => {
               label,
               detail: "Selesai",
               status: "done",
-              toolName: "Browser Automation",
             },
           });
           return {
@@ -5399,7 +6086,6 @@ app.post("/api/task", async (req, res) => {
               label,
               detail: msg,
               status: "error",
-              toolName: "Browser Automation",
             },
           });
           return {

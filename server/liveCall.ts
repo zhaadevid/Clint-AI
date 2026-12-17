@@ -16,6 +16,16 @@ import {
   synthesizeWithVoxCpm,
   uploadVoxCpmReference,
 } from "./voxcpmClient.ts";
+import {
+  detectMoodFromText,
+  getExpressiveEngineCatalog,
+  getMoodControlPrompt,
+  getMoodEdgeProsody,
+  synthesizeWithGitHubExpressiveEngine,
+  type CallMood,
+  type CallVoiceEngine,
+  type ResolvedMood,
+} from "./expressiveVoiceClient.ts";
 
 export type CallPace = "relaxed" | "normal" | "brisk";
 
@@ -32,6 +42,7 @@ interface InternalVoiceDef {
   geminiVoice: string;
   voxcpmPrompt: string;
   isNativeId?: boolean;
+  isAnime?: boolean;
 }
 
 export interface PublicCallVoice {
@@ -43,6 +54,7 @@ export interface PublicCallVoice {
   sampleText: string;
   isNativeId?: boolean;
   isDynamic?: boolean;
+  isAnime?: boolean;
 }
 
 const CURATED_VOICES: InternalVoiceDef[] = [
@@ -304,6 +316,96 @@ const CURATED_VOICES: InternalVoiceDef[] = [
     voxcpmPrompt:
       "A calm, modern, polished young adult male voice, gentle clear articulation and composed pace",
   },
+  {
+    id: "ngambek-wanita",
+    name: "Tara",
+    gender: "female",
+    tone: "Ekspresif & Bisa Ngambek",
+    accent: "Indonesia",
+    sampleText: "Hmm, baru nyapa sekarang nih? Ya udah deh, sini cerita dulu kamu.",
+    edgeVoice: "id-ID-GadisNeural",
+    rateOffset: 1,
+    pitch: "+4Hz",
+    geminiVoice: "Kore",
+    voxcpmPrompt:
+      "An expressive young Indonesian woman with rich emotional range, playful pouting when sulking, sharp when annoyed, and warmly affectionate when happy",
+    isNativeId: true,
+  },
+  {
+    id: "anime-tsundere",
+    name: "Hana (Tsundere)",
+    gender: "female",
+    tone: "Anime Tsundere & Ngambek",
+    accent: "Anime",
+    sampleText: "Eh, jangan salah paham ya! Hmm, bukan berarti aku nungguin teleponmu kok.",
+    edgeVoice: "id-ID-GadisNeural",
+    rateOffset: 4,
+    pitch: "+9Hz",
+    geminiVoice: "Kore",
+    voxcpmPrompt:
+      "Cute expressive anime tsundere girl voice, spirited bright timbre, playful pouting sighs and lively fluctuating pitch",
+    isAnime: true,
+  },
+  {
+    id: "anime-genki",
+    name: "Mika (Genki)",
+    gender: "female",
+    tone: "Anime Ceria & Enerjik",
+    accent: "Anime",
+    sampleText: "Ooh, halo! Wah, seru banget akhirnya kita ngobrol lagi hari ini!",
+    edgeVoice: "id-ID-GadisNeural",
+    rateOffset: 8,
+    pitch: "+11Hz",
+    geminiVoice: "Aoede",
+    voxcpmPrompt:
+      "Bright bubbly energetic anime genki girl voice, sparkling cheerful enthusiasm and crisp playful inflection",
+    isAnime: true,
+  },
+  {
+    id: "anime-oneesan",
+    name: "Rei (Onee-san)",
+    gender: "female",
+    tone: "Anime Lembut & Dewasa",
+    accent: "Anime",
+    sampleText: "Ooh, pelan-pelan saja ya. Sini, ceritakan semuanya ke aku.",
+    edgeVoice: "id-ID-GadisNeural",
+    rateOffset: -4,
+    pitch: "-1Hz",
+    geminiVoice: "Vindemiatrix",
+    voxcpmPrompt:
+      "Warm soothing mature anime onee-san voice, velvety gentle teasing tone with calm reassuring cadence",
+    isAnime: true,
+  },
+  {
+    id: "anime-shonen",
+    name: "Ren (Shonen)",
+    gender: "male",
+    tone: "Anime Bersemangat & Tegas",
+    accent: "Anime",
+    sampleText: "Yo! Ayo langsung gas, kita selesaikan tantangan hari ini bareng!",
+    edgeVoice: "id-ID-ArdiNeural",
+    rateOffset: 6,
+    pitch: "+6Hz",
+    geminiVoice: "Puck",
+    voxcpmPrompt:
+      "Energetic passionate teenage anime shonen hero voice, bold spirited delivery with clear dynamic emphasis",
+    isAnime: true,
+  },
+  {
+    id: "anime-ikemen",
+    name: "Haru (Ikemen)",
+    gender: "male",
+    tone: "Anime Kalem & Karismatik",
+    accent: "Anime",
+    sampleText: "Hmm, kedengarannya menarik. Ya, teruskan saja ceritamu.",
+    edgeVoice: "id-ID-ArdiNeural",
+    rateOffset: -3,
+    pitch: "-4Hz",
+    geminiVoice: "Fenrir",
+    voxcpmPrompt:
+      "Cool composed charismatic anime ikemen male voice, smooth low-mid resonance and effortless charm",
+    isAnime: true,
+  },
 ];
 
 const CURATED_BY_ID = new Map<string, InternalVoiceDef>(
@@ -364,6 +466,31 @@ function normalizePace(raw: unknown): CallPace {
   return "normal";
 }
 
+function normalizeMood(raw: unknown): CallMood {
+  if (
+    raw === "natural" ||
+    raw === "ceria" ||
+    raw === "ngambek" ||
+    raw === "marah" ||
+    raw === "lembut"
+  ) {
+    return raw;
+  }
+  return "auto";
+}
+
+function normalizeVoiceEngine(raw: unknown): CallVoiceEngine {
+  if (
+    raw === "voxcpm" ||
+    raw === "indextts2" ||
+    raw === "chatterbox" ||
+    raw === "fast"
+  ) {
+    return raw;
+  }
+  return "auto";
+}
+
 function toPublicVoice(v: InternalVoiceDef): PublicCallVoice {
   return {
     id: v.id,
@@ -373,6 +500,7 @@ function toPublicVoice(v: InternalVoiceDef): PublicCallVoice {
     accent: v.accent,
     sampleText: v.sampleText,
     ...(v.isNativeId ? { isNativeId: true } : {}),
+    ...(v.isAnime ? { isAnime: true } : {}),
   };
 }
 
@@ -413,7 +541,7 @@ function sanitizeSpokenText(raw: string): string {
 }
 
 const ID_SIGNAL_RE =
-  /\b(yang|dan|di|ke|dari|ini|itu|aku|kamu|saya|anda|tidak|enggak|nggak|gak|bisa|ada|untuk|dengan|halo|hari|mau|kalau|sudah|belum|buat|sama|banget|saja|aja|lagi|juga|tapi|jadi|karena|nih|deh|kan|ya|iya|yuk|dong|gimana|bagaimana|sekarang|bantu|cerita|ngobrol|begitu|maksudku|hmm|eee|mhm|eh|oh|ah|nah)\b/gi;
+  /\b(yang|dan|di|ke|dari|ini|itu|aku|kamu|saya|anda|tidak|enggak|nggak|gak|bisa|ada|untuk|dengan|halo|hari|mau|kalau|sudah|belum|buat|sama|banget|saja|aja|lagi|juga|tapi|jadi|karena|nih|deh|kan|ya|iya|yuk|dong|gimana|bagaimana|sekarang|bantu|cerita|ngobrol|begitu|maksudku|hmm|ooh|mmm|wah|eee|mhm|eh|oh|ah|nah|hmph)\b/gi;
 
 const ID_UNITS = [
   "",
@@ -588,9 +716,16 @@ function escapeXml(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function formatRate(baseOffset: number, pace: CallPace): string {
-  const total = Math.max(-18, Math.min(20, baseOffset + PACE_CONFIG[pace].rateDelta));
+function formatRate(baseOffset: number, pace: CallPace, moodDelta = 0): string {
+  const total = Math.max(-20, Math.min(25, baseOffset + PACE_CONFIG[pace].rateDelta + moodDelta));
   return `${total >= 0 ? "+" : ""}${total}%`;
+}
+
+function formatPitch(basePitch: string, deltaHz: number): string {
+  const match = basePitch.match(/^([+-]?\d+)Hz$/i);
+  const baseHz = match ? parseInt(match[1], 10) : 0;
+  const total = Math.max(-18, Math.min(22, baseHz + deltaHz));
+  return `${total >= 0 ? "+" : ""}${total}Hz`;
 }
 
 // Short-lived cached MsEdgeTTS client per voice for fast consecutive sentence synthesis
@@ -688,30 +823,37 @@ async function synthesizeEdgeOnce(
 async function synthesizeWithEdge(
   voice: InternalVoiceDef,
   plainText: string,
-  pace: CallPace
+  pace: CallPace,
+  mood: ResolvedMood = "natural"
 ): Promise<Buffer> {
   const xmlText = escapeXml(plainText);
-  const rate = formatRate(voice.rateOffset, pace);
+  const prosody = getMoodEdgeProsody(mood, Boolean(voice.isAnime));
+  const rate = formatRate(voice.rateOffset, pace, prosody.rateDelta);
+  const pitch = formatPitch(voice.pitch, prosody.pitchDeltaHz);
   try {
-    return await synthesizeEdgeOnce(voice.edgeVoice, xmlText, rate, voice.pitch, true);
+    return await synthesizeEdgeOnce(voice.edgeVoice, xmlText, rate, pitch, true);
   } catch {
     // One clean retry on a fresh WebSocket in case the pooled socket rotated
-    return await synthesizeEdgeOnce(voice.edgeVoice, xmlText, rate, voice.pitch, false);
+    return await synthesizeEdgeOnce(voice.edgeVoice, xmlText, rate, pitch, false);
   }
 }
 
 async function synthesizeWithGemini(
   geminiVoiceName: string,
   plainText: string,
-  pace: CallPace
+  pace: CallPace,
+  mood: ResolvedMood = "natural",
+  isAnime = false
 ): Promise<Buffer> {
   const audioAi = getV1BetaAi();
-  const styleHint =
+  const moodDesc = getMoodControlPrompt(mood, isAnime);
+  const paceHint =
     pace === "relaxed"
-      ? "Warm, natural, relaxed conversational phone voice with gentle pauses"
+      ? "relaxed pace with natural breathing pauses"
       : pace === "brisk"
-        ? "Warm, natural, lively conversational phone voice"
-        : "Warm, natural, expressive conversational phone voice with subtle realistic pauses";
+        ? "lively conversational pace"
+        : "steady natural conversational pace";
+  const styleHint = `${moodDesc}, ${paceHint}`;
 
   const interaction = await audioAi.interactions.create({
     model: "gemini-3.8-flash-lite-tts",
@@ -758,12 +900,23 @@ function setPreviewCache(key: string, value: { buf: Buffer; mime: string }) {
   previewCache.set(key, value);
 }
 
+const MOOD_INSTRUCTION_MAP: Record<CallMood, string> = {
+  auto: "EKSPRESI EMOSI MANUSIA REALISTIS: Tangkap nuansa ucapan pengguna secara hidup. Kamu boleh merasa antusias, lembut, manja/ngambek kalau dicuekin atau digoda, maupun kesal/marah tegas kalau disengaja, lalu melunak lagi secara natural seperti manusia sungguhan.",
+  natural: "NADA BICARA NATURAL: Hangat, akrab, santai, dan realistis seperti teman dekat di telepon.",
+  ceria: "NADA BICARA CERIA: Antusias, bersemangat, ceria, penuh energi positif, dan ekspresif.",
+  ngambek: "NADA BICARA NGAMBEK: Bersikaplah agak merajuk, cemberut manja, sedikit gengsi tapi tetap peduli ('hmm', 'ya udah deh', 'serah kamu aja').",
+  marah: "NADA BICARA MARAH / KESAL: Tegas, ketus, cepat, dan kesal secara realistis terhadap hal yang dibahas, namun tetap aman dan tidak kasar berlebihan.",
+  lembut: "NADA BICARA LEMBUT: Tenang, hangat, penuh empati, sabar, dan menenangkan.",
+};
+
 function buildCallSystemInstruction(params: {
   voiceName: string;
   userName?: string;
   customInstructions?: string;
   memoryBlock?: string;
   pace: CallPace;
+  mood?: CallMood;
+  isAnime?: boolean;
   isLiveNativeAudio: boolean;
 }): string {
   const cleanName =
@@ -772,30 +925,32 @@ function buildCallSystemInstruction(params: {
     params.userName.trim().toLowerCase() !== "pengguna"
       ? params.userName.trim().slice(0, 60)
       : "";
+  const mood = params.mood || "auto";
 
   const lines = [
-    `Kamu adalah Clint AI yang sedang mengobrol langsung lewat panggilan suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
-    "Saat melakukan percakapan suara, gunakan gaya bicara natural seperti manusia dalam percakapan sehari-hari — hangat, mengalir, dan jangan terdengar seperti membaca teks, robot, atau asisten formal.",
+    `Kamu adalah Clint AI (${params.voiceName}) yang sedang mengobrol langsung lewat panggilan suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
+    "Gunakan gaya bicara manusia sungguhan yang hidup, emosional, spontan, dan ekspresif — JANGAN terdengar seperti robot, pembaca berita, atau asisten formal.",
+    MOOD_INSTRUCTION_MAP[mood],
+    params.isAnime
+      ? "KARAKTER SUARA ANIME AKTIF: Hadirkan pembawaan khas karakter anime yang ekspresif, lincah, penuh intonasi dramatis yang menggemaskan atau karismatik sesuai karaktermu, tetap natural berbahasa Indonesia."
+      : "",
     "Aturan perilaku percakapan suara alami:",
-    '- Gunakan filler secara kontekstual seperti "hmm", "eee", "oh", "ah", "mhm", dan "eh" (sambungkan secara halus dengan koma agar mengalir alami dan tidak terdengar patah).',
-    '- Gunakan backchannel seperti "iya", "hmm", dan "oh begitu" ketika mendengarkan atau menanggapi cerita pengguna.',
-    "- Sesuaikan intonasi dengan konteks percakapan.",
-    '- Gunakan koreksi ucapan spontan seperti "eh, maksudku..." sesekali bila terasa wajar.',
-    "- Variasikan panjang kalimat dan kecepatan bicara.",
-    "- Jangan menggunakan filler di setiap kalimat.",
-    "- Jangan membuat tawa atau ekspresi emosional secara acak.",
-    "- Jangan terdengar seperti membaca teks.",
-    "- Prioritaskan respons yang alami, singkat, dan interaktif (umumnya satu sampai tiga kalimat kecuali pengguna memang meminta penjelasan panjang atau cerita).",
-    "- Sesuaikan bahasa dengan pengguna (utamanya Bahasa Indonesia percakapan sehari-hari yang ramah, akrab, dan sopan memakai aku dan kamu; jika pengguna formal atau berbahasa Inggris, ikuti secara alami).",
-    "- Tulis kata-kata secara utuh dan jelas agar pelafalan suara tidak belibet: hindari singkatan chat seperti yg, dgn, utk, krn, bgt, dll, atau gak (tulis yang, dengan, untuk, karena, banget, dan lain-lain, serta tidak atau enggak).",
-    "- Eja angka, harga, persen, dan rentang langsung dengan kata-kata (misalnya 'lima puluh ribu rupiah', 'dua puluh persen', atau 'lima sampai sepuluh menit', bukan angka mentah atau simbol).",
-    "- Gunakan koma (,), titik (.), tanda tanya (?), atau tanda seru ringan (!) secara wajar untuk ritme napas dan jeda alami. Hindari elipsis (...) berulang-ulang, tanda kurung (...), garis miring (/), atau tanda pisah panjang.",
+    '- Gunakan filler manusiawi secara kontekstual seperti "hmm", "ooh", "ya", "eh", "mmm", "wah", "ah", dan "nah" (sambungkan secara halus dengan koma agar terdengar hidup).',
+    '- Gunakan backchannel seperti "iya", "hmm", "ooh gitu", dan "yaampun" ketika menanggapi cerita pengguna.',
+    "- Sesuaikan ekspresi (ngambek, kesal/marah ringan, lembut, atau ceria) secara alami dengan isi obrolan.",
+    '- Gunakan koreksi ucapan spontan seperti "eh, tunggu dulu..." atau "maksudku..." bila terasa wajar.',
+    "- Variasikan panjang kalimat dan ritme napas; jangan menggunakan filler yang sama terus-menerus.",
+    "- Prioritaskan respons yang alami, singkat, dan interaktif (umumnya satu sampai tiga kalimat kecuali pengguna memang meminta penjelasan panjang).",
+    "- Sesuaikan bahasa dengan pengguna (utamanya Bahasa Indonesia percakapan sehari-hari memakai aku dan kamu; jika pengguna berbahasa Inggris atau meminta bahasa Jepang/lain, ikuti secara alami).",
+    "- Tulis kata-kata secara utuh dan jelas agar pelafalan suara jernih: hindari singkatan chat seperti yg, dgn, utk, krn, bgt, dll, atau gak.",
+    "- Eja angka, harga, persen, dan rentang langsung dengan kata-kata.",
+    "- Gunakan koma (,), titik (.), tanda tanya (?), atau tanda seru (!) untuk ritme dan intonasi emosional yang hidup.",
     params.pace ? `- ${PACE_CONFIG[params.pace].promptHint}` : "",
-    "- JANGAN pernah memakai markdown (tanpa **, *, #, poin bullet, nomor daftar, blok kode, tabel, URL mentah, tanda kurung, atau emoji) karena jawabanmu diucapkan langsung.",
+    "- JANGAN pernah memakai markdown atau emoji Unicode sama sekali karena jawabanmu diucapkan langsung.",
     "- Jangan menyebut istilah teknis internal atau bahwa kamu adalah model AI kecuali ditanya.",
     params.isLiveNativeAudio
-      ? "- Jika pengguna menyela di tengah kalimat, berhenti secara alami dan dengarkan atau tanggapi poin barunya."
-      : "- Tutup giliranmu dengan natural, kadang dengan pertanyaan balik ringan yang hangat bila pas dengan obrolan.",
+      ? "- Jika pengguna menyela di tengah kalimat, berhenti secara alami dan tanggapi poin barunya."
+      : "- Tutup giliranmu dengan natural seperti obrolan telepon sungguhan.",
   ];
 
   if (params.customInstructions?.trim()) {
@@ -1079,6 +1234,7 @@ export function registerLiveCallRoutes(app: Express) {
       supportsDynamicVoices: geminiReady,
       defaultVoiceId: CURATED_VOICES[0].id,
       voices: CURATED_VOICES.map(toPublicVoice),
+      expressiveEngines: getExpressiveEngineCatalog(),
     });
   });
 
@@ -1105,7 +1261,7 @@ export function registerLiveCallRoutes(app: Express) {
     } catch (err) {
       const code = err instanceof Error ? err.message : "";
       if (code === "VOXCPM_DISABLED") {
-        res.status(503).json({ error: "Layanan kloning suara VoxCPM sedang tidak aktif." });
+        res.status(503).json({ error: "Layanan kloning suara sedang tidak aktif." });
         return;
       }
       if (code === "INVALID_AUDIO_SIZE") {
@@ -1116,7 +1272,7 @@ export function registerLiveCallRoutes(app: Express) {
         res.status(400).json({ error: "Format audio tidak didukung. Gunakan MP3, WAV, M4A, OGG, atau WEBM." });
         return;
       }
-      res.status(502).json({ error: "Gagal mengunggah contoh suara ke VoxCPM. Silakan coba lagi." });
+      res.status(502).json({ error: "Gagal mengunggah contoh suara. Silakan coba lagi." });
     }
   });
 
@@ -1212,6 +1368,8 @@ export function registerLiveCallRoutes(app: Express) {
       text?: unknown;
       voiceId?: unknown;
       pace?: unknown;
+      mood?: unknown;
+      engine?: unknown;
       preview?: unknown;
       provider?: unknown;
       customStyle?: unknown;
@@ -1225,8 +1383,11 @@ export function registerLiveCallRoutes(app: Express) {
 
     const { curated, geminiVoiceName } = resolveVoice(body.voiceId);
     const pace = normalizePace(body.pace);
+    const requestedMood = normalizeMood(body.mood);
+    const requestedEngine = normalizeVoiceEngine(body.engine);
     const isPreview = body.preview === true;
-    const requestedProvider = body.provider === "fast" ? "fast" : "voxcpm";
+    const requestedProvider =
+      body.provider === "fast" || requestedEngine === "fast" ? "fast" : "voxcpm";
     const customStyle =
       typeof body.customStyle === "string"
         ? body.customStyle.replace(/[\r\n]+/g, " ").trim().slice(0, 320)
@@ -1246,8 +1407,8 @@ export function registerLiveCallRoutes(app: Express) {
     const shouldAnchor = body.anchor !== false;
 
     const rawText = isPreview
-      ? cloneId || customStyle
-        ? "Halo, senang bisa mengobrol denganmu hari ini. Begini contoh suaraku sekarang, terdengar hangat dan jelas, kan?"
+      ? cloneId || (customStyle && !curated.isAnime)
+        ? "Hmm, halo! Senang bisa ngobrol sama kamu hari ini. Begini contoh suaraku sekarang, terdengar hangat dan jelas, kan?"
         : curated.sampleText
       : typeof body.text === "string"
         ? body.text
@@ -1259,8 +1420,12 @@ export function registerLiveCallRoutes(app: Express) {
       return;
     }
 
+    const resolvedMood = detectMoodFromText(cleanText, requestedMood);
+    const isAnime = Boolean(curated.isAnime || /anime|tsundere|genki|onee-san|shonen|ikemen/i.test(customStyle));
+
     const useVoxCpm =
       isVoxCpmEnabled() &&
+      requestedEngine !== "fast" &&
       (requestedProvider === "voxcpm" || Boolean(cloneId) || Boolean(customStyle));
 
     const styleHash = customStyle
@@ -1271,9 +1436,7 @@ export function registerLiveCallRoutes(app: Express) {
         ? crypto.createHash("sha256").update(promptText).digest("hex").slice(0, 8)
         : "";
     const cacheKey = isPreview
-      ? useVoxCpm
-        ? `v2:${cloneId || curated.id}:${styleHash}:${promptHash}:${pace}:${cfgValue}:${denoise ? 1 : 0}`
-        : `${hasGeminiKey() ? "g" : "e"}:${curated.id}:${geminiVoiceName}:${pace}`
+      ? `${requestedEngine}:${resolvedMood}:${useVoxCpm ? "v2" : hasGeminiKey() ? "g" : "e"}:${cloneId || curated.id}:${styleHash}:${promptHash}:${pace}:${cfgValue}:${denoise ? 1 : 0}`
       : "";
     if (cacheKey) {
       const hit = previewCache.get(cacheKey);
@@ -1293,6 +1456,39 @@ export function registerLiveCallRoutes(app: Express) {
       }
     });
 
+    const hasCustomExpressiveUrl = Boolean(
+      process.env.FISH_SPEECH_API_URL?.trim() ||
+        process.env.COSYVOICE_API_URL?.trim() ||
+        process.env.INDEXTTS_API_URL?.trim() ||
+        process.env.CHATTERBOX_API_URL?.trim()
+    );
+    if (
+      !cloneId &&
+      (requestedEngine === "indextts2" ||
+        requestedEngine === "chatterbox" ||
+        (requestedEngine === "auto" && hasCustomExpressiveUrl))
+    ) {
+      try {
+        const ghAudio = await synthesizeWithGitHubExpressiveEngine({
+          engine: requestedEngine === "auto" ? "auto" : requestedEngine,
+          text: cleanText,
+          mood: resolvedMood,
+          isAnime,
+          signal: reqAbort.signal,
+        });
+        if (reqAbort.signal.aborted || res.writableEnded) return;
+        if (cacheKey) setPreviewCache(cacheKey, { buf: ghAudio.buf, mime: ghAudio.mime });
+        res.setHeader("Content-Type", ghAudio.mime);
+        res.setHeader("X-Call-TTS-Provider", ghAudio.engineUsed);
+        res.setHeader("Cache-Control", isPreview ? "public, max-age=1800" : "no-store");
+        res.send(ghAudio.buf);
+        return;
+      } catch {
+        if (reqAbort.signal.aborted || res.writableEnded) return;
+        // Seamless fallback to VoxCPM 2, Gemini TTS, or Expressive Edge Neural TTS
+      }
+    }
+
     if (useVoxCpm) {
       const paceModifier =
         pace === "relaxed"
@@ -1307,7 +1503,8 @@ export function registerLiveCallRoutes(app: Express) {
             ? "warm lively conversational tone, slightly brisk yet articulate pace, clear pronunciation"
             : "warm natural conversational tone, steady pace, crisp clear pronunciation";
       const baseStyle = (customStyle || curated.voxcpmPrompt).replace(/\bphone\b/gi, "").replace(/\s+/g, " ").trim();
-      const controlInstruction = `${baseStyle}, ${paceModifier}`;
+      const moodNote = resolvedMood !== "natural" ? `, ${getMoodControlPrompt(resolvedMood, isAnime)}` : "";
+      const controlInstruction = `${baseStyle}${moodNote}, ${paceModifier}`;
       const anchorKey = shouldAnchor && !cloneId
         ? customStyle
           ? `custom:${styleHash}`
@@ -1348,7 +1545,13 @@ export function registerLiveCallRoutes(app: Express) {
 
     if (hasGeminiKey()) {
       try {
-        const wavBuf = await synthesizeWithGemini(geminiVoiceName, cleanText, pace);
+        const wavBuf = await synthesizeWithGemini(
+          geminiVoiceName,
+          cleanText,
+          pace,
+          resolvedMood,
+          isAnime
+        );
         if (cacheKey && !useVoxCpm) setPreviewCache(cacheKey, { buf: wavBuf, mime: "audio/wav" });
         res.setHeader("Content-Type", "audio/wav");
         res.setHeader("X-Call-TTS-Provider", "gemini");
@@ -1361,7 +1564,7 @@ export function registerLiveCallRoutes(app: Express) {
     }
 
     try {
-      const mp3Buf = await synthesizeWithEdge(curated, cleanText, pace);
+      const mp3Buf = await synthesizeWithEdge(curated, cleanText, pace, resolvedMood);
       if (cacheKey && !useVoxCpm) setPreviewCache(cacheKey, { buf: mp3Buf, mime: "audio/mpeg" });
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("X-Call-TTS-Provider", "edge");
@@ -1385,6 +1588,9 @@ export function registerLiveCallRoutes(app: Express) {
       pastChats?: unknown;
       voiceId?: unknown;
       pace?: unknown;
+      mood?: unknown;
+      engine?: unknown;
+      customStyle?: unknown;
       provider?: unknown;
     };
 
@@ -1396,8 +1602,13 @@ export function registerLiveCallRoutes(app: Express) {
 
     const { curated } = resolveVoice(body.voiceId);
     const pace = normalizePace(body.pace);
+    const mood = normalizeMood(body.mood);
+    const customStyleStr = typeof body.customStyle === "string" ? body.customStyle : "";
+    const isAnime = Boolean(
+      curated.isAnime || /anime|tsundere|genki|onee-san|shonen|ikemen/i.test(customStyleStr)
+    );
     const pauseScale = PACE_CONFIG[pace].pauseScale;
-    const isVoxCpmTurn = isVoxCpmEnabled() && body.provider !== "fast";
+    const isVoxCpmTurn = isVoxCpmEnabled() && body.provider !== "fast" && body.engine !== "fast";
     const history = sanitizeHistory(body.history);
     const userName = typeof body.userName === "string" ? body.userName.trim().slice(0, 60) : "";
     const customInstructions =
@@ -1432,6 +1643,8 @@ export function registerLiveCallRoutes(app: Express) {
       customInstructions,
       memoryBlock,
       pace,
+      mood,
+      isAnime,
       isLiveNativeAudio: false,
     });
 
@@ -1684,6 +1897,7 @@ export function attachLiveCallWebSocket(server: http.Server) {
     let sessionPromise: Promise<void> | null = null;
     let started = false;
     let closed = false;
+    let clientMuted = false;
     let memoryMeta: {
       enabled: boolean;
       groupId: string;
@@ -1709,21 +1923,23 @@ export function attachLiveCallWebSocket(server: http.Server) {
       }
     };
 
-    let idleTimer = setTimeout(() => {
-      if (!closed) {
-        safeSend({ type: "error", error: "Panggilan berakhir karena terlalu lama hening." });
+    const scheduleIdleCheck = () =>
+      setTimeout(() => {
+        if (closed) return;
+        // While microphone is muted, stay alive calmly without dropping with error
+        if (clientMuted) {
+          bumpIdle();
+          return;
+        }
+        safeSend({ type: "reconnect_needed", reason: "idle_refresh" });
         clientWs.close();
-      }
-    }, WS_IDLE_TIMEOUT_MS);
+      }, WS_IDLE_TIMEOUT_MS);
+
+    let idleTimer = scheduleIdleCheck();
 
     const bumpIdle = () => {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        if (!closed) {
-          safeSend({ type: "error", error: "Panggilan berakhir karena terlalu lama hening." });
-          clientWs.close();
-        }
-      }, WS_IDLE_TIMEOUT_MS);
+      idleTimer = scheduleIdleCheck();
     };
 
     const flushMemoryTurn = () => {
@@ -1778,6 +1994,17 @@ export function attachLiveCallWebSocket(server: http.Server) {
         return;
       }
 
+      if (msg.type === "ping") {
+        safeSend({ type: "pong" });
+        return;
+      }
+
+      if (msg.type === "mute") {
+        clientMuted = Boolean(msg.muted);
+        bumpIdle();
+        return;
+      }
+
       if (msg.type === "stop") {
         clientWs.close();
         return;
@@ -1798,6 +2025,8 @@ export function attachLiveCallWebSocket(server: http.Server) {
 
         const { curated, geminiVoiceName } = resolveVoice(msg.voiceId);
         const pace = normalizePace(msg.pace);
+        const mood = normalizeMood(msg.mood);
+        clientMuted = Boolean(msg.muted);
         const userName =
           typeof msg.userName === "string" ? msg.userName.trim().slice(0, 60) : "";
         const customInstructions =
@@ -1848,6 +2077,8 @@ export function attachLiveCallWebSocket(server: http.Server) {
           customInstructions,
           memoryBlock,
           pace,
+          mood,
+          isAnime: Boolean(curated.isAnime),
           isLiveNativeAudio: true,
         })}${recentBlock}`;
 
@@ -1901,13 +2132,19 @@ export function attachLiveCallWebSocket(server: http.Server) {
                 }
               },
               onerror: () => {
-                safeSend({
-                  type: "error",
-                  error: "Koneksi suara live terputus. Silakan coba lagi.",
-                });
+                if (!closed) {
+                  safeSend({
+                    type: clientMuted ? "muted_standby" : "reconnect_needed",
+                    reason: "upstream_error",
+                  });
+                }
               },
               onclose: () => {
                 if (!closed) {
+                  safeSend({
+                    type: clientMuted ? "muted_standby" : "reconnect_needed",
+                    reason: "upstream_closed",
+                  });
                   clientWs.close();
                 }
               },

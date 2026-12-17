@@ -50,18 +50,28 @@ function extractSlugFromPath(rawPath: string | undefined | null): string | null 
   return null;
 }
 
+function isDedicatedClintDomainHost(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === "clintai.biz.id" || host.endsWith(".clintai.biz.id");
+}
+
 export function buildProjectLiveUrl(slug: string, entryPath = ""): string {
   const cleanSlug = encodeURIComponent(slug.trim().toLowerCase());
   const cleanRel = entryPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  const basePrefix = isDedicatedClintDomainHost()
+    ? `${DEFAULT_PREVIEW_URL}/${cleanSlug}`
+    : `/p/${cleanSlug}`;
+
   if (!cleanRel || cleanRel.toLowerCase() === "index.html") {
-    return `${DEFAULT_PREVIEW_URL}/${cleanSlug}/`;
+    return `${basePrefix}/`;
   }
   const encodedRel = cleanRel
     .split("/")
     .filter(Boolean)
     .map(encodeURIComponent)
     .join("/");
-  return `${DEFAULT_PREVIEW_URL}/${cleanSlug}/${encodedRel}`;
+  return `${basePrefix}/${encodedRel}`;
 }
 
 export function resolveProjectLiveUrl(params: {

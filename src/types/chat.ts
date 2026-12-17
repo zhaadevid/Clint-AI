@@ -51,10 +51,12 @@ export interface SearchActivity {
     | "plan";
   label: string;
   status: "running" | "done" | "error";
+  queries?: string[];
   sources?: SearchSource[];
   screenshot?: string;
   detail?: string;
   toolName?: string;
+  durationMs?: number;
 }
 
 export type TaskStepStatus =
@@ -209,6 +211,21 @@ export type CallEngine = "gemini-live" | "neural";
 
 export type CallVoiceProvider = "voxcpm" | "fast";
 
+export type CallMood =
+  | "auto"
+  | "natural"
+  | "ceria"
+  | "ngambek"
+  | "marah"
+  | "lembut";
+
+export type CallVoiceEngine =
+  | "auto"
+  | "voxcpm"
+  | "indextts2"
+  | "chatterbox"
+  | "fast";
+
 export interface CallClonedVoice {
   cloneId: string;
   name: string;
@@ -225,6 +242,7 @@ export interface CallVoiceOption {
   sampleText: string;
   isNativeId?: boolean;
   isDynamic?: boolean;
+  isAnime?: boolean;
 }
 
 export interface CallTranscriptEntry {
@@ -247,6 +265,8 @@ export interface UserPreferences {
   callVoiceId?: string;
   callPace?: CallPace;
   callVoiceProvider?: CallVoiceProvider;
+  callVoiceEngine?: CallVoiceEngine;
+  callMood?: CallMood;
   callCustomStyle?: string;
   callCfgValue?: number;
   callDenoise?: boolean;

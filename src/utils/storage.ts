@@ -27,6 +27,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   callVoiceId: "gadis",
   callPace: "normal",
   callVoiceProvider: "voxcpm",
+  callVoiceEngine: "auto",
+  callMood: "auto",
   callCustomStyle: "",
   callCfgValue: 2.0,
   callDenoise: false,

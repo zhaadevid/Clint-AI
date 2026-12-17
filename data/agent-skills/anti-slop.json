@@ -1,0 +1,16 @@
+{
+  "id": "anti-slop",
+  "name": "Standar Kualitas Desain, Kode & Responsivitas",
+  "description": "Standar kualitas UI, copywriting natural, kebersihan komentar kode, aksesibilitas/kontras WCAG, serta pemeriksaan tata letak desktop dan mobile.",
+  "category": "Quality & UI Engineering",
+  "instructions": "Terapkan standar kualitas desain, copywriting, kode, aksesibilitas, dan tata letak responsif pada setiap pekerjaan:\n1. UI: Gunakan arah visual yang jelas sesuai konteks produk, hindari gradasi ungu/indigo default, hindari emoji Unicode (gunakan ikon vektor lucide.dev / fontawesome.com), hindari pill badge pengulang H1, hindari kotak kartu bersarang berlebih, dan hindari titik berkedip dekoratif.\n2. Copywriting: Tulis kalimat faktual dan natural tanpa ungkapan pemasaran klise ('unlock', 'empower', 'supercharge', 'revolusioner', 'di era digital'), tanpa penumpukan tanda seru, dan tanpa data/angka fiktif ('John Doe', metrik buatan).\n3. Aksesibilitas & Kontras: Pastikan kontras teks minimal 4.5:1 (3:1 teks besar & kontrol), gunakan elemen native <button>/<a href>, pertahankan fokus keyboard yang jelas, dan tambahkan aria-label pada tombol ikon.\n4. Mobile & Desktop: Pastikan komponen reflow bersih pada lebar layar HP (375px) maupun desktop (1440px) tanpa komponen keluar layar, tanpa horizontal overflow, target sentuh minimal 44x44px, serta periksa hasilnya langsung di browser.\n5. Kode & Komentar: Hindari banner komentar dekoratif atau komentar per baris yang mengulang sintaks.",
+  "checklist": [
+    "Tanpa emoji Unicode di teks, UI, maupun kode (pakai lucide.dev atau fontawesome.com)",
+    "Bebas pola UI generik, kartu bersarang berlebih, dan data placeholder palsu",
+    "Copywriting natural tanpa klise buzzword dan tanpa klaim berlebih",
+    "Kontras warna WCAG AA (>= 4.5:1 teks normal), fokus keyboard terlihat, dan elemen semantik native",
+    "Responsif desktop dan mobile bebas komponen keluar layar setelah dicek di browser"
+  ],
+  "installedAt": "2026-12-17T12:18:00.000Z",
+  "source": "catalog"
+}

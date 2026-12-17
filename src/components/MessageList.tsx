@@ -1,12 +1,10 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faCopy,
   faCheck,
   faRotateRight,
   faPen,
-  faThumbsUp,
-  faThumbsDown,
   faChevronDown,
   faChevronRight,
   faFileLines,
@@ -34,6 +32,9 @@ import {
 } from "../types/chat";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { TaskAgentCards } from "./TaskAgentCards";
+import AIReasoning from "./AIReasoning";
+import { WebSearchPanel } from "./WebSearchPanel";
+import { StreamingResponse } from "./StreamingResponse";
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -47,21 +48,6 @@ interface MessageListProps {
   onOpenWorkspacePreview?: (taskId: string, entryPath: string) => void;
   isGenerating: boolean;
 }
-
-const TriDotLoader: React.FC<{ active: boolean }> = ({ active }) => {
-  return (
-    <span
-      className={`tri-loader ${active ? "tri-loader-active" : "tri-loader-static"}`}
-      aria-hidden="true"
-    >
-      <span className="tri-loader-orbit">
-        <span className="tri-dot tri-dot-1" />
-        <span className="tri-dot tri-dot-2" />
-        <span className="tri-dot tri-dot-3" />
-      </span>
-    </span>
-  );
-};
 
 function isSafeHttpUrl(url: string): boolean {
   try {
@@ -149,7 +135,10 @@ function cleanThoughtNoise(raw: string): string {
   return raw
     .replace(/\*\*(.*?)\*\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
-    .replace(/\b(createTaskPlan|askClarification|requestApproval|updatePlanStep|workspaceWriteFile|workspaceReadFile|verifyWorkspace|runTestScript|submitFinalReport|installSkill|executeSkill|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|graphitiAddEpisode|graphitiSearch|gptResearcher|webSearch|scrapeApp)\b/g, "")
+    .replace(
+      /\b(createTaskPlan|askClarification|requestApproval|updatePlanStep|workspaceWriteFile|workspaceReadFile|verifyWorkspace|runTestScript|submitFinalReport|installSkill|executeSkill|installWorkspacePackages|runWorkspaceCommand|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|graphitiAddEpisode|graphitiSearch|gptResearcher|webSearch|scrapeApp|anti[- ]?slop|antislop|\bmcp\b|chrome\s*devtools|graphiti|firecrawl)\b/gi,
+      ""
+    )
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -189,11 +178,8 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
   thought,
   activities = [],
   isTaskMode = false,
-  createdAt,
   thinkingDurationMs,
   isMessageStreaming,
-  isOpen,
-  onToggle,
   readingFont,
   onOpenArtifact,
 }) => {
@@ -201,39 +187,24 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     Record<string, boolean>
   >({});
 
-  // Hide legacy or redundant plan planner rows
-  const visibleActivities = activities.filter((a) => a.kind !== "plan");
+  // Hide legacy plan rows and search/scrape/researcher rows (rendered cleanly via WebSearchPanel)
+  const visibleActivities = activities.filter(
+    (a) =>
+      a.kind !== "plan" &&
+      a.kind !== "search" &&
+      a.kind !== "scrape" &&
+      a.kind !== "researcher"
+  );
 
   const runningAct = [...visibleActivities]
     .reverse()
     .find((a) => a.status === "running");
 
+  const hasWebSearchActivity = activities.some(
+    (a) => a.kind === "search" || a.kind === "scrape" || a.kind === "researcher"
+  );
   const isActivelyWorking = isMessageStreaming;
 
-  const [liveMs, setLiveMs] = useState<number>(() => {
-    if (!isActivelyWorking && typeof thinkingDurationMs === "number") {
-      return thinkingDurationMs;
-    }
-    return Math.max(100, Date.now() - createdAt);
-  });
-
-  useEffect(() => {
-    if (!isActivelyWorking) {
-      if (typeof thinkingDurationMs === "number") {
-        setLiveMs(thinkingDurationMs);
-      }
-      return;
-    }
-
-    const tick = () => {
-      setLiveMs(Math.max(100, Date.now() - createdAt));
-    };
-    tick();
-    const interval = window.setInterval(tick, 100);
-    return () => window.clearInterval(interval);
-  }, [createdAt, thinkingDurationMs, isActivelyWorking]);
-
-  const elapsedSec = (Math.max(100, liveMs) / 1000).toFixed(1);
   const hasThoughtText = Boolean(thought && thought.trim().length > 0);
   const hasActivities = visibleActivities.length > 0;
   const conciseSteps = isTaskMode ? extractConciseThoughtSteps(thought) : [];
@@ -242,71 +213,38 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
     0
   );
 
-  const liveSearchNote = runningAct?.label
-    ? runningAct.label
-    : null;
-
+  const liveSearchNote = runningAct?.label ? runningAct.label : null;
   const hasDetails = hasThoughtText || hasActivities;
-  const canShowHeader = hasDetails || isActivelyWorking;
-  const isBodyVisible = isOpen && hasDetails;
+  const canShowHeader = hasDetails || (isActivelyWorking && !hasWebSearchActivity);
   const hasRealTimelineItems = conciseSteps.length > 0 || visibleActivities.length > 0;
 
   if (!canShowHeader) return null;
 
+  const durationSeconds =
+    typeof thinkingDurationMs === "number"
+      ? Math.max(0.1, thinkingDurationMs / 1000)
+      : undefined;
+
   return (
-    <div className="mb-2.5">
-      {/* Transparent Top Header */}
-      <button
-        type="button"
-        onClick={() => {
-          if (hasDetails) onToggle();
-        }}
-        disabled={!hasDetails}
-        className={`w-full flex items-center justify-between gap-3 px-0.5 py-1.5 bg-transparent text-left group/think transition-opacity ${
-          hasDetails ? "hover:opacity-85 cursor-pointer" : "cursor-default"
-        }`}
-      >
-        <span className="flex items-center gap-2 min-w-0">
-          <TriDotLoader active={isActivelyWorking} />
-          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--claude-text-muted)] group-hover/think:text-[var(--claude-text)] transition-colors tabular-nums min-w-0">
-            <span className={`shrink-0 ${isActivelyWorking ? "thinking-shimmer" : ""}`}>
-              Thinking
-            </span>
-            <span className="shrink-0 tabular-nums">{elapsedSec}s</span>
-            {liveSearchNote && !isBodyVisible && (
-              <span className="font-normal text-[var(--claude-text-muted)]/85 truncate">
-                {"· "}
-                {liveSearchNote}
-              </span>
-            )}
-          </span>
-        </span>
-
-        <span className="flex items-center gap-2 text-[11px] text-[var(--claude-text-muted)] shrink-0 tabular-nums">
-          {totalSources > 0 && <span>{totalSources} sumber</span>}
-          {hasDetails && (
-            <FontAwesomeIcon
-              icon={isOpen ? faChevronDown : faChevronRight}
-              className="text-[10px]"
-            />
-          )}
-        </span>
-      </button>
-
-      {/* Live Vertical Timeline (Task Mode) or Smooth Reasoning Body */}
-      {isBodyVisible && (
-        isTaskMode ? (
-          hasRealTimelineItems ? (
-            <div className="mt-1 ml-[5.5px] pl-3.5 border-l-2 border-[var(--claude-border)] space-y-2 py-0.5">
-              {conciseSteps.map((step, idx) => {
-                const isLatestThought =
-                  isActivelyWorking &&
-                  visibleActivities.length === 0 &&
-                  idx === conciseSteps.length - 1;
-                return (
-                  <p
-                    key={`step-${idx}`}
-                    className={`animate-step-in text-[12.5px] leading-snug ${
+    <AIReasoning
+      isStreaming={isActivelyWorking}
+      duration={durationSeconds}
+      collapseWhenDone={true}
+      statusNote={liveSearchNote}
+      sourceCount={totalSources}
+    >
+      {isTaskMode ? (
+        hasRealTimelineItems ? (
+          <div className="space-y-2 py-0.5">
+            {conciseSteps.map((step, idx) => {
+              const isLatestThought =
+                isActivelyWorking &&
+                visibleActivities.length === 0 &&
+                idx === conciseSteps.length - 1;
+              return (
+                <p
+                  key={`step-${idx}`}
+                  className={`animate-step-in text-[12.5px] leading-snug ${
                       isLatestThought
                         ? "text-[var(--claude-text)] font-medium"
                         : "text-[var(--claude-text-muted)]"
@@ -418,9 +356,15 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
               );
             })}
             </div>
-          ) : null
+          ) : (
+            isActivelyWorking && (
+              <p className="text-[12.5px] text-[var(--claude-text-muted)] leading-relaxed">
+                Menganalisis konteks dan menyusun rencana...
+              </p>
+            )
+          )
         ) : (
-          <div className="mt-1.5 rounded-2xl bg-[var(--claude-sidebar)]/65 border border-[var(--claude-border)]/75 px-3.5 py-2.5 space-y-2 max-h-60 overflow-y-auto">
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
             {hasThoughtText ? (
               <SmoothStreamingContent
                 content={thought || ""}
@@ -543,9 +487,8 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
               </div>
             )}
           </div>
-        )
-      )}
-    </div>
+        )}
+    </AIReasoning>
   );
 };
 
@@ -725,6 +668,20 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
       );
     }
 
+    const webSearchActivities = (msg.activities || []).filter(
+      (a) => a.kind === "search" || a.kind === "scrape" || a.kind === "researcher"
+    );
+    const allTurnSources = (msg.activities || []).flatMap((a) => a.sources || []);
+    const isThinkingPhase =
+      Boolean(msg.isStreaming) &&
+      (!msg.content ||
+        (msg.activities || []).some(
+          (a) => a.kind !== "plan" && a.status === "running"
+        ) ||
+        (Boolean(msg.taskData) &&
+          !msg.taskData?.finalReport &&
+          msg.taskData?.clarification?.status !== "waiting"));
+
     return (
       <div className="group w-full">
         <div className="w-full min-w-0">
@@ -735,11 +692,18 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               isTaskMode={Boolean(msg.taskData)}
               createdAt={msg.createdAt}
               thinkingDurationMs={msg.thinkingDurationMs}
-              isMessageStreaming={Boolean(msg.isStreaming)}
+              isMessageStreaming={isThinkingPhase}
               isOpen={isThoughtOpen}
               onToggle={() => onToggleThought(msg.id)}
               readingFont={readingFont}
               onOpenArtifact={onOpenArtifact}
+            />
+          )}
+
+          {!msg.isError && webSearchActivities.length > 0 && (
+            <WebSearchPanel
+              activities={webSearchActivities}
+              isMessageStreaming={Boolean(msg.isStreaming)}
             />
           )}
 
@@ -790,7 +754,22 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               </div>
             </div>
           ) : msg.content ? (
-            <>
+            <StreamingResponse
+              status={
+                msg.streamError
+                  ? "error"
+                  : msg.isStreaming
+                    ? "streaming"
+                    : "complete"
+              }
+              copyText={msg.content}
+              onRetry={!isGenerating ? () => onRegenerate(msg.id) : undefined}
+              sources={allTurnSources}
+              feedback={msg.feedback ?? null}
+              onFeedbackChange={(next) => onFeedback(msg.id, next)}
+              showActions={!msg.streamError}
+              alwaysShowActions={isLast}
+            >
               <SmoothStreamingContent
                 content={msg.content}
                 isStreaming={Boolean(msg.isStreaming)}
@@ -836,85 +815,8 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                   </div>
                 </div>
               )}
-            </>
+            </StreamingResponse>
           ) : null}
-
-          {!msg.isStreaming && !msg.isError && !msg.streamError && msg.content && (
-            <div
-              className={`flex items-center gap-1 mt-2 transition-opacity ${
-                isLast
-                  ? "opacity-100"
-                  : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => onCopy(msg.id, msg.content)}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
-                title="Salin jawaban"
-                aria-label="Salin jawaban"
-              >
-                <FontAwesomeIcon
-                  icon={copiedId === msg.id ? faCheck : faCopy}
-                  className={`text-[12px] ${
-                    copiedId === msg.id
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : ""
-                  }`}
-                />
-                <span>{copiedId === msg.id ? "Tersalin" : "Salin"}</span>
-              </button>
-
-              {!isGenerating && (
-                <button
-                  type="button"
-                  onClick={() => onRegenerate(msg.id)}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
-                  title="Buat ulang jawaban"
-                  aria-label="Buat ulang jawaban"
-                >
-                  <FontAwesomeIcon icon={faRotateRight} className="text-[11.5px]" />
-                  <span>Ulangi</span>
-                </button>
-              )}
-
-              <div
-                className="h-3.5 w-px bg-[var(--claude-border)] mx-1"
-                aria-hidden="true"
-              />
-
-              <button
-                type="button"
-                onClick={() =>
-                  onFeedback(msg.id, msg.feedback === "up" ? null : "up")
-                }
-                className={`p-1.5 rounded-lg transition-colors ${
-                  msg.feedback === "up"
-                    ? "text-[var(--claude-accent)] bg-[var(--claude-hover)]"
-                    : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
-                }`}
-                title="Jawaban membantu"
-                aria-label="Jawaban membantu"
-              >
-                <FontAwesomeIcon icon={faThumbsUp} className="text-[12.5px]" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onFeedback(msg.id, msg.feedback === "down" ? null : "down")
-                }
-                className={`p-1.5 rounded-lg transition-colors ${
-                  msg.feedback === "down"
-                    ? "text-[var(--claude-accent)] bg-[var(--claude-hover)]"
-                    : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
-                }`}
-                title="Kurang tepat"
-                aria-label="Kurang tepat"
-              >
-                <FontAwesomeIcon icon={faThumbsDown} className="text-[12.5px]" />
-              </button>
-            </div>
-          )}
         </div>
       </div>
     );

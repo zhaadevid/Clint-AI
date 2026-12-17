@@ -21,8 +21,10 @@ import {
 import type {
   CallClonedVoice,
   CallEngine,
+  CallMood,
   CallPace,
   CallTranscriptEntry,
+  CallVoiceEngine,
   CallVoiceProvider,
 } from "../types/chat";
 import SiriOrb from "./ui/siri-orb";
@@ -81,6 +83,8 @@ interface LiveCallModalProps {
   initialVoiceId: string;
   initialPace: CallPace;
   initialVoiceProvider?: CallVoiceProvider;
+  initialVoiceEngine?: CallVoiceEngine;
+  initialMood?: CallMood;
   initialCustomStyle?: string;
   initialCfgValue?: number;
   initialDenoise?: boolean;
@@ -97,6 +101,8 @@ interface LiveCallModalProps {
   onChangePace: (pace: CallPace) => void;
   onChangeVoiceSettings?: (patch: {
     callVoiceProvider?: CallVoiceProvider;
+    callVoiceEngine?: CallVoiceEngine;
+    callMood?: CallMood;
     callCustomStyle?: string;
     callCfgValue?: number;
     callDenoise?: boolean;
@@ -131,6 +137,23 @@ const CFG_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 2.3, label: "Tegas" },
 ];
 
+const MOOD_OPTIONS: Array<{ id: CallMood; label: string }> = [
+  { id: "auto", label: "Auto" },
+  { id: "natural", label: "Natural" },
+  { id: "ceria", label: "Ceria" },
+  { id: "ngambek", label: "Ngambek" },
+  { id: "marah", label: "Marah" },
+  { id: "lembut", label: "Lembut" },
+];
+
+const ENGINE_OPTIONS: Array<{ id: CallVoiceEngine; label: string }> = [
+  { id: "auto", label: "Otomatis" },
+  { id: "voxcpm", label: "Studio Alami" },
+  { id: "indextts2", label: "Emosi Realistis" },
+  { id: "chatterbox", label: "Ekspresif" },
+  { id: "fast", label: "Cepat" },
+];
+
 interface VoxCpmVoicePreset {
   id: string;
   label: string;
@@ -138,6 +161,7 @@ interface VoxCpmVoicePreset {
   description: string;
   fallbackVoiceId: string;
   prompt: string;
+  isAnime?: boolean;
 }
 
 const VOXCPM_VOICE_PRESETS: VoxCpmVoicePreset[] = [
@@ -176,6 +200,15 @@ const VOXCPM_VOICE_PRESETS: VoxCpmVoicePreset[] = [
     fallbackVoiceId: "salsa",
     prompt:
       "A bright, cheerful young Indonesian woman with lively natural energy, warm smiling tone, expressive everyday intonation and clear pronunciation",
+  },
+  {
+    id: "ngambek-wanita",
+    label: "Tara — Ekspresif & Bisa Ngambek",
+    gender: "female",
+    description: "Ekspresif realistis, bisa merajuk, cemberut, atau hangat",
+    fallbackVoiceId: "ngambek-wanita",
+    prompt:
+      "An expressive young Indonesian woman with rich emotional range, playful pouting when sulking, sharp when annoyed, and warmly affectionate when happy",
   },
   {
     id: "tenang-wanita",
@@ -249,10 +282,61 @@ const VOXCPM_VOICE_PRESETS: VoxCpmVoicePreset[] = [
     prompt:
       "A confident, charismatic adult Indonesian male podcast host, rich smooth resonant voice, engaging expressive cadence and crisp studio clarity",
   },
+  {
+    id: "anime-tsundere",
+    label: "Hana — Anime Tsundere",
+    gender: "female",
+    description: "Suara anime tsundere ekspresif dan suka ngambek manja",
+    fallbackVoiceId: "anime-tsundere",
+    prompt:
+      "Cute expressive anime tsundere girl voice, spirited bright timbre, playful pouting sighs and lively fluctuating pitch",
+    isAnime: true,
+  },
+  {
+    id: "anime-genki",
+    label: "Mika — Anime Genki",
+    gender: "female",
+    description: "Suara anime ceria, enerjik, dan penuh semangat",
+    fallbackVoiceId: "anime-genki",
+    prompt:
+      "Bright bubbly energetic anime genki girl voice, sparkling cheerful enthusiasm and crisp playful inflection",
+    isAnime: true,
+  },
+  {
+    id: "anime-oneesan",
+    label: "Rei — Anime Onee-san",
+    gender: "female",
+    description: "Suara anime lembut, dewasa, dan menenangkan",
+    fallbackVoiceId: "anime-oneesan",
+    prompt:
+      "Warm soothing mature anime onee-san voice, velvety gentle teasing tone with calm reassuring cadence",
+    isAnime: true,
+  },
+  {
+    id: "anime-shonen",
+    label: "Ren — Anime Shonen",
+    gender: "male",
+    description: "Suara anime pemuda bersemangat dan tegas",
+    fallbackVoiceId: "anime-shonen",
+    prompt:
+      "Energetic passionate teenage anime shonen hero voice, bold spirited delivery with clear dynamic emphasis",
+    isAnime: true,
+  },
+  {
+    id: "anime-ikemen",
+    label: "Haru — Anime Ikemen",
+    gender: "male",
+    description: "Suara anime kalem, dalam, dan karismatik",
+    fallbackVoiceId: "anime-ikemen",
+    prompt:
+      "Cool composed charismatic anime ikemen male voice, smooth low-mid resonance and effortless charm",
+    isAnime: true,
+  },
 ];
 
-const FEMALE_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => p.gender === "female");
-const MALE_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => p.gender === "male");
+const FEMALE_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => p.gender === "female" && !p.isAnime);
+const MALE_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => p.gender === "male" && !p.isAnime);
+const ANIME_PRESETS = VOXCPM_VOICE_PRESETS.filter((p) => Boolean(p.isAnime));
 const DEFAULT_VOXCPM_PRESET = VOXCPM_VOICE_PRESETS[0];
 
 const LEGACY_STYLE_TO_PRESET_ID: Record<string, string> = {
@@ -379,6 +463,8 @@ interface QueuedSegment {
 export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   initialVoiceId,
   initialPace,
+  initialVoiceEngine,
+  initialMood,
   initialCustomStyle,
   initialCfgValue,
   initialDenoise,
@@ -411,6 +497,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   );
   const [pace, setPace] = useState<CallPace>(initialPace || "normal");
   const [voiceProvider, setVoiceProvider] = useState<CallVoiceProvider>("voxcpm");
+  const [voiceEngine, setVoiceEngine] = useState<CallVoiceEngine>(initialVoiceEngine || "auto");
+  const [callMood, setCallMood] = useState<CallMood>(initialMood || "auto");
   const [customStyle, setCustomStyle] = useState(initialStyle);
   const [customStyleDraft, setCustomStyleDraft] = useState(initialStyle);
   const [cfgValue, setCfgValue] = useState<number>(() => normalizeCfgOption(initialCfgValue));
@@ -442,6 +530,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   const voiceIdRef = useRef(selectedVoiceId);
   const paceRef = useRef<CallPace>(pace);
   const voiceProviderRef = useRef<CallVoiceProvider>(voiceProvider);
+  const voiceEngineRef = useRef<CallVoiceEngine>(voiceEngine);
+  const moodRef = useRef<CallMood>(callMood);
   const customStyleRef = useRef<string>(customStyle);
   const cfgValueRef = useRef<number>(cfgValue);
   const denoiseRef = useRef<boolean>(denoise);
@@ -474,13 +564,18 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   const nextPlayTimeRef = useRef(0);
   const rafRef = useRef(0);
 
-  // Gemini Live WS refs
+  // Gemini Live WS refs + auto-reconnect state
   const wsRef = useRef<WebSocket | null>(null);
   const liveReadyRef = useRef(false);
   const liveUserBufRef = useRef("");
   const liveAiBufRef = useRef("");
   const liveTurnCompleteRef = useRef(true);
   const liveIdleTimerRef = useRef<number | null>(null);
+  const wsHeartbeatRef = useRef<number | null>(null);
+  const wsReconnectTimerRef = useRef<number | null>(null);
+  const needsLiveReconnectRef = useRef(false);
+  const reconnectAttemptsRef = useRef(0);
+  const mutedStandbyRef = useRef(false);
 
   // Neural mode turn & speech recognition refs
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -524,6 +619,14 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   useEffect(() => {
     voiceProviderRef.current = voiceProvider;
   }, [voiceProvider]);
+
+  useEffect(() => {
+    voiceEngineRef.current = voiceEngine;
+  }, [voiceEngine]);
+
+  useEffect(() => {
+    moodRef.current = callMood;
+  }, [callMood]);
 
   useEffect(() => {
     customStyleRef.current = customStyle;
@@ -757,7 +860,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   const fetchTtsAudio = useCallback(
     async (text: string, signal: AbortSignal, overrideVoiceId?: string): Promise<ArrayBuffer | null> => {
       try {
-        const provider = voiceProviderRef.current;
+        const provider = voiceEngineRef.current === "fast" ? "fast" : voiceProviderRef.current;
+        const activeEngine = voiceEngineRef.current;
         const useVoxCpmExtras = provider === "voxcpm";
         const activeClone = useVoxCpmExtras ? clonedVoiceRef.current : null;
         const activeCustom = useVoxCpmExtras && !activeClone ? customStyleRef.current : "";
@@ -769,6 +873,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             text,
             voiceId: overrideVoiceId || voiceIdRef.current,
             pace: paceRef.current,
+            mood: moodRef.current,
+            engine: activeEngine,
             provider,
             customStyle: activeCustom || undefined,
             cloneId: activeClone?.cloneId || undefined,
@@ -1005,7 +1111,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             pastChats,
             voiceId: voiceIdRef.current,
             pace: paceRef.current,
-            provider: voiceProviderRef.current,
+            mood: moodRef.current,
+            engine: voiceEngineRef.current,
+            customStyle: customStyleRef.current,
+            provider: voiceEngineRef.current === "fast" ? "fast" : voiceProviderRef.current,
           }),
           signal: controller.signal,
         });
@@ -1382,6 +1491,14 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   }, []);
 
   const closeWebSocket = useCallback(() => {
+    if (wsHeartbeatRef.current !== null) {
+      window.clearInterval(wsHeartbeatRef.current);
+      wsHeartbeatRef.current = null;
+    }
+    if (wsReconnectTimerRef.current !== null) {
+      window.clearTimeout(wsReconnectTimerRef.current);
+      wsReconnectTimerRef.current = null;
+    }
     const ws = wsRef.current;
     wsRef.current = null;
     liveReadyRef.current = false;
@@ -1452,10 +1569,12 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       stopAiPlayback();
       liveReadyRef.current = false;
       liveTurnCompleteRef.current = true;
+      needsLiveReconnectRef.current = false;
+      mutedStandbyRef.current = false;
       engineRef.current = "gemini-live";
       if (mountedRef.current) {
         setEngine("gemini-live");
-        setPhaseSync("connecting");
+        setPhaseSync(isReconnect ? "listening" : "connecting");
         setErrorMsg(null);
       }
 
@@ -1488,6 +1607,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             type: "start",
             voiceId: voiceIdRef.current,
             pace: paceRef.current,
+            mood: moodRef.current,
+            muted: mutedRef.current,
             userName,
             customInstructions,
             memoryEnabled,
@@ -1498,6 +1619,18 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             pastChats,
           })
         );
+        if (wsHeartbeatRef.current !== null) {
+          window.clearInterval(wsHeartbeatRef.current);
+        }
+        wsHeartbeatRef.current = window.setInterval(() => {
+          if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: "ping" }));
+            } catch {
+              // Ignore ping errors
+            }
+          }
+        }, 20000);
       };
 
       ws.onmessage = async (event) => {
@@ -1514,6 +1647,38 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           return;
         }
 
+        if (msg.type === "pong") {
+          return;
+        }
+
+        if (msg.type === "muted_standby" || msg.type === "reconnect_needed") {
+          window.clearTimeout(startTimeout);
+          if (wsHeartbeatRef.current !== null) {
+            window.clearInterval(wsHeartbeatRef.current);
+            wsHeartbeatRef.current = null;
+          }
+          if (mutedRef.current) {
+            needsLiveReconnectRef.current = true;
+            mutedStandbyRef.current = true;
+            liveReadyRef.current = true;
+            setErrorMsg(null);
+            setPhaseSync("listening");
+            return;
+          }
+          if (micStreamRef.current && reconnectAttemptsRef.current < 4) {
+            reconnectAttemptsRef.current += 1;
+            wsReconnectTimerRef.current = window.setTimeout(() => {
+              wsReconnectTimerRef.current = null;
+              if (!closedRef.current && micStreamRef.current && !mutedRef.current) {
+                connectGeminiLive(micStreamRef.current, true);
+              }
+            }, 650);
+          } else {
+            await connectNeuralMode(false);
+          }
+          return;
+        }
+
         if (msg.type === "fallback") {
           window.clearTimeout(startTimeout);
           await connectNeuralMode(false);
@@ -1523,6 +1688,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         if (msg.type === "ready") {
           window.clearTimeout(startTimeout);
           liveReadyRef.current = true;
+          reconnectAttemptsRef.current = 0;
+          needsLiveReconnectRef.current = false;
+          mutedStandbyRef.current = false;
+          setErrorMsg(null);
           setPhaseSync("listening");
 
           // Wire 16kHz PCM mic streaming with zero-gain sink (no speaker echo)
@@ -1641,6 +1810,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
           if (!liveReadyRef.current) {
             window.clearTimeout(startTimeout);
             await connectNeuralMode(false);
+          } else if (mutedRef.current) {
+            needsLiveReconnectRef.current = true;
+            mutedStandbyRef.current = true;
           } else if (mountedRef.current) {
             setErrorMsg(msg.error);
           }
@@ -1656,15 +1828,38 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
       ws.onclose = () => {
         window.clearTimeout(startTimeout);
+        if (wsHeartbeatRef.current !== null) {
+          window.clearInterval(wsHeartbeatRef.current);
+          wsHeartbeatRef.current = null;
+        }
         if (wsRef.current !== ws || closedRef.current) return;
         wsRef.current = null;
         if (!liveReadyRef.current) {
           connectNeuralMode(false);
-        } else if (mountedRef.current) {
-          flushLiveTranscripts();
-          setErrorMsg("Panggilan terputus. Tekan coba lagi untuk menyambung ulang.");
-          setPhaseSync("error");
+          return;
         }
+        flushLiveTranscripts();
+        // If muted for a long duration, remain silently in standby and auto-reconnect on unmute
+        if (mutedRef.current) {
+          needsLiveReconnectRef.current = true;
+          mutedStandbyRef.current = true;
+          setErrorMsg(null);
+          setPhaseSync("listening");
+          return;
+        }
+        if (micStreamRef.current && reconnectAttemptsRef.current < 4) {
+          reconnectAttemptsRef.current += 1;
+          setErrorMsg(null);
+          setPhaseSync("connecting");
+          wsReconnectTimerRef.current = window.setTimeout(() => {
+            wsReconnectTimerRef.current = null;
+            if (!closedRef.current && micStreamRef.current && !mutedRef.current) {
+              connectGeminiLive(micStreamRef.current, true);
+            }
+          }, 700);
+          return;
+        }
+        connectNeuralMode(false);
       };
     },
     [
@@ -1937,21 +2132,43 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     const next = !isMuted;
     mutedRef.current = next;
     setIsMuted(next);
+    setErrorMsg(null);
     if (micStreamRef.current) {
       micStreamRef.current.getAudioTracks().forEach((t) => {
         t.enabled = !next;
       });
     }
-    if (engineRef.current === "neural") {
-      if (next) {
-        stopRecognition();
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: "mute", muted: next }));
+      } catch {
+        // Ignore transient WS send error
+      }
+    }
+    if (!next) {
+      mutedStandbyRef.current = false;
+      if (engineRef.current === "gemini-live") {
+        if (
+          needsLiveReconnectRef.current ||
+          !wsRef.current ||
+          wsRef.current.readyState !== WebSocket.OPEN
+        ) {
+          reconnectAttemptsRef.current = 0;
+          if (micStreamRef.current && !closedRef.current) {
+            void connectGeminiLive(micStreamRef.current, true);
+          } else {
+            void initCall(false);
+          }
+        }
       } else if (phaseRef.current === "listening") {
         recRapidEndCountRef.current = 0;
+        recNetworkErrCountRef.current = 0;
         recStartFailCountRef.current = 0;
         micBlockedRef.current = false;
-        setErrorMsg(null);
         startListeningNeural();
       }
+    } else if (engineRef.current === "neural") {
+      stopRecognition();
     }
   };
 
@@ -2075,6 +2292,27 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     onChangeVoiceSettings?.({ callCfgValue: next });
   };
 
+  const handleChangeMood = async (nextMood: CallMood) => {
+    const changed = nextMood !== moodRef.current;
+    setCallMood(nextMood);
+    moodRef.current = nextMood;
+    onChangeVoiceSettings?.({ callMood: nextMood });
+    const label = MOOD_OPTIONS.find((m) => m.id === nextMood)?.label || nextMood;
+    showTemporaryFeedback(`Suasana "${label}" aktif.`);
+    if (changed && engineRef.current === "gemini-live" && micStreamRef.current && !closedRef.current && !mutedRef.current) {
+      flushLiveTranscripts();
+      await connectGeminiLive(micStreamRef.current, true);
+    }
+  };
+
+  const handleChangeVoiceEngine = (nextEngine: CallVoiceEngine) => {
+    setVoiceEngine(nextEngine);
+    voiceEngineRef.current = nextEngine;
+    onChangeVoiceSettings?.({ callVoiceEngine: nextEngine });
+    const label = ENGINE_OPTIONS.find((e) => e.id === nextEngine)?.label || nextEngine;
+    showTemporaryFeedback(`Mesin suara "${label}" dipilih.`);
+  };
+
   const handleToggleDenoise = () => {
     const next = !denoise;
     setDenoise(next);
@@ -2124,7 +2362,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       }
       const actualProvider = res.headers.get("X-Call-TTS-Provider");
       if (payload.provider === "voxcpm" && actualProvider && actualProvider !== "voxcpm") {
-        showTemporaryFeedback("Server VoxCPM 2 sedang sibuk, memutar suara cadangan sementara.");
+        showTemporaryFeedback("Server suara utama sedang sibuk, memutar suara cadangan sementara.");
       }
       const raw = await res.arrayBuffer();
       if (!ctx || !analyser || controller.signal.aborted || closedRef.current) {
@@ -2166,7 +2404,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
   const handlePreviewCustomStyle = async () => {
     const clean = customStyleDraft.replace(/[\r\n]+/g, " ").trim().slice(0, 320);
-    if (!clean || !voxcpmEnabled) return;
+    if (!clean) return;
     setCloneError(null);
     const matched = findPresetByPrompt(clean);
     await playTtsPreview(
@@ -2174,8 +2412,10 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       {
         voiceId: matched?.fallbackVoiceId || voiceIdRef.current,
         pace: paceRef.current,
+        mood: moodRef.current,
+        engine: voiceEngineRef.current,
         preview: true,
-        provider: "voxcpm",
+        provider: voiceEngineRef.current === "fast" ? "fast" : "voxcpm",
         customStyle: clean,
         cfgValue: cfgValueRef.current,
         denoise: false,
@@ -2310,6 +2550,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       {
         voiceId: voiceIdRef.current,
         pace: paceRef.current,
+        mood: moodRef.current,
+        engine: voiceEngineRef.current,
         preview: true,
         provider: "voxcpm",
         cloneId: active.cloneId,
@@ -2669,14 +2911,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
             {/* Sheet Header */}
             <div className="px-4 sm:px-5 pt-3.5 sm:pt-4 pb-3 border-b border-[var(--claude-border)]/70 shrink-0">
               <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="font-serif text-[19px] font-normal text-[var(--claude-text)] leading-snug truncate">
-                    Suara Panggilan
-                  </h3>
-                  <p className="text-[12px] text-[var(--claude-text-muted)] truncate">
-                    Pilih karakter suara VoxCPM 2 atau kloning dari audio
-                  </p>
-                </div>
+                <h3 className="font-serif text-[19px] font-normal text-[var(--claude-text)] leading-snug truncate">
+                  Suara Panggilan
+                </h3>
                 <button
                   type="button"
                   onClick={closeVoiceSheet}
@@ -2688,22 +2925,54 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
               </div>
             </div>
 
-            {/* VoxCPM 2 Voice Controls */}
+            {/* Expressive Voice Controls */}
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
-              {engine === "gemini-live" && (
-                <p className="text-[12px] leading-relaxed text-[var(--claude-text-muted)] rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/60 px-3.5 py-2.5">
-                  Mode panggilan saat ini memakai suara live bawaan. Pengaturan VoxCPM 2 berlaku saat panggilan berjalan di mode suara neural.
-                </p>
-              )}
-
-              {!voxcpmEnabled && (
-                <p className="text-[12px] leading-relaxed text-[var(--claude-text-muted)] rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/60 px-3.5 py-2.5">
-                  Layanan VoxCPM 2 sedang nonaktif di server. Panggilan memakai suara cadangan otomatis.
-                </p>
-              )}
-
-              {/* Expressiveness, Pace & Reference Denoise */}
+              {/* Mood & GitHub Engine */}
               <section className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-bg)]/55 p-3.5 space-y-3">
+                <div className="space-y-1.5">
+                  <span className="text-[12px] font-medium text-[var(--claude-text)]">
+                    Suasana Emosi
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl bg-[var(--claude-sidebar)] border border-[var(--claude-border)]">
+                    {MOOD_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleChangeMood(opt.id)}
+                        className={`py-1.5 px-1 rounded-lg text-[11px] font-medium text-center transition-colors ${
+                          callMood === opt.id
+                            ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
+                            : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[12px] font-medium text-[var(--claude-text)]">
+                    Mode Suara
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-1 p-1 rounded-xl bg-[var(--claude-sidebar)] border border-[var(--claude-border)]">
+                    {ENGINE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleChangeVoiceEngine(opt.id)}
+                        className={`py-1.5 px-1 rounded-lg text-[11px] font-medium text-center transition-colors ${
+                          voiceEngine === opt.id
+                            ? "bg-[var(--claude-surface)] text-[var(--claude-text)] shadow-xs"
+                            : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <span className="text-[12px] font-medium text-[var(--claude-text)]">
@@ -2814,7 +3083,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                       </span>
                       {draftPreset && (
                         <span className="text-[11px] text-[var(--claude-text-muted)] shrink-0">
-                          · {draftPreset.gender === "female" ? "Wanita" : "Pria"}
+                          · {draftPreset.isAnime ? "Anime" : draftPreset.gender === "female" ? "Wanita" : "Pria"}
                         </span>
                       )}
                     </div>
@@ -2841,7 +3110,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!voxcpmEnabled || !trimmedDraftStyle}
+                    disabled={!trimmedDraftStyle}
                     onClick={handlePreviewCustomStyle}
                     className="h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 border border-[var(--claude-border)] bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] text-[12.5px] font-medium text-[var(--claude-text)] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                   >
@@ -3042,6 +3311,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                 [
                   { title: "Wanita", items: FEMALE_PRESETS },
                   { title: "Pria", items: MALE_PRESETS },
+                  { title: "Anime", items: ANIME_PRESETS },
                 ] as const
               ).map((group, groupIdx) => (
                 <div key={group.title}>

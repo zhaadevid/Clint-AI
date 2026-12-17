@@ -338,6 +338,15 @@
     transform: translate(-50%, -50%) scale(1);
   }
 }
+@keyframes ai-reasoning-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
 @keyframes thinking-shimmer-sweep {
   0% {
     background-position: 100% 50%;

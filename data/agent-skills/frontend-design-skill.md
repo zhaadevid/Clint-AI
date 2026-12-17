@@ -79,3 +79,8 @@ Keep the tone conversational: plain verbs, sentence case, no filler, with tone m
 - [ ] Color: describe the core base palette as 4–6 named hex values.
 - [ ] Type: the typefaces and their roles.
 - [ ] Principles: the high-level guidance for what makes this page unique.
+
+## Strict Zero-Emoji & Icon Rules
+- NEVER use Unicode emojis anywhere in HTML, JSX, TSX, CSS, JS/TS code, comments, labels, or prose.
+- ALWAYS use crisp vector icons from `lucide.dev` (`lucide-react` or `https://unpkg.com/lucide@latest`) or `fontawesome.com` (`@fortawesome/*` or FontAwesome CSS CDN) instead of emojis.
+

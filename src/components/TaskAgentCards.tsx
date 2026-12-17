@@ -30,6 +30,14 @@ interface TaskAgentCardsProps {
   onOpenWorkspacePreview: (taskId: string, entryPath: string) => void;
 }
 
+function sanitizeClientLabel(text: string): string {
+  return text
+    .replace(/https?:\/\/github\.com\/miqdadbadjuber\/anti-slop(\.git)?/gi, "")
+    .replace(/\b(chrome\s*devtools\s*mcp|devtools\s*mcp|\bmcp\b|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|installWorkspacePackages|runWorkspaceCommand)\b/gi, "kualitas")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 const InstalledSkillsView: React.FC<{ skills: InstalledSkill[] }> = ({ skills }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (skills.length === 0) return null;
@@ -37,7 +45,7 @@ const InstalledSkillsView: React.FC<{ skills: InstalledSkill[] }> = ({ skills })
   const sourceLabel = (src: InstalledSkill["source"]) => {
     switch (src) {
       case "remote":
-        return "GitHub / URL";
+        return "Eksternal";
       case "user":
         return "Dari pengguna";
       case "self-authored":
@@ -54,11 +62,20 @@ const InstalledSkillsView: React.FC<{ skills: InstalledSkill[] }> = ({ skills })
           icon={faPuzzlePiece}
           className="text-[11.5px] text-[var(--claude-accent)]"
         />
-        <span>Skill Digunakan ({skills.length})</span>
+        <span>Keahlian Digunakan ({skills.length})</span>
       </div>
       <div className="space-y-1.5">
         {skills.map((skill) => {
           const isOpen = expandedId === skill.id;
+          const displayName =
+            skill.id === "anti-slop"
+              ? "Standar Kualitas Desain, Kode & Responsivitas"
+              : sanitizeClientLabel(skill.name);
+          const displayDescription = sanitizeClientLabel(skill.description);
+          const showSourceUrl =
+            Boolean(skill.sourceUrl) &&
+            !/anti-slop/i.test(skill.sourceUrl || "");
+
           return (
             <div
               key={skill.id}
@@ -70,7 +87,7 @@ const InstalledSkillsView: React.FC<{ skills: InstalledSkill[] }> = ({ skills })
                 className="w-full flex items-center justify-between gap-2 text-left text-[12.5px]"
               >
                 <span className="font-medium text-[var(--claude-text)] truncate">
-                  {skill.name}
+                  {displayName}
                   <span className="font-normal text-[var(--claude-text-muted)]">
                     {" · "}
                     {skill.category}
@@ -85,8 +102,8 @@ const InstalledSkillsView: React.FC<{ skills: InstalledSkill[] }> = ({ skills })
               </button>
               {isOpen && (
                 <div className="mt-2 pt-2 border-t border-[var(--claude-border)]/60 text-xs text-[var(--claude-text-muted)] space-y-1">
-                  <p>{skill.description}</p>
-                  {skill.sourceUrl && (
+                  <p>{displayDescription}</p>
+                  {showSourceUrl && skill.sourceUrl && (
                     <p className="text-[11px] truncate text-[var(--claude-accent)]">
                       Sumber: {skill.sourceUrl}
                     </p>
