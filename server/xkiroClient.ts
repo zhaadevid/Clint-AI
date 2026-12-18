@@ -1,3 +1,5 @@
+export type UnifiedProviderId = "qwen" | "gemini" | "meta";
+
 export interface ModelCatalogItem {
   id: string;
   label: string;
@@ -13,6 +15,12 @@ export interface ModelCatalogItem {
   description: string;
 }
 
+export interface CandidateRoute {
+  backend: "gemini" | "xkiro";
+  modelId: string;
+  providerGroup: UnifiedProviderId;
+}
+
 export const BUILTIN_MODEL_ID = "gemini-3.5-flash-lite";
 export const DEEP_REASONING_MODEL_ID = "gemini-4-hydrogen";
 
@@ -22,14 +30,14 @@ export const BUILTIN_MODELS: Array<{
   description: string;
 }> = [
   {
-    id: BUILTIN_MODEL_ID,
-    label: "Clint Core",
-    description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
+    id: DEEP_REASONING_MODEL_ID,
+    label: "Gemini 4 Hydrogen",
+    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
   },
   {
-    id: DEEP_REASONING_MODEL_ID,
-    label: "Clint 4 Hydrogen",
-    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
+    id: BUILTIN_MODEL_ID,
+    label: "Gemini 3.5 Flash Lite",
+    description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
   },
 ];
 
@@ -46,42 +54,42 @@ export const FEATURED_CLINT_MODELS: Array<{
 }> = [
   {
     id: "qwen/qwen3.8-max:free",
-    label: "Clint 3.8 Max",
+    label: "Qwen 3.8 Max",
     description: "Penalaran kompleks, visi, dan analisis mendalam",
     vision: true,
     thinkingLevel: "high",
   },
   {
+    id: "qwen/qwen3-coder-plus:free",
+    label: "Qwen 3 Coder Plus",
+    description: "Spesialis pemrograman penuh, arsitektur, dan debugging",
+    vision: true,
+    thinkingLevel: "high",
+  },
+  {
     id: "qwen/qwen3.7-max:free",
-    label: "Clint 3.7 Soul",
+    label: "Qwen 3.7 Max",
     description: "Penulisan reflektif, logika kuat, dan sintesis terstruktur",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-plus:free",
-    label: "Clint 3.7 Chart",
+    label: "Qwen 3.7 Plus",
     description: "Analisis data, diagram, dokumen visual, dan tabel",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-flash:free",
-    label: "Clint 3.6 Flash",
+    label: "Qwen 3.7 Flash",
     description: "Respons cepat dengan dukungan multimodal dan tool",
     vision: true,
     thinkingLevel: "medium",
   },
   {
-    id: "qwen/qwen3-coder-plus:free",
-    label: "Clint 3 Coder",
-    description: "Spesialis pemrograman penuh, arsitektur, dan debugging",
-    vision: true,
-    thinkingLevel: "high",
-  },
-  {
     id: "meta/muse-ember-1.1:free",
-    label: "Clint 1.1 Omni",
+    label: "Meta Muse Ember 1.1",
     description: "Model serbaguna konteks panjang dan reasoning aktif",
     vision: true,
     thinkingLevel: "high",
@@ -98,6 +106,238 @@ export function getClintModelMeta(modelId: string) {
   return FEATURED_CLINT_MODELS.find((m) => m.id === modelId) || null;
 }
 
+interface XkiroModelCatalogEntry {
+  id?: string;
+  pricing?: {
+    prompt?: string | number;
+    completion?: string | number;
+    request?: string | number;
+  };
+  free?: boolean;
+  is_free?: boolean;
+}
+
+export function isFreeXkiroModelItem(item: XkiroModelCatalogEntry | string): boolean {
+  const id = (typeof item === "string" ? item : item?.id || "").trim();
+  if (!id || !/:free$/i.test(id)) return false;
+  if (typeof item === "object" && item?.pricing) {
+    const promptCost = Number(item.pricing.prompt ?? 0);
+    const completionCost = Number(item.pricing.completion ?? 0);
+    const requestCost = Number(item.pricing.request ?? 0);
+    if (
+      (Number.isFinite(promptCost) && promptCost > 0) ||
+      (Number.isFinite(completionCost) && completionCost > 0) ||
+      (Number.isFinite(requestCost) && requestCost > 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Dynamic xKiro model discovery cache (refreshes in background every 10 minutes)
+let discoveredXkiroQwenIds: string[] = [];
+let discoveredXkiroMetaIds: string[] = [];
+let lastDiscoveryAt = 0;
+let discoveryInFlight: Promise<void> | null = null;
+
+export async function refreshXkiroModelCatalog(): Promise<void> {
+  const key = getXkiroApiKey();
+  if (!key) return;
+  const now = Date.now();
+  if (now - lastDiscoveryAt < 10 * 60_000) return;
+  if (discoveryInFlight) return discoveryInFlight;
+
+  discoveryInFlight = (async () => {
+    try {
+      const resp = await fetch("https://xkiro.com/v1/models", {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) return;
+      const payload = (await resp.json()) as { data?: XkiroModelCatalogEntry[] };
+      const freeIds = Array.isArray(payload?.data)
+        ? payload.data
+            .filter((item) => isFreeXkiroModelItem(item))
+            .map((item) => (typeof item?.id === "string" ? item.id.trim() : ""))
+            .filter(Boolean)
+        : [];
+      if (freeIds.length > 0) {
+        discoveredXkiroQwenIds = freeIds.filter((id) => /^qwen\//i.test(id));
+        discoveredXkiroMetaIds = freeIds.filter((id) => /^(meta|llama)\//i.test(id));
+      }
+      lastDiscoveryAt = Date.now();
+    } catch {
+      // Keep static :free fallback pools when discovery fails
+    } finally {
+      discoveryInFlight = null;
+    }
+  })();
+
+  return discoveryInFlight;
+}
+
+// Cooldown tracker for rate-limited / temporarily failing upstream models
+const modelCooldownUntil = new Map<string, number>();
+
+export function markModelRateLimited(
+  modelId: string,
+  cooldownMs = 90_000
+): void {
+  if (!modelId) return;
+  modelCooldownUntil.set(modelId, Date.now() + cooldownMs);
+}
+
+export function clearModelCooldown(modelId: string): void {
+  modelCooldownUntil.delete(modelId);
+}
+
+export function isModelCoolingDown(modelId: string): boolean {
+  const until = modelCooldownUntil.get(modelId);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    modelCooldownUntil.delete(modelId);
+    return false;
+  }
+  return true;
+}
+
+export function isRateLimitOrTransientError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return (
+    /\b(429|500|502|503|504)\b/.test(msg) ||
+    /rate[\s_-]*limit|too many requests|quota|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded|UPSTREAM_IDLE_TIMEOUT|UPSTREAM_MAX_TIMEOUT|ECONNRESET|ETIMEDOUT|fetch failed|network|XKIRO_NO_TOOL_CALLS|XKIRO_TOOL_VALIDATION_FALLBACK/i.test(
+      msg
+    )
+  );
+}
+
+export function resolveUnifiedProvider(modelId?: string): UnifiedProviderId {
+  const lower = (modelId || "").trim().toLowerCase();
+  if (lower === "gemini" || lower.includes("gemini") || lower.includes("hydrogen")) {
+    return "gemini";
+  }
+  if (lower === "meta" || lower.includes("meta") || lower.includes("muse") || lower.includes("llama")) {
+    return "meta";
+  }
+  if (lower === "qwen" || lower.includes("qwen")) {
+    return "qwen";
+  }
+  return "gemini";
+}
+
+function uniqueStrings(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (item && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function prioritizeHealthy<T extends { modelId: string }>(candidates: T[]): T[] {
+  const healthy = candidates.filter((c) => !isModelCoolingDown(c.modelId));
+  const cooling = candidates.filter((c) => isModelCoolingDown(c.modelId));
+  return [...healthy, ...cooling];
+}
+
+export function getOrderedCandidatePlan(
+  requestedModel: string | undefined,
+  mode: "chat" | "task",
+  hasGeminiKey: boolean,
+  hasXkiroKey: boolean
+): CandidateRoute[] {
+  const provider = resolveUnifiedProvider(requestedModel);
+
+  const qwenBase =
+    mode === "task"
+      ? [
+          "qwen/qwen3-coder-plus:free",
+          "qwen/qwen3.8-max:free",
+          "qwen/qwen3.7-max:free",
+          "qwen/qwen3.7-plus:free",
+          "qwen/qwen3.7-flash:free",
+        ]
+      : [
+          "qwen/qwen3.8-max:free",
+          "qwen/qwen3-coder-plus:free",
+          "qwen/qwen3.7-max:free",
+          "qwen/qwen3.7-plus:free",
+          "qwen/qwen3.7-flash:free",
+        ];
+
+  const qwenPool = uniqueStrings([...qwenBase, ...discoveredXkiroQwenIds])
+    .filter((id) => isFreeXkiroModelItem(id))
+    .map(
+      (id): CandidateRoute => ({
+        backend: "xkiro",
+        modelId: id,
+        providerGroup: "qwen",
+      })
+    );
+
+  const metaPool = uniqueStrings([
+    "meta/muse-ember-1.1:free",
+    ...discoveredXkiroMetaIds,
+  ])
+    .filter((id) => isFreeXkiroModelItem(id))
+    .map(
+      (id): CandidateRoute => ({
+        backend: "xkiro",
+        modelId: id,
+        providerGroup: "meta",
+      })
+    );
+
+  const geminiPool: CandidateRoute[] = [
+    {
+      backend: "gemini",
+      modelId: DEEP_REASONING_MODEL_ID,
+      providerGroup: "gemini",
+    },
+    {
+      backend: "gemini",
+      modelId: BUILTIN_MODEL_ID,
+      providerGroup: "gemini",
+    },
+  ];
+
+  // Respect explicit legacy sub-model ID if someone sends one, putting it first in its group
+  const explicit = (requestedModel || "").trim();
+  const boostExplicit = (list: CandidateRoute[]): CandidateRoute[] => {
+    const idx = list.findIndex((c) => c.modelId === explicit);
+    if (idx <= 0) return list;
+    return [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)];
+  };
+
+  const orderedGroups: CandidateRoute[] = [];
+
+  if (provider === "gemini") {
+    if (hasGeminiKey) orderedGroups.push(...prioritizeHealthy(boostExplicit(geminiPool)));
+    if (hasXkiroKey) {
+      orderedGroups.push(...prioritizeHealthy(qwenPool));
+      orderedGroups.push(...prioritizeHealthy(metaPool));
+    }
+  } else if (provider === "meta") {
+    if (hasXkiroKey) {
+      orderedGroups.push(...prioritizeHealthy(boostExplicit(metaPool)));
+      orderedGroups.push(...prioritizeHealthy(qwenPool));
+    }
+    if (hasGeminiKey) orderedGroups.push(...prioritizeHealthy(geminiPool));
+  } else {
+    if (hasXkiroKey) {
+      orderedGroups.push(...prioritizeHealthy(boostExplicit(qwenPool)));
+      orderedGroups.push(...prioritizeHealthy(metaPool));
+    }
+    if (hasGeminiKey) orderedGroups.push(...prioritizeHealthy(geminiPool));
+  }
+
+  return orderedGroups;
+}
+
 export function buildMergedModelCatalog(): {
   defaultModelId: string;
   hasXkiroKey: boolean;
@@ -105,41 +345,55 @@ export function buildMergedModelCatalog(): {
 } {
   const hasXkiroKey = Boolean(getXkiroApiKey());
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const anyAvailable = hasXkiroKey || hasGeminiKey;
 
-  const featuredItems: ModelCatalogItem[] = FEATURED_CLINT_MODELS.map((f) => ({
-    id: f.id,
-    label: f.label,
-    provider: "xkiro",
-    ownedBy: f.id.split("/")[0] || "clint",
-    vision: f.vision,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: hasXkiroKey || hasGeminiKey,
-    description: f.description,
-  }));
-
-  const builtinItems: ModelCatalogItem[] = BUILTIN_MODELS.map((b) => ({
-    id: b.id,
-    label: b.label,
-    provider: "built-in",
-    ownedBy: "core",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: hasGeminiKey,
-    description: b.description,
-  }));
-
-  const models = [...builtinItems, ...featuredItems];
+  const models: ModelCatalogItem[] = [
+    {
+      id: "qwen",
+      label: "Qwen",
+      provider: "xkiro",
+      ownedBy: "qwen",
+      vision: true,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: anyAvailable,
+      description: "Qwen melalui xKiro dengan rotasi otomatis saat limit",
+    },
+    {
+      id: "gemini",
+      label: "Gemini",
+      provider: "built-in",
+      ownedBy: "google",
+      vision: true,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: anyAvailable,
+      description: "Gemini 4 Hydrogen via Gemini API dengan failover otomatis",
+    },
+    {
+      id: "meta",
+      label: "Meta",
+      provider: "xkiro",
+      ownedBy: "meta",
+      vision: true,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: anyAvailable,
+      description: "Model Meta melalui xKiro dengan failover otomatis",
+    },
+  ];
 
   return {
-    defaultModelId: BUILTIN_MODEL_ID,
+    defaultModelId: hasGeminiKey ? "gemini" : "qwen",
     hasXkiroKey,
     models,
   };
@@ -282,7 +536,6 @@ function tryParseJsonLenient(raw: string): unknown {
   try {
     return JSON.parse(candidate);
   } catch {
-    // Strip trailing commas before ] or }
     const withoutTrailing = candidate.replace(/,\s*([}\]])/g, "$1");
     try {
       return JSON.parse(withoutTrailing);
@@ -393,7 +646,6 @@ export function parseStructuredArray<T = unknown>(val: unknown): T[] {
         return sanitizeToolValue(sliced) as T[];
       }
     }
-    // Fallback for newline/bullet-separated string lists
     if (cleaned.includes("\n")) {
       const lines = cleaned
         .split("\n")
@@ -441,10 +693,6 @@ function getPartialTagHoldback(buf: string, tag: string): number {
   return tag.startsWith(tail) ? tail.length : 0;
 }
 
-/**
- * Helper to split inline <think>...</think> blocks cleanly across streaming chunks
- * without delaying or truncating ordinary trailing text when no partial tag is present.
- */
 export class ThinkTagSplitter {
   private buffer = "";
   private insideThink = false;
@@ -501,10 +749,6 @@ export class ThinkTagSplitter {
   }
 }
 
-/**
- * Filters out upstream xKiro proxy "Could not execute tool(s):" messages anywhere in a streamed response
- * without delaying normal streaming chunks.
- */
 export class UpstreamToolErrorFilter {
   private lineBuf = "";
   public sawToolError = false;

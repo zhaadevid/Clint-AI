@@ -1,0 +1,15 @@
+{
+  "id": "droid-lab-mcp",
+  "name": "Android Emulator Automation (DroidLab)",
+  "description": "Kontrol penuh Android emulator untuk uji coba aplikasi mobile: start/stop AVD, screenshot, ui_dump, tap/swipe/type, install APK, dan logcat.",
+  "category": "Mobile QA & Emulator",
+  "instructions": "Gunakan tool emulator Android untuk memeriksa ketersediaan SDK/AVD (`env_status`, `env_list`), menyalakan emulator (`env_start`), memasang APK (`install_apk`), meluncurkan aplikasi (`open_app`), membaca pohon elemen UI (`ui_dump`, `wait_for`), mengambil screenshot (`screenshot`), serta menjalankan interaksi sentuh (`tap`, `swipe`, `text`, `key`) dan inspeksi `logcat`. Jika Android SDK atau emulator belum terpasang di host, sampaikan status lingkungan apa adanya dan tetap lakukan verifikasi kode Dart/Flutter statis.",
+  "checklist": [
+    "Periksa status emulator & Android SDK via env_status sebelum menjalankan aksi perangkat",
+    "Install APK debug hasil build dan verifikasi launch tanpa crash via logcat",
+    "Ambil screenshot & ui_dump untuk memastikan tata letak mobile rapi dan bebas overflow"
+  ],
+  "installedAt": "2026-12-18T08:00:00.000Z",
+  "source": "catalog",
+  "sourceUrl": "https://github.com/cirkasssian/Droid-Lab-MCP.git"
+}

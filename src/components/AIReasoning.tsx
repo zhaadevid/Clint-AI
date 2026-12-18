@@ -2,6 +2,7 @@ import { cn } from "../lib/utils";
 import { ChevronRight } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ThinkingIndicator } from "./ThinkingIndicator";
 
 const SPRING_DEFAULT = {
   bounce: 0.1,
@@ -9,17 +10,17 @@ const SPRING_DEFAULT = {
   type: "spring" as const,
 };
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
-const AUTO_COLLAPSE_DELAY_MS = 600;
 const MS_PER_SECOND = 1000;
-const SHIMMER_SECONDS = 1.8;
 
 export interface AIReasoningProps {
   children: ReactNode;
   className?: string;
-  collapseWhenDone?: boolean;
   defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (nextOpen: boolean) => void;
   duration?: number;
   isStreaming?: boolean;
+  activeLabel?: string;
   statusNote?: string | null;
   sourceCount?: number;
 }
@@ -27,16 +28,19 @@ export interface AIReasoningProps {
 const AIReasoning = ({
   children,
   className,
-  collapseWhenDone = true,
-  defaultOpen,
+  defaultOpen = false,
+  open,
+  onOpenChange,
   duration,
   isStreaming = false,
+  activeLabel = "Thinking",
   statusNote,
   sourceCount = 0,
 }: AIReasoningProps) => {
   const shouldReduceMotion = useReducedMotion();
-  const [isOpen, setIsOpen] = useState(defaultOpen ?? isStreaming);
-  const [isUserControlled, setIsUserControlled] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isControlled = typeof open === "boolean";
+  const isOpen = isControlled ? open : internalOpen;
 
   const startedAtRef = useRef<number | null>(null);
   const [measuredSeconds, setMeasuredSeconds] = useState<number | null>(null);
@@ -47,29 +51,18 @@ const AIReasoning = ({
         startedAtRef.current = Date.now();
       }
       setMeasuredSeconds(null);
-      if (!isUserControlled) {
-        setIsOpen(true);
-      }
       return;
     }
     if (startedAtRef.current !== null) {
       setMeasuredSeconds((Date.now() - startedAtRef.current) / MS_PER_SECOND);
       startedAtRef.current = null;
     }
-  }, [isStreaming, isUserControlled]);
-
-  useEffect(() => {
-    if (isStreaming || !collapseWhenDone || isUserControlled) {
-      return;
-    }
-    const timeout = setTimeout(() => setIsOpen(false), AUTO_COLLAPSE_DELAY_MS);
-    return () => clearTimeout(timeout);
-  }, [collapseWhenDone, isStreaming, isUserControlled]);
+  }, [isStreaming]);
 
   const seconds = duration ?? measuredSeconds;
   const summary = (() => {
     if (isStreaming) {
-      return "Thinking";
+      return activeLabel || "Thinking";
     }
     if (seconds !== null) {
       return `Thought for ${seconds.toFixed(1)}s`;
@@ -77,18 +70,26 @@ const AIReasoning = ({
     return "Reasoning";
   })();
 
+  const liveHint =
+    statusNote || (isStreaming && activeLabel && activeLabel !== "Thinking" ? activeLabel : null);
+
+  const handleToggle = () => {
+    const next = !isOpen;
+    if (!isControlled) {
+      setInternalOpen(next);
+    }
+    onOpenChange?.(next);
+  };
+
   return (
     <div className={cn("w-full mb-2", className)}>
       <button
         aria-expanded={isOpen}
         className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg py-1 text-left text-[var(--claude-text-muted)] text-sm transition-colors hover:text-[var(--claude-text)]"
-        onClick={() => {
-          setIsUserControlled(true);
-          setIsOpen((current) => !current);
-        }}
+        onClick={handleToggle}
         type="button"
       >
-        <span className="flex items-center gap-1.5 min-w-0">
+        <span className="flex items-center gap-1.5 min-w-0 flex-1">
           <motion.span
             animate={{ rotate: isOpen ? 90 : 0 }}
             className="flex size-4 shrink-0 items-center justify-center"
@@ -97,24 +98,20 @@ const AIReasoning = ({
             <ChevronRight aria-hidden="true" size={14} />
           </motion.span>
 
-          {isStreaming && !shouldReduceMotion ? (
-            <span
-              className="bg-[length:200%_100%] bg-clip-text text-transparent shrink-0"
-              style={{
-                animation: `ai-reasoning-shimmer ${SHIMMER_SECONDS}s linear infinite`,
-                backgroundImage:
-                  "linear-gradient(90deg, currentColor 0%, currentColor 35%, color-mix(in oklab, currentColor 25%, transparent) 50%, currentColor 65%, currentColor 100%)",
-              }}
-            >
-              {summary}
-            </span>
+          {isStreaming ? (
+            <ThinkingIndicator
+              label={summary}
+              showIcon={true}
+              size="compact"
+              className="shrink-0"
+            />
           ) : (
-            <span className="shrink-0 tabular-nums">{summary}</span>
+            <span className="shrink-0 tabular-nums leading-[1.45]">{summary}</span>
           )}
 
-          {statusNote && !isOpen && (
-            <span className="truncate text-xs text-[var(--claude-text-muted)]/80">
-              · {statusNote}
+          {liveHint && !isOpen && (
+            <span className="truncate text-xs text-[var(--claude-text-muted)]/80 min-w-0">
+              · {liveHint}
             </span>
           )}
         </span>

@@ -174,10 +174,10 @@ const CODE_RULES: RuleCheck[] = [
     ruleId: "R-16",
     category: "copy",
     severity: "warning",
-    regex: /\b(supercharge|empower|unlock\s+your|elevate\s+your|game[- ]changer|delve\s+into|vibrant\s+tapestry|in\s+today'?s\s+fast[- ]paced\s+(world|digital\s+landscape)|seamless\s+synergy|myriad\s+of|testament\s+to|cutting[- ]edge|next[- ]level|merevolusi|tak\s+tertandingi|di\s+era\s+digital\s+saat\s+ini|sinergi\s+tanpa\s+batas|buka\s+potensi\s+penuh)\b/i,
-    label: "Copywriting klise atau melebih-lebihkan",
+    regex: /\b(supercharge|empower|unlock\s+your|elevate\s+your|game[- ]changer|delve\s+into|vibrant\s+tapestry|in\s+today'?s\s+fast[- ]paced\s+(world|digital\s+landscape)|seamless\s+synergy|myriad\s+of|testament\s+to|cutting[- ]edge|next[- ]level|i\s+hope\s+this\s+helps|feel\s+free\s+to\s+ask|let\s+me\s+know\s+if\s+you\s+need|experts\s+say|studies\s+show|merevolusi|tak\s+tertandingi|di\s+era\s+digital\s+saat\s+ini|sinergi\s+tanpa\s+batas|buka\s+potensi\s+penuh|semoga\s+membantu|jangan\s+ragu\s+untuk\s+bertanya)\b/i,
+    label: "Copywriting klise, weasel phrase, atau kalimat penutup robotik",
     suggestion:
-      "Tulis dengan kata kerja konkret dan fakta kemampuan nyata produk tanpa ungkapan klise pemasaran.",
+      "Tulis dengan kata kerja konkret dan fakta kemampuan nyata produk tanpa ungkapan klise pemasaran atau basa-basi chatbot.",
   },
   {
     ruleId: "R-02",
@@ -187,6 +187,45 @@ const CODE_RULES: RuleCheck[] = [
     label: "Penumpukan tanda seru",
     suggestion:
       "Gunakan tanda baca netral atau maksimal satu tanda seru di tempat yang memang membutuhkan penekanan.",
+  },
+  {
+    ruleId: "R-02",
+    category: "copy",
+    severity: "warning",
+    fileTypes: new Set(["html", "htm", "jsx", "tsx", "vue", "svelte", "md", "mdx", "txt"]),
+    regex: /\u2014/,
+    label: "Penggunaan em dash (—) pada teks UI atau copywriting",
+    suggestion:
+      "Ganti em dash (—) dengan koma, titik, titik dua, atau tanda hubung biasa agar teks terbaca natural.",
+  },
+  {
+    ruleId: "R-09",
+    category: "ui",
+    severity: "warning",
+    fileTypes: new Set(["html", "htm", "jsx", "tsx", "vue", "svelte"]),
+    regex: />\s*(AI[- ]Powered|Powered\s+by\s+AI|Beta\s+Release|Next[- ]Gen\s+AI)\s*</i,
+    label: "Badge kapsul dekoratif generik di atas konten (R-09)",
+    suggestion:
+      "Hapus badge kapsul generik seperti 'AI Powered' atau 'Beta'; biarkan tipografi dan produk langsung menjelaskan nilainya.",
+  },
+  {
+    ruleId: "R-15",
+    category: "copy",
+    severity: "warning",
+    fileTypes: new Set(["html", "htm", "jsx", "tsx", "vue", "svelte"]),
+    regex: /<(?:button|a)\b[^>]*>\s*(Get\s+Started|Learn\s+More|Try\s+Now|Click\s+Here|Read\s+More)\s*<\/(?:button|a)>/i,
+    label: "Label CTA generik tanpa tindakan spesifik (R-15)",
+    suggestion:
+      "Gunakan label tombol yang spesifik terhadap aksi nyata pengguna, misalnya 'Buka Workspace' atau 'Unduh Laporan'.",
+  },
+  {
+    ruleId: "R-36",
+    category: "copy",
+    severity: "error",
+    regex: /\b(SOC\s*2\s*(?:Type\s*(?:I|II))?|ISO\s*27001|HIPAA\s+compliant|300%\s+faster|10x\s+faster|99\.99%\s+SLA)\b/i,
+    label: "Klaim kepatuhan atau performa tidak terverifikasi (R-36)",
+    suggestion:
+      "Hapus klaim sertifikasi atau persentase peningkatan yang tidak berasal dari fakta nyata atau bukti pengguna.",
   },
   {
     ruleId: "R-39",
@@ -262,6 +301,26 @@ function scanTextLines(
         file: fileName,
         pattern: "Tag <html> belum memiliki atribut lang",
         suggestion: "Tambahkan atribut lang (misalnya lang=\"id\" atau lang=\"en\") pada tag <html>.",
+      });
+    }
+    if (/<head\b/i.test(content) && !/<title\b[^>]*>[^<]+<\/title>/i.test(content)) {
+      issues.push({
+        ruleId: "R-39",
+        category: "human",
+        severity: "warning",
+        file: fileName,
+        pattern: "Halaman HTML belum memiliki tag <title> yang terisi",
+        suggestion: "Tambahkan tag <title> deskriptif di dalam <head>.",
+      });
+    }
+    if (/<body\b/i.test(content) && !/<main\b/i.test(content) && !/id=["']root["']/i.test(content)) {
+      issues.push({
+        ruleId: "R-39",
+        category: "human",
+        severity: "warning",
+        file: fileName,
+        pattern: "Landmark <main> tidak ditemukan pada dokumen HTML statis",
+        suggestion: "Bungkus konten utama halaman dengan elemen semantik <main>.",
       });
     }
     const imgTags = content.match(/<img\b[^>]*>/gi) || [];

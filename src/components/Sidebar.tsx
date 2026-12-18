@@ -174,7 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <p className="text-xs text-[var(--claude-text-muted)] leading-relaxed">
                   {searchQuery
                     ? "Tidak ada riwayat yang cocok."
-                    : "Riwayat obrolan dan tugas otonom Anda akan tersimpan rapi di sini."}
+                    : "Riwayat sesi kerja dan tugas otonom Anda akan tersimpan rapi di sini."}
                 </p>
               </div>
             ) : (

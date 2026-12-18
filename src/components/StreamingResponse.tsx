@@ -37,9 +37,11 @@ export interface StreamingResponseProps {
   sources?: SearchSource[];
   feedback?: StreamingResponseFeedback;
   onFeedbackChange?: (feedback: StreamingResponseFeedback) => void;
+  announce?: boolean;
   showActions?: boolean;
   alwaysShowActions?: boolean;
   className?: string;
+  contentClassName?: string;
   actionsClassName?: string;
 }
 
@@ -66,7 +68,7 @@ function ResponseAction({
       whileTap={reduce ? undefined : { scale: 0.9 }}
       transition={SPRING_PRESS}
       className={cn(
-        "inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--claude-text-muted)] outline-none transition-colors hover:bg-[var(--claude-hover)] hover:text-[var(--claude-text)] focus-visible:ring-2 focus-visible:ring-[var(--claude-accent)]",
+        "grid size-7 cursor-pointer place-items-center rounded-md text-[var(--claude-text-muted)] outline-none transition-colors hover:bg-[var(--claude-hover)] hover:text-[var(--claude-text)] focus-visible:ring-2 focus-visible:ring-[var(--claude-accent)]",
         active && "bg-[var(--claude-hover)] text-[var(--claude-accent)]"
       )}
     >
@@ -101,9 +103,11 @@ export const StreamingResponse: React.FC<StreamingResponseProps> = ({
   sources = [],
   feedback,
   onFeedbackChange,
+  announce = true,
   showActions = true,
   alwaysShowActions = true,
   className,
+  contentClassName,
   actionsClassName,
 }) => {
   const reduce = useReducedMotion() ?? false;
@@ -208,7 +212,15 @@ export const StreamingResponse: React.FC<StreamingResponseProps> = ({
       aria-busy={streaming}
       className={cn("w-full", className)}
     >
-      <div aria-live="polite">{children}</div>
+      <div
+        aria-live={announce ? "polite" : "off"}
+        className={cn(
+          "text-sm leading-6 text-[var(--claude-text)]/90 [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4 [&_code]:rounded [&_code]:bg-[var(--claude-surface)] [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:space-y-1 [&_ol]:pl-5 [&_p+p]:mt-3 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[var(--claude-border)] [&_pre]:bg-[var(--claude-surface)]/75 [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5",
+          contentClassName
+        )}
+      >
+        {children}
+      </div>
 
       <AnimatePresence initial={false}>
         {shouldShowActions ? (
@@ -218,7 +230,7 @@ export const StreamingResponse: React.FC<StreamingResponseProps> = ({
             exit={{ opacity: 0 }}
             transition={{ duration: reduce ? 0.12 : 0.22, ease: EASE_OUT }}
             className={cn(
-              "mt-2.5 transition-opacity",
+              "mt-3 transition-opacity",
               !alwaysShowActions &&
                 !sourcesOpen &&
                 "opacity-0 group-hover:opacity-100 focus-within:opacity-100"

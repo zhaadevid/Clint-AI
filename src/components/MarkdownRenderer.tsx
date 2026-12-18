@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCheck, faCopy, faCode, faEye } from "@fortawesome/free-solid-svg-icons";
 import { ArtifactItem, ReadingFont } from "../types/chat";
+import { isSafeHttpUrl } from "../utils/domains";
 import { renderHighlightedCode } from "../utils/syntaxHighlight";
 
 interface MarkdownRendererProps {
@@ -146,16 +147,30 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                 </ol>
               ),
               li: ({ children }) => <li className="pl-1">{children}</li>,
-              a: ({ href, children }) => (
-                <a
-                  href={href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[var(--claude-accent)] underline underline-offset-2 decoration-[var(--claude-accent)]/50 hover:decoration-[var(--claude-accent)] transition-colors"
-                >
-                  {children}
-                </a>
-              ),
+              a: ({ href, children }) => {
+                const rawHref = typeof href === "string" ? href.trim() : "";
+                const isSafe =
+                  isSafeHttpUrl(rawHref) ||
+                  rawHref.startsWith("#") ||
+                  /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(rawHref);
+                if (!isSafe) {
+                  return (
+                    <span className="text-[var(--claude-text-muted)] underline decoration-dotted">
+                      {children}
+                    </span>
+                  );
+                }
+                return (
+                  <a
+                    href={rawHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[var(--claude-accent)] underline underline-offset-2 decoration-[var(--claude-accent)]/50 hover:decoration-[var(--claude-accent)] transition-colors"
+                  >
+                    {children}
+                  </a>
+                );
+              },
               blockquote: ({ children }) => (
                 <blockquote className="my-3 px-4 py-3 rounded-xl bg-[var(--claude-sidebar)] border border-[var(--claude-border)] text-[var(--claude-text)]/90 italic">
                   {children}

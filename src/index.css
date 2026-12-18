@@ -385,6 +385,40 @@
     rgba(158, 156, 149, 0.72) 100%
   );
 }
+
+.shimmer-text {
+  display: inline-block;
+  padding-top: 0.06em;
+  padding-bottom: 0.1em;
+  margin-top: -0.06em;
+  margin-bottom: -0.1em;
+  background-image: linear-gradient(
+    90deg,
+    var(--claude-text-muted) 0%,
+    var(--claude-text-muted) 34%,
+    var(--claude-text) 50%,
+    var(--claude-text-muted) 66%,
+    var(--claude-text-muted) 100%
+  );
+  background-size: 300% 100%;
+  background-position: 100% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinking-shimmer-sweep 1.5s linear infinite;
+}
+
+.dark .shimmer-text {
+  background-image: linear-gradient(
+    90deg,
+    rgba(158, 156, 149, 0.72) 0%,
+    rgba(158, 156, 149, 0.72) 34%,
+    #ffffff 50%,
+    rgba(158, 156, 149, 0.72) 66%,
+    rgba(158, 156, 149, 0.72) 100%
+  );
+}
 @keyframes sheet-slide-up {
   0% {
     opacity: 0;
@@ -615,6 +649,7 @@
   .tri-loader-active .tri-loader-orbit,
   .tri-loader-active .tri-dot,
   .thinking-shimmer,
+  .shimmer-text,
   .animate-sheet-slide-up,
   .animate-step-in,
   .animate-call-overlay,
@@ -624,7 +659,8 @@
   .siri-orb::before {
     animation: none;
   }
-  .thinking-shimmer {
+  .thinking-shimmer,
+  .shimmer-text {
     background-image: none;
     color: var(--claude-text-muted);
     -webkit-text-fill-color: var(--claude-text-muted);

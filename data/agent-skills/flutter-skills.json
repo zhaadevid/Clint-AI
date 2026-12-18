@@ -1,0 +1,18 @@
+{
+  "id": "flutter-skills",
+  "name": "Flutter & Dart Mobile Architect",
+  "description": "Standar arsitektur Flutter 3.x, Dart 3, Riverpod 3.x, go_router, Material 3, Feature-first MVVM, aksesibilitas, dan strategi pengujian aplikasi mobile.",
+  "category": "Mobile Engineering",
+  "instructions": "Gunakan Flutter 3.x dan Dart 3.x dengan struktur Feature-first MVVM (lib/main.dart, lib/bootstrap.dart, lib/app.dart, lib/core/, lib/data/, lib/services/, lib/routing/, lib/theme/, lib/l10n/, lib/features/). State management gunakan Riverpod 3.x (Notifier/AsyncNotifier/StreamNotifier atas immutable state berkesamaan nilai; larang StateProvider/StateNotifierProvider/ChangeNotifierProvider warisan). Terapkan sealed classes + exhaustive switch untuk UI state (loading/empty/error/data), ThemeExtension tokens, const constructors pada widget kecil yang terkomposisi, Semantics + touch target >= 48dp, serta widget/unit test di test/. Jalankan dart analyze / flutter test bila Flutter SDK tersedia di host, dan pakai emulator Android untuk uji visual bila SDK Android tersedia.",
+  "checklist": [
+    "Struktur Feature-first MVVM (core, data, services, routing, theme, features)",
+    "Dart 3 idioms: sealed states, pattern matching, immutable models dengan copyWith",
+    "Riverpod 3.x Notifier/AsyncNotifier/StreamNotifier dengan single write path",
+    "UI states lengkap (loading, empty, error dengan retry, data) & Material 3 ThemeExtension",
+    "Aksesibilitas Semantics, kontras warna >= 4.5:1, touch target >= 48x48dp",
+    "Unit test dan widget test di folder test/ tanpa bergantung DateTime.now() langsung"
+  ],
+  "installedAt": "2026-12-18T08:00:00.000Z",
+  "source": "catalog",
+  "sourceUrl": "https://github.com/zakariaf/Flutter-Skills.git"
+}

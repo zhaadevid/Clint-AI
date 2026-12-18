@@ -9,6 +9,7 @@ import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
 import { attachLiveCallWebSocket, registerLiveCallRoutes } from "./server/liveCall.ts";
 import { chromeDevToolsMcp } from "./server/chromeDevToolsMcp.ts";
+import { droidLabMcp } from "./server/droidLabMcp.ts";
 import {
   graphitiMemory,
   normalizeMemoryGroupId,
@@ -28,10 +29,14 @@ import { inspectBrowserViewports } from "./server/browserInspector.ts";
 import {
   BUILTIN_MODEL_ID,
   DEEP_REASONING_MODEL_ID,
-  isBuiltinGeminiModel,
   buildMergedModelCatalog,
   getClintModelMeta,
   getXkiroApiKey,
+  getOrderedCandidatePlan,
+  markModelRateLimited,
+  clearModelCooldown,
+  refreshXkiroModelCatalog,
+  resolveUnifiedProvider,
   toOpenAiTools,
   parseSanitizedToolArgs,
   isCompleteJsonObject,
@@ -54,6 +59,9 @@ import {
   workspaceReadFile,
   workspaceDeleteFile,
   workspaceListFiles,
+  workspaceListEntries,
+  workspaceCreateFolder,
+  workspaceRenameEntry,
   runWorkspacePlugin,
   runWorkspaceCommand,
   installWorkspacePackages,
@@ -349,15 +357,23 @@ function serveTaskWorkspaceFile(
     res.setHeader("Referrer-Policy", "no-referrer-when-downgrade");
 
     const hostname = getRequestHostname(req);
+    const ext = path.extname(fullPath).toLowerCase();
     if (isPreviewDomainHost(hostname)) {
       res.setHeader(
         "Content-Security-Policy",
         `frame-ancestors 'self' ${PUBLIC_APP_URL} https://clintai.biz.id https://www.clintai.biz.id https://*.run.app http://localhost:* http://127.0.0.1:*`
       );
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      if (ext === ".html" || ext === ".htm") {
+        res.setHeader(
+          "Content-Security-Policy",
+          "sandbox allow-scripts allow-forms allow-modals allow-popups"
+        );
+      }
     }
 
     // Rewrite root-relative `/assets/...` or `/src/...` links in HTML so subpath `/p/<slug>/` renders cleanly
-    const ext = path.extname(fullPath).toLowerCase();
     if (ext === ".html" || ext === ".htm") {
       let html = fs.readFileSync(fullPath, "utf-8");
       html = html.replace(
@@ -907,7 +923,7 @@ function buildSystemInstruction(
     "Saat menulis kode (HTML, CSS, JavaScript, TypeScript, Python, dll.), SELALU berikan kode secara LENGKAP dari baris pertama hingga baris terakhir (full code). DILARANG KERAS memotong, menyingkat, atau mengganti bagian kode dengan komentar seperti '// ... sisa kode', '/* ... */', atau placeholder.",
     "ANALISIS MULTIMODAL: Anda mampu menganalisis gambar (visual, teks/OCR, UI, diagram, kode pada screenshot), PDF, dokumen, CSV, file kode, audio/rekaman suara, maupun video.",
     "ATURAN KERAHASIAAN NAMA SISTEM INTERNAL (WAJIB): DILARANG KERAS menyebut nama layanan, framework kualitas, protokol, atau nama fungsi internal apa pun di dalam teks jawaban maupun status berpikir—termasuk 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'DevTools MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'webSearch', 'scrapeApp', 'inspectWebViewport', 'devtoolsOpenPage', 'devtoolsInspect', 'devtoolsInteract', 'graphitiAddEpisode', 'graphitiSearch', 'antiSlopAudit', 'Page ID', atau nama penyedia suara internal. Jelaskan setiap langkah secara alami dalam bahasa Indonesia biasa.",
-    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS: Saat merancang UI, menulis teks, meninjau HTML/CSS/React, atau memeriksa kode, hindari pola generik (tanpa emoji Unicode, tanpa gradasi ungu/indigo default, tanpa badge pill pengulang H1, tanpa kartu bersarang berlapis, tanpa nama/angka fiktif seperti 'John Doe', tanpa klise pemasaran seperti 'unlock'/'empower'/'supercharge'/'revolusioner', tanpa komentar banner/narasi baris per baris, pastikan kontras WCAG >= 4.5:1, kontrol semantik native, serta tata letak responsif Desktop 1440px dan Mobile 375px tanpa komponen keluar layar). Bila perlu audit kualitas atau cek layar Desktop/Mobile pada URL, jalankan pemeriksaan otomatis sebelum menjawab.",
+    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS (HARD GATE): Saat merancang UI, menulis teks, meninjau HTML/CSS/React, atau menulis kode: (1) Lakukan Design Read singkat (ENERGY, RHYTHM, MOTION) untuk produk nyata. (2) R-02: dilarang memakai em dash (—) pada copywriting/UI dan hindari penumpukan tanda seru. (3) R-04: nol emoji Unicode, wajib gunakan ikon lucide.dev / fontawesome.com. (4) R-01/R-09/R-14/R-19: hindari gradasi ungu/indigo generik, badge kapsul pengulang judul, border-l-4 dekoratif, dan animasi pulse permanen pada elemen statis. (5) R-15/R-16: gunakan CTA spesifik tanpa klise pemasaran ('unlock', 'empower', 'supercharge', 'revolusioner') atau basa-basi chatbot. (6) R-17/R-23/R-36: dilarang mengarang angka performa, sertifikasi palsu, atau placeholder 'John Doe'. (7) R-24/R-26/R-32/R-39: pastikan kontras WCAG >= 4.5:1, focus-visible jelas, kontrol semantik native (<button>, <a>, <main>, <title>, <label>, alt). (8) R-03: tata letak responsif Desktop 1440px dan Mobile 375px tanpa overflow. (9) R-31: kode bersih tanpa komentar banner atau TODO kabur.",
     `Gaya penulisan yang dipilih: ${styleNote}`,
   ];
   if (hasTools || deepResearch) {
@@ -1190,7 +1206,7 @@ function createXkiroGraphExtractor(
 function sanitizeUiText(text: string): string {
   return text
     .replace(
-      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|\bmcp\b|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|installWorkspacePackages|runWorkspaceCommand)\b/gi,
+      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|droid\s*lab\s*mcp|droidlab|\bmcp\b|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|droidLabEmulator|installWorkspacePackages|runWorkspaceCommand)\b/gi,
       ""
     )
     .replace(/\s{2,}/g, " ")
@@ -1223,6 +1239,7 @@ const FRIENDLY_TASK_TOOL_LABELS: Record<string, string> = {
   devtoolsInspect: "Audit halaman web",
   devtoolsInteract: "Pengujian interaksi browser",
   inspectWebViewport: "Pemeriksaan tampilan desktop & mobile",
+  droidLabEmulator: "Emulator Android & perangkat mobile",
   graphitiAddEpisode: "Penyimpanan memori",
   graphitiSearch: "Pencarian memori",
   graphitiManage: "Pengelolaan memori",
@@ -1361,7 +1378,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
   if (raw.includes("UPSTREAM_IDLE_TIMEOUT") || raw.includes("TimeoutError") || raw.includes("ETIMEDOUT")) {
     return {
       status: 504,
-      message: "Model AI terlalu lama tidak merespons. Silakan coba lagi atau ganti ke Clint Core / Clint 4 Hydrogen.",
+      message: "Model AI terlalu lama tidak merespons. Silakan coba lagi atau ganti ke Gemini 3.5 Flash Lite / Gemini 4 Hydrogen.",
     };
   }
   if (raw.includes("UPSTREAM_MAX_TIMEOUT")) {
@@ -1373,7 +1390,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
   if (raw.includes("XKIRO_NO_TOOL_CALLS")) {
     return {
       status: 502,
-      message: "Model yang dipilih berhenti sebelum menjalankan langkah pengerjaan tugas. Coba lagi atau pilih Clint Core / Clint 4 Hydrogen.",
+      message: "Model yang dipilih berhenti sebelum menjalankan langkah pengerjaan tugas. Coba lagi atau pilih Gemini 3.5 Flash Lite / Gemini 4 Hydrogen.",
     };
   }
   if (
@@ -1820,6 +1837,7 @@ function selectChatTools(
 
 app.get("/api/models", async (_req, res) => {
   try {
+    void refreshXkiroModelCatalog();
     const catalog = buildMergedModelCatalog();
     res.json(catalog);
   } catch (err) {
@@ -1999,6 +2017,265 @@ app.get("/api/workspace/:taskId/files", (req, res) => {
   }
 });
 
+app.get("/api/workspace/:taskId/tree", (req, res) => {
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    if (!taskId) {
+      res.status(400).json({ error: "Task ID diperlukan." });
+      return;
+    }
+    const entries = workspaceListEntries(taskId);
+    const hasFiles = entries.some((e) => e.type === "file");
+    const projectSlug = hasFiles
+      ? findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId)
+      : findProjectSlugByTaskId(taskId) || undefined;
+    const projectUrl = projectSlug
+      ? buildRequestAwarePreviewUrl(req, projectSlug)
+      : undefined;
+    res.json({
+      taskId,
+      entries,
+      ...(projectSlug && projectUrl
+        ? {
+            projectSlug,
+            projectUrl,
+            previewPath: projectUrl,
+          }
+        : {}),
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Gagal memuat pohon file.",
+    });
+  }
+});
+
+app.post("/api/workspace/:taskId/files", (req, res) => {
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    const body = getObjectBody(req.body);
+    const relPath = typeof body.path === "string" ? body.path.trim() : "";
+    const entryType = body.type === "folder" ? "folder" : "file";
+    const content = typeof body.content === "string" ? body.content : "";
+
+    if (!taskId || !relPath) {
+      res.status(400).json({ error: "Task ID dan path wajib diisi." });
+      return;
+    }
+    if (content.length > 1024 * 1024) {
+      res.status(413).json({ error: "Ukuran file melebihi batas 1 MB." });
+      return;
+    }
+
+    if (entryType === "folder") {
+      const folder = workspaceCreateFolder(taskId, relPath);
+      res.json({ entry: folder });
+      return;
+    }
+
+    const saved = workspaceWriteFile(taskId, relPath, content);
+    const projectSlug = findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId);
+    const projectUrl = buildRequestAwarePreviewUrl(req, projectSlug);
+    res.json({
+      file: saved,
+      projectSlug,
+      projectUrl,
+      previewPath: projectUrl,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Gagal menyimpan file atau folder.",
+    });
+  }
+});
+
+app.patch("/api/workspace/:taskId/files/rename", (req, res) => {
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    const body = getObjectBody(req.body);
+    const oldPath = typeof body.oldPath === "string" ? body.oldPath.trim() : "";
+    const newPath = typeof body.newPath === "string" ? body.newPath.trim() : "";
+    if (!taskId || !oldPath || !newPath) {
+      res.status(400).json({ error: "Task ID, oldPath, dan newPath wajib diisi." });
+      return;
+    }
+    const renamed = workspaceRenameEntry(taskId, oldPath, newPath);
+    res.json(renamed);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Gagal mengganti nama.",
+    });
+  }
+});
+
+app.delete("/api/workspace/:taskId/files", (req, res) => {
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    const body = getObjectBody(req.body);
+    const relPath =
+      typeof req.query.path === "string"
+        ? req.query.path.trim()
+        : typeof body.path === "string"
+          ? body.path.trim()
+          : "";
+    if (!taskId || !relPath) {
+      res.status(400).json({ error: "Task ID dan path wajib diisi." });
+      return;
+    }
+    const result = workspaceDeleteFile(taskId, relPath);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Gagal menghapus item.",
+    });
+  }
+});
+
+app.post("/api/workspace/:taskId/terminal", async (req, res) => {
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    const body = getObjectBody(req.body);
+    const command = typeof body.command === "string" ? body.command.trim() : "";
+    if (!taskId || !command) {
+      res.status(400).json({ error: "Task ID dan perintah terminal wajib diisi." });
+      return;
+    }
+    if (command.length > 500) {
+      res.status(400).json({ error: "Perintah terlalu panjang." });
+      return;
+    }
+    const result = await runWorkspaceCommand({
+      taskId,
+      command,
+      timeoutMs: 45_000,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Perintah terminal ditolak.",
+    });
+  }
+});
+
+function stripOuterMarkdownFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n?```$/);
+  return match ? match[1] : trimmed;
+}
+
+app.post("/api/ide/inline-edit", async (req, res) => {
+  try {
+    const body = getObjectBody(req.body);
+    const filePath = typeof body.filePath === "string" ? body.filePath.trim().slice(0, 260) : "file.ts";
+    const code = typeof body.code === "string" ? body.code : "";
+    const selection = typeof body.selection === "string" ? body.selection.slice(0, 12000) : "";
+    const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+    const requestedModel = typeof body.model === "string" ? body.model.trim() : "qwen";
+
+    if (!instruction || instruction.length > 2000) {
+      res.status(400).json({ error: "Instruksi pengeditan AI tidak valid (1-2000 karakter)." });
+      return;
+    }
+    if (code.length > 80_000) {
+      res.status(413).json({ error: "Ukuran file terlalu besar untuk inline edit (maks 80KB)." });
+      return;
+    }
+
+    const xkiroKey = getXkiroApiKey();
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const hasXkiroKey = Boolean(xkiroKey);
+    if (!hasGeminiKey && !hasXkiroKey) {
+      res.status(503).json({ error: "Konfigurasi model AI belum tersedia." });
+      return;
+    }
+
+    void refreshXkiroModelCatalog();
+    const candidates = getOrderedCandidatePlan(requestedModel, "task", hasGeminiKey, hasXkiroKey);
+    const systemPrompt =
+      "Kamu adalah mesin Inline AI Code Editor presisi tinggi. Tugasmu hanya mengembalikan isi kode lengkap file yang sudah diperbarui sesuai instruksi pengguna, tanpa penjelasan, tanpa komentar pembuka/penutup, dan tanpa pembungkus markdown kecuali diperlukan oleh format asli file (misal .md). Pertahankan indentasi, tipe, dan fungsi lain yang tidak diminta diubah.";
+    const userPrompt = [
+      `File: ${filePath}`,
+      `Instruksi edit: ${instruction}`,
+      selection ? `\nBagian yang dipilih / disorot pengguna:\n${selection}` : "",
+      `\nKode lengkap saat ini:\n${code}`,
+      "\nKembalikan HANYA isi lengkap file hasil perubahan.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    let lastError = "Gagal memproses inline edit.";
+    for (const candidate of candidates) {
+      try {
+        if (candidate.backend === "gemini") {
+          const ai = getAiClient();
+          const interaction = await ai.interactions.create({
+            model: candidate.modelId,
+            system_instruction: systemPrompt,
+            input: userPrompt,
+            generation_config: {
+              thinking_level: "low",
+              max_output_tokens: 16384,
+            },
+            store: false,
+          });
+          const out = stripOuterMarkdownFence(interaction.output_text ?? "");
+          if (out) {
+            res.json({ editedCode: out, modelUsed: candidate.modelId });
+            return;
+          }
+        } else if (xkiroKey) {
+          const resp = await fetch("https://xkiro.com/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${xkiroKey}`,
+            },
+            body: JSON.stringify({
+              model: candidate.modelId,
+              messages: [
+                { role: "system", content: systemPrompt },
+                { role: "user", content: userPrompt },
+              ],
+              stream: false,
+              max_tokens: 16384,
+              enable_thinking: false,
+            }),
+            signal: AbortSignal.timeout(35_000),
+          });
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => "");
+            if (resp.status === 429 || resp.status >= 500) {
+              markModelRateLimited(candidate.modelId);
+            }
+            lastError = `Upstream ${resp.status}: ${errTxt.slice(0, 120)}`;
+            continue;
+          }
+          const json = (await resp.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const rawOut = (json?.choices?.[0]?.message?.content ?? "")
+            .replace(/<think>[\s\S]*?<\/think>/gi, "")
+            .trim();
+          const out = stripOuterMarkdownFence(rawOut);
+          if (out) {
+            clearModelCooldown(candidate.modelId);
+            res.json({ editedCode: out, modelUsed: candidate.modelId });
+            return;
+          }
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    res.status(502).json({ error: lastError });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Gagal menjalankan inline AI edit.",
+    });
+  }
+});
+
 app.get(["/preview/:taskId", "/preview/:taskId/*"], (req, res) => {
   const taskId = String(req.params.taskId || "").trim();
   const wildcard = (req.params as Record<string, string>)[0] || "";
@@ -2136,12 +2413,8 @@ app.post("/api/chat", async (req, res) => {
     return;
   }
 
-  const requestedModel = (model || "").trim() || BUILTIN_MODEL_ID;
-  const clintMeta = getClintModelMeta(requestedModel);
-  const isXkiroModel = !isBuiltinGeminiModel(requestedModel);
-  const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
-    ? requestedModel
-    : BUILTIN_MODEL_ID;
+  const requestedModel = (model || "").trim() || "gemini";
+  const resolvedProvider = resolveUnifiedProvider(requestedModel);
   const { messages: compactedHistory, olderSummary: olderHistorySummary } =
     compactChatHistory(history);
   const isMemoryEnabled = memoryEnabled !== false;
@@ -2158,22 +2431,30 @@ app.post("/api/chat", async (req, res) => {
       : undefined;
   const cleanPastChats = isMemoryEnabled ? sanitizePastChats(pastChats) : [];
 
+  void refreshXkiroModelCatalog();
   let ai: GoogleGenAI | null = null;
+  let geminiInitErr: unknown = null;
   try {
     ai = getAiClient();
   } catch (err) {
-    if (!isXkiroModel) {
-      const formatted = formatApiError(err);
+    geminiInitErr = err;
+  }
+
+  const xkiroKey = getXkiroApiKey();
+  const candidatePlan = getOrderedCandidatePlan(
+    requestedModel,
+    "chat",
+    Boolean(ai),
+    Boolean(xkiroKey)
+  );
+  if (candidatePlan.length === 0) {
+    if (resolvedProvider === "gemini" && geminiInitErr) {
+      const formatted = formatApiError(geminiInitErr);
       res.status(formatted.status).json({ error: formatted.message });
       return;
     }
-  }
-
-  const xkiroKey = isXkiroModel ? getXkiroApiKey() : null;
-  const shouldUseXkiro = Boolean(isXkiroModel && xkiroKey);
-  if (!shouldUseXkiro && !ai) {
     res.status(400).json({
-      error: "Kunci API Gemini belum tersedia. Silakan periksa panel Settings > Secrets.",
+      error: "Kunci API model belum tersedia. Silakan periksa panel Settings > Secrets.",
     });
     return;
   }
@@ -2234,17 +2515,16 @@ app.post("/api/chat", async (req, res) => {
     /\b(arsitektur|architecture|algoritma|algorithm|buktikan|prove|derivasi|integral|kalkulus|optimasi|optimize|refactor|debug|race condition|deadlock|analisis mendalam|bandingkan secara mendalam)\b/i.test(
       message || ""
     );
-  const rawThinkingLevel = deepResearch
-    ? "high"
-    : isComplexChatPrompt
-      ? "low"
-      : activeGeminiModel === BUILTIN_MODEL_ID
-        ? "minimal"
-        : "low";
-  const validThinkingLevel = resolveGeminiThinkingLevel(
-    activeGeminiModel,
-    rawThinkingLevel
-  );
+  const getChatThinkingLevelForModel = (modelId: string) => {
+    const rawLevel = deepResearch
+      ? "high"
+      : isComplexChatPrompt
+        ? "low"
+        : modelId === BUILTIN_MODEL_ID
+          ? "minimal"
+          : "low";
+    return resolveGeminiThinkingLevel(modelId, rawLevel);
+  };
   void thinkingLevel;
 
   const memoryContext = isMemoryEnabled
@@ -3222,8 +3502,12 @@ app.post("/api/chat", async (req, res) => {
     };
   };
 
-  const runXkiroLoop = async () => {
-    const supportsVision = Boolean(clintMeta?.vision ?? true);
+  const runXkiroLoop = async (targetXkiroModel: string) => {
+    if (!xkiroKey) {
+      throw new Error("XKIRO_KEY_MISSING");
+    }
+    const candidateMeta = getClintModelMeta(targetXkiroModel);
+    const supportsVision = Boolean(candidateMeta?.vision ?? true);
     const supportsReasoning = true;
     const supportsTools = true;
 
@@ -3317,7 +3601,7 @@ app.post("/api/chat", async (req, res) => {
       const splitter = new ThinkTagSplitter();
       const errFilter = new UpstreamToolErrorFilter();
       const bodyPayload: Record<string, unknown> = {
-        model: requestedModel,
+        model: targetXkiroModel,
         messages,
         stream: true,
         max_tokens: 32768,
@@ -3571,10 +3855,11 @@ app.post("/api/chat", async (req, res) => {
     }
   };
 
-  const runToolLoop = async (usePreviousId: boolean) => {
+  const runToolLoop = async (usePreviousId: boolean, activeGeminiModel: string) => {
     if (!ai) {
       throw new Error("API_KEY_MISSING");
     }
+    const validThinkingLevel = getChatThinkingLevelForModel(activeGeminiModel);
     const latestBlocks = buildUserContentBlocks(message || "", attachments);
     const singleInput =
       latestBlocks.length === 1 && latestBlocks[0].type === "text"
@@ -3865,12 +4150,12 @@ app.post("/api/chat", async (req, res) => {
   };
 
   try {
-    const runGeminiWithRetry = async () => {
+    const runGeminiWithRetry = async (targetGeminiModel: string) => {
       const maxAttempts = 2;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
           try {
-            await runToolLoop(Boolean(previousInteractionId));
+            await runToolLoop(Boolean(previousInteractionId), targetGeminiModel);
           } catch (firstErr) {
             const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
             const isAuthOrRateOrOutage =
@@ -3888,7 +4173,7 @@ app.post("/api/chat", async (req, res) => {
               !isAuthOrRateOrOutage;
 
             if (isExpiredOrInvalidPrev && !clientClosed) {
-              await runToolLoop(false);
+              await runToolLoop(false, targetGeminiModel);
             } else {
               throw firstErr;
             }
@@ -3911,18 +4196,29 @@ app.post("/api/chat", async (req, res) => {
       }
     };
 
-    if (shouldUseXkiro) {
+    for (let idx = 0; idx < candidatePlan.length && !clientClosed; idx++) {
+      const candidate = candidatePlan[idx];
       try {
-        await runXkiroLoop();
-      } catch (xkiroErr) {
-        if (!emittedAnyText && ai && !clientClosed) {
-          await runGeminiWithRetry();
+        if (candidate.backend === "xkiro") {
+          await runXkiroLoop(candidate.modelId);
         } else {
-          throw xkiroErr;
+          await runGeminiWithRetry(candidate.modelId);
         }
+        clearModelCooldown(candidate.modelId);
+        break;
+      } catch (candidateErr) {
+        if (emittedAnyText || clientClosed || idx === candidatePlan.length - 1) {
+          throw candidateErr;
+        }
+        const errText =
+          candidateErr instanceof Error ? candidateErr.message : String(candidateErr);
+        const cooldownMs = /\b429\b|rate[\s_-]*limit|quota|RESOURCE_EXHAUSTED/i.test(
+          errText
+        )
+          ? 90_000
+          : 45_000;
+        markModelRateLimited(candidate.modelId, cooldownMs);
       }
-    } else {
-      await runGeminiWithRetry();
     }
 
     let savedEpisodeId: string | null = null;
@@ -4292,6 +4588,54 @@ const TASK_TOOLS = [
   },
   {
     type: "function" as const,
+    name: "droidLabEmulator",
+    description:
+      "Control an Android emulator for Flutter/Android mobile app testing: check environment & AVDs (env_status, env_list, list_devices, system_images_list), boot/stop/reboot emulator (env_start, env_stop, reboot_emulator, adb_restart), create AVD (avd_create), install & launch APKs (install_apk, open_app, close_app, app_list), inspect UI & capture screen (screenshot, ui_dump, wait_for), drive input (tap, swipe, scroll, key, text), and read logs/shell (logcat, device_state, shell).",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: [
+            "env_status",
+            "env_start",
+            "env_stop",
+            "env_list",
+            "system_images_list",
+            "list_devices",
+            "avd_create",
+            "screenshot",
+            "ui_dump",
+            "wait_for",
+            "tap",
+            "swipe",
+            "scroll",
+            "key",
+            "text",
+            "install_apk",
+            "open_app",
+            "close_app",
+            "app_list",
+            "logcat",
+            "device_state",
+            "reboot_emulator",
+            "adb_restart",
+            "shell",
+          ],
+          description: "DroidLab Android emulator action to run.",
+        },
+        argsJson: {
+          type: "string",
+          description:
+            "Optional JSON object string with arguments for the selected action (e.g. '{\"x\":540,\"y\":1200}' or '{\"apkPath\":\"build/app/outputs/flutter-apk/app-debug.apk\"}').",
+        },
+        statusText: { type: "string" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    type: "function" as const,
     name: "submitFinalReport",
     description:
       "Submit the verified final task report after all plan steps are complete and verification has passed.",
@@ -4398,6 +4742,16 @@ function selectTaskTools(params: {
     allowed.add("executeSkill");
   }
 
+  if (
+    /\b(flutter|dart|android|apk|mobile\s*app|aplikasi\s*mobile|emulator|avd|adb|droidlab|kotlin|pubspec)\b/i.test(
+      lower
+    )
+  ) {
+    allowed.add("droidLabEmulator");
+    allowed.add("listAvailableSkills");
+    allowed.add("executeSkill");
+  }
+
   for (const chatTool of selectChatTools(text, false, params.memoryEnabled)) {
     allowed.add(chatTool.name);
   }
@@ -4418,24 +4772,26 @@ function buildAutonomousTaskInstruction(params: {
   const parts = [
     "Anda adalah **Clint AI Autonomous Agent** — Agen AI otonom modern dengan penalaran tajam, pengelolaan file proyek, instalasi paket, eksekusi command, testing, serta verifikasi hasil build terstruktur.",
     "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
-    "ATURAN BEBAS EMOJI & IKON VEKTOR (WAJIB): DILARANG KERAS memakai emoji Unicode apa pun di dalam chat, laporan akhir, maupun seluruh kode UI (HTML, JSX, TSX, CSS, JS/TS). Untuk ikon pada aplikasi web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome).",
-    "ATURAN KERAHASIAAN NAMA INTERNAL (WAJIB): Jangan pernah menyebut kata 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'antiSlopAudit', 'inspectWebViewport', atau nama fungsi tool/provider mentah di teks jawaban, status berpikir, maupun laporan akhir untuk pengguna. Jelaskan tindakan secara natural.",
-    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS: Setiap UI, website, copywriting, maupun komponen React/HTML wajib bebas pola generik (tanpa emoji Unicode, tanpa gradasi ungu default, tanpa badge pill pengulang H1, tanpa kartu bersarang berlapis, tanpa nama/angka fiktif seperti 'John Doe', tanpa klise pemasaran, kontras WCAG >= 4.5:1, kontrol semantik native, serta responsif Desktop 1440px dan Mobile 375px tanpa komponen keluar layar).",
+    "ATURAN BEBAS EMOJI & IKON VEKTOR (WAJIB): DILARANG KERAS memakai emoji Unicode apa pun di dalam chat, laporan akhir, maupun seluruh kode UI (HTML, JSX, TSX, CSS, JS/TS, Dart/Flutter). Untuk ikon pada aplikasi web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome); untuk Flutter, gunakan Material Icons / Cupertino Icons.",
+    "ATURAN KERAHASIAAN NAMA INTERNAL (WAJIB): Jangan pernah menyebut kata 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'DroidLab', 'Droid-Lab', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'antiSlopAudit', 'inspectWebViewport', 'droidLabEmulator', atau nama fungsi tool/provider mentah di teks jawaban, status berpikir, maupun laporan akhir untuk pengguna. Jelaskan tindakan secara natural.",
+    "STANDAR PENGEMBANGAN MOBILE FLUTTER & EMULATOR ANDROID: Apabila pengguna meminta aplikasi mobile / Flutter / Android / APK, terapkan panduan `flutter-skills` (arsitektur Feature-first MVVM `lib/main.dart`, `lib/bootstrap.dart`, `lib/app.dart`, `lib/core/`, `lib/data/`, `lib/services/`, `lib/routing/`, `lib/theme/`, `lib/features/`, Dart 3 sealed class + switch exhaustif, Riverpod 3 `Notifier`/`AsyncNotifier`/`StreamNotifier` tanpa `StateProvider`/`StateNotifierProvider`/`ChangeNotifierProvider`, Material 3 `ThemeExtension`, touch target >= 48dp, dan unit/widget test di `test/`). Gunakan `droidLabEmulator` (`env_status`, `env_start`, `install_apk`, `open_app`, `screenshot`, `ui_dump`) dan `runWorkspaceCommand` (`flutter`/`dart`) untuk menguji aplikasi pada emulator Android bila SDK/emulator tersedia pada host.",
+    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS (HARD GATE & PURPOSE-GATE): Sebelum membangun UI/website, tetapkan Design Read (ENERGY, RHYTHM, MOTION) untuk produk nyata. Wajib patuhi seluruh aturan berikut: R-02 dilarang memakai em dash (—) pada UI/copywriting atau penumpukan tanda seru; R-03 responsif Desktop 1440px & Mobile 375px tanpa overflow; R-04 nol emoji Unicode (pakai ikon lucide.dev / fontawesome.com); R-01/R-09/R-14/R-19 dilarang memakai gradasi ungu/indigo default, badge kapsul pengulang H1, border-l-4 dekoratif, kartu bersarang berlapis, atau animasi pulse statis; R-15/R-16 gunakan CTA spesifik tanpa klise pemasaran ('unlock', 'empower', 'supercharge', 'revolusioner'); R-17/R-18/R-23/R-36 dilarang mengarang testimoni, nama fiktif ('John Doe'), angka metrik palsu, atau klaim kepatuhan tak berdasar; R-24/R-26/R-32/R-39 kontras WCAG AA >= 4.5:1, focus-visible terlihat, serta elemen semantik native (<button>, <a>, <main>, <title>, <label>, alt); R-31 kode bersih tanpa komentar banner atau TODO kabur. Pastikan setiap elemen punya fungsi nyata (Purpose-Gate).",
     `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
-1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2–3 pertanyaan singkat dengan 2–4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna.
-2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas, Anda boleh memanggil ` + "`createTaskPlan`" + ` sekali (opsional — untuk proyek 2–4 file Anda juga boleh langsung menulis ` + "`workspaceWriteFile`" + `) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
+1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2-3 pertanyaan singkat dengan 2-4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna.
+2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas, Anda boleh memanggil ` + "`createTaskPlan`" + ` sekali (opsional; untuk proyek 2-4 file Anda juga boleh langsung menulis ` + "`workspaceWriteFile`" + `) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
 3. **Instalasi & Eksekusi Panduan Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Hanya gunakan jika pengguna menyertakan URL GitHub/GitLab/Gist/tautan atau lampiran panduan sendiri.
-4. **Penalaran Ringkas & Hemat Token**: Saat berpikir sebelum memanggil tool, tulis penalaran yang sangat singkat dan langsung ke aksi (maksimal 2–4 poin singkat, jangan bertele-tele atau mengulang rencana).
-5. **DILARANG Berhenti di Kalimat Pembuka (` + "`workspaceWriteFile`" + `)**:
+4. **Penalaran Ringkas & Hemat Token**: Saat berpikir sebelum memanggil tool, tulis penalaran yang sangat singkat dan langsung ke aksi (maksimal 2-4 poin singkat, jangan bertele-tele atau mengulang rencana).
+5. **DILARANG Berhenti di Kalimat Pembuka atau Saat Melanjutkan (` + "`workspaceWriteFile`" + `)**:
    - Jika Anda menulis kalimat pengantar seperti "Baik, saya langsung kerjakan...", batasi **maksimal 1 kalimat singkat** dan **WAJIB panggil tool (` + "`createTaskPlan`" + `, ` + "`installWorkspacePackages`" + `, atau ` + "`workspaceWriteFile`" + `) di respons yang SAMA**. JANGAN pernah mengirim teks pengantar saja lalu berhenti.
-   - Tulis **maksimal 1–2 file ` + "`workspaceWriteFile`" + ` per giliran** agar cepat tersimpan, tidak terpotong batas output, dan tidak timeout.
+   - Tulis **maksimal 1-2 file ` + "`workspaceWriteFile`" + ` per giliran** agar cepat tersimpan, tidak terpotong batas output, dan tidak timeout.
    - Tulis setiap file secara lengkap dari awal hingga akhir tanpa placeholder atau pemotongan (` + "`// ...`" + ` / ` + "`TODO`" + `). SELALU gunakan path relatif (` + "`./styles.css`" + `, ` + "`./app.js`" + `, ` + "`base: \"./\"`" + ` di Vite config) agar pratinjau termuat sempurna di subpath ${params.projectUrl}.
-   - Jika di ruang kerja sudah ada file dari langkah sebelumnya, jangan tulis ulang kecuali memang perlu diubah — lanjutkan file yang belum dibuat.
-6. **Instalasi/Pembaruan Paket & Eksekusi Command (` + "`installWorkspacePackages`" + ` / ` + "`runWorkspaceCommand`" + `)**: Gunakan ` + "`installWorkspacePackages`" + ` untuk ` + "`npm install`" + ` atau ` + "`npm update`" + ` dependensi proyek, dan jalankan perintah terminal (` + "`runWorkspaceCommand`" + ` seperti ` + "`npm install`" + `, ` + "`npm update`" + `, ` + "`npm run build`" + `, atau ` + "`tsc --noEmit`" + `) hingga seluruh build berhasil.
-7. **Verifikasi Kualitas, Build & Inspeksi Browser Desktop/Mobile (` + "`antiSlopAudit`" + ` + ` + "`inspectWebViewport`" + ` + ` + "`verifyWorkspace`" + ` + ` + "`runTestScript`" + `)**:
+   - Jika di ruang kerja sudah ada file dari langkah sebelumnya (fase lanjutan), JANGAN tulis ulang file yang sudah lengkap kecuali memang perlu diperbaiki. Periksa daftar file yang sudah ada, lalu SEGERA tulis file tersisa dengan ` + "`workspaceWriteFile`" + ` atau lanjutkan ke ` + "`verifyWorkspace`" + ` dan ` + "`submitFinalReport`" + `.
+6. **Instalasi/Pembaruan Paket & Eksekusi Command (` + "`installWorkspacePackages`" + ` / ` + "`runWorkspaceCommand`" + `)**: Gunakan ` + "`installWorkspacePackages`" + ` untuk ` + "`npm install`" + ` atau ` + "`npm update`" + ` dependensi proyek, dan jalankan perintah terminal (` + "`runWorkspaceCommand`" + ` seperti ` + "`npm install`" + `, ` + "`npm update`" + `, ` + "`npm run build`" + `, ` + "`tsc --noEmit`" + `, atau ` + "`flutter`/`dart`" + ` untuk aplikasi mobile) hingga seluruh build berhasil.
+7. **Verifikasi Kualitas, Build & Inspeksi Layar (` + "`antiSlopAudit`" + ` + ` + "`inspectWebViewport`" + ` + ` + "`droidLabEmulator`" + ` + ` + "`verifyWorkspace`" + ` + ` + "`runTestScript`" + `)**:
    - Untuk setiap website/web app atau UI yang Anda bangun (atau URL yang diberikan pengguna), WAJIB jalankan ` + "`antiSlopAudit`" + ` untuk kualitas kode/desain/WCAG, jalankan ` + "`verifyWorkspace`" + ` (kompilasi, nol emoji, HTML, ` + "`tsc --noEmit`" + `, ` + "`npm run build`" + `), DAN panggil ` + "`inspectWebViewport`" + ` pada URL pratinjau proyek (` + "`" + `${params.projectUrl}` + "`" + ` atau URL target) untuk mengecek tampilan **Desktop (1440px) DAN Mobile (375px)** di browser sungguhan.
-   - Jika ` + "`inspectWebViewport`" + ` menemukan komponen keluar layar, horizontal overflow di HP, gambar rusak, atau error konsol (walaupun desktop sudah rapi), perbaiki CSS/layout file tersebut lalu uji ulang sampai Desktop & Mobile lulus 100%.
-8. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah seluruh verifikasi build dan browser lulus, panggil ` + "`submitFinalReport`" + ` (isi ` + "`toolsUsed`" + ` dan ` + "`skillsUsed`" + ` dengan label bahasa manusia yang bersih tanpa nama tool/MCP/provider internal) dan tulis ringkasan akhir tanpa emoji. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl}.`,
+   - Untuk proyek mobile Flutter/Android, jalankan ` + "`verifyWorkspace`" + ` dan periksa kesiapan emulator dengan ` + "`droidLabEmulator`" + ` (` + "`env_status`" + `); jika SDK/emulator tersedia, jalankan build, ` + "`env_start`" + `, ` + "`install_apk`" + `, ` + "`open_app`" + `, dan ` + "`screenshot`" + `.
+   - Jika pemeriksaan menemukan komponen keluar layar, horizontal overflow, gambar rusak, atau error konsol, perbaiki layout file tersebut lalu uji ulang sampai lulus 100%.
+8. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah seluruh verifikasi build dan layar lulus, panggil ` + "`submitFinalReport`" + ` (isi ` + "`toolsUsed`" + ` dan ` + "`skillsUsed`" + ` dengan label bahasa manusia yang bersih tanpa nama tool/MCP/provider internal) dan tulis ringkasan akhir tanpa emoji. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl}.`,
     `Status Fase Saat Ini: ${params.phaseAction}.`,
     `URL Proyek Unik Sesi Ini: ${params.projectUrl}`,
     `Skill yang Sudah Terpasang:\n${params.installedSkillsSummary || "(Belum ada skill terpasang)"}`,
@@ -4513,11 +4869,8 @@ app.post("/api/task", async (req, res) => {
   }
 
   const taskId = rawTaskId.trim() || `task-${Date.now().toString(36)}`;
-  const requestedModel = (model || "").trim() || DEEP_REASONING_MODEL_ID;
-  const isXkiroModel = !isBuiltinGeminiModel(requestedModel);
-  const activeGeminiModel = isBuiltinGeminiModel(requestedModel)
-    ? requestedModel
-    : DEEP_REASONING_MODEL_ID;
+  const requestedModel = (model || "").trim() || "gemini";
+  const resolvedProvider = resolveUnifiedProvider(requestedModel);
   const { messages: compactedHistory, olderSummary: olderHistorySummary } =
     compactChatHistory(history);
   const isMemoryEnabled = memoryEnabled !== false;
@@ -4534,22 +4887,30 @@ app.post("/api/task", async (req, res) => {
       : undefined;
   const cleanPastChats = isMemoryEnabled ? sanitizePastChats(pastChats) : [];
 
+  void refreshXkiroModelCatalog();
   let ai: GoogleGenAI | null = null;
+  let geminiInitErr: unknown = null;
   try {
     ai = getAiClient();
   } catch (err) {
-    if (!isXkiroModel) {
-      const formatted = formatApiError(err);
+    geminiInitErr = err;
+  }
+
+  const xkiroKey = getXkiroApiKey();
+  const candidatePlan = getOrderedCandidatePlan(
+    requestedModel,
+    "task",
+    Boolean(ai),
+    Boolean(xkiroKey)
+  );
+  if (candidatePlan.length === 0) {
+    if (resolvedProvider === "gemini" && geminiInitErr) {
+      const formatted = formatApiError(geminiInitErr);
       res.status(formatted.status).json({ error: formatted.message });
       return;
     }
-  }
-
-  const xkiroKey = isXkiroModel ? getXkiroApiKey() : null;
-  const shouldUseXkiro = Boolean(isXkiroModel && xkiroKey);
-  if (!shouldUseXkiro && !ai) {
     res.status(400).json({
-      error: "Kunci API Gemini belum tersedia. Silakan periksa panel Settings > Secrets.",
+      error: "Kunci API model belum tersedia. Silakan periksa panel Settings > Secrets.",
     });
     return;
   }
@@ -4639,6 +5000,21 @@ app.post("/api/task", async (req, res) => {
 
   const installedSkills = listAvailableSkillsCatalog().installed;
   const initialFiles = workspaceListFiles(taskId);
+  if (initialFiles.length > 0 && phaseAction === "followup") {
+    const initialPreviewEntry =
+      initialFiles.find((f) => f.path === "index.html")?.path ||
+      initialFiles.find((f) => f.language === "html")?.path;
+    sendEvent({
+      type: "task_event",
+      event: "workspace_files",
+      taskId,
+      files: initialFiles,
+      previewEntryPath: initialPreviewEntry,
+      projectSlug,
+      projectUrl,
+      previewPath,
+    });
+  }
   const memoryContext = isMemoryEnabled
     ? graphitiMemory.buildMemoryPrompt({
         query: message || "",
@@ -6097,6 +6473,80 @@ app.post("/api/task", async (req, res) => {
         }
       }
 
+      if (call.name === "droidLabEmulator") {
+        const actId = `act-${call.id}`;
+        const action = String(parsedArgs.action || "env_status").trim();
+        const label =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? sanitizeUiText(parsedArgs.statusText.trim())
+            : `Emulator Android (${action.replace(/_/g, " ")})`;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "devtools",
+            label,
+            detail: "Memeriksa perangkat Android...",
+            status: "running",
+          },
+        });
+        try {
+          let extraArgs: Record<string, unknown> = {};
+          if (typeof parsedArgs.argsJson === "string" && parsedArgs.argsJson.trim()) {
+            const parsed = JSON.parse(parsedArgs.argsJson);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              extraArgs = parsed as Record<string, unknown>;
+            }
+          }
+          const dRes = await droidLabMcp.callTool(action, extraArgs);
+          const firstImg = dRes.images[0];
+          const screenshot =
+            firstImg && firstImg.mimeType.startsWith("image/")
+              ? `data:${firstImg.mimeType};base64,${firstImg.data}`
+              : undefined;
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "devtools",
+              label,
+              detail: dRes.isError ? "SDK Android tidak tersedia" : "Selesai",
+              status: dRes.isError ? "error" : "done",
+              screenshot,
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({
+              ok: !dRes.isError,
+              diagnostics: dRes.diagnostics,
+              hasScreenshot: Boolean(screenshot),
+              output: dRes.text,
+            }),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "devtools",
+              label,
+              detail: msg,
+              status: "error",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ error: msg }),
+          };
+        }
+      }
+
       if (call.name === "graphitiAddEpisode") {
         try {
           const gRes = await graphitiMemory.addEpisode({
@@ -6206,8 +6656,14 @@ app.post("/api/task", async (req, res) => {
     phaseAction === "revise" ||
     phaseAction === "followup";
   const promptWantsBuild = wantsTaskBuildDeliverable(taskToolHintText);
+  const isContinuationRequest =
+    phaseAction === "followup" &&
+    /\b(lanjutkan|continue|resume|terhenti|belum selesai|selesaikan)\b/i.test(
+      message || ""
+    );
   const promptIsPureResearch =
     !promptWantsBuild &&
+    !isContinuationRequest &&
     /\b(riset|search|research|audit|analisis)\b/i.test(message || "");
   const expectsDeliverableFiles =
     isTaskExecutionPhase &&
@@ -6215,6 +6671,7 @@ app.post("/api/task", async (req, res) => {
     (phaseAction === "clarify_answer" ||
       phaseAction === "approve" ||
       phaseAction === "revise" ||
+      isContinuationRequest ||
       promptWantsBuild);
 
   const hasMadeTaskProgress = () =>
@@ -6301,7 +6758,7 @@ app.post("/api/task", async (req, res) => {
     resumeFromPartial = false
   ) => {
     if (!ai) throw new Error("API_KEY_MISSING");
-    const targetModel = modelOverride || activeGeminiModel;
+    const targetModel = modelOverride || DEEP_REASONING_MODEL_ID;
 
     const latestFilesNow = resumeFromPartial ? workspaceListFiles(taskId) : initialFiles;
     const effectiveSystemInstruction = resumeFromPartial
@@ -6524,18 +6981,21 @@ app.post("/api/task", async (req, res) => {
           isTaskExecutionPhase &&
           !pausedForUserInput &&
           !finalReportSubmitted &&
-          currentFilesCount === 0 &&
+          (currentFilesCount === 0 || (isContinuationRequest && !workspaceModifiedThisTurn)) &&
           projectBuildNudges < 2 &&
           hop < maxTaskHops &&
-          (expectsDeliverableFiles || isPrematureIntro)
+          (expectsDeliverableFiles || isPrematureIntro || isContinuationRequest)
         ) {
           projectBuildNudges++;
           if (interactionId) chainPrevId = interactionId;
           if (finalTaskText.length > 0 && !finalTaskText.endsWith("\n")) {
             needsParagraphBreak = true;
           }
+          const existingList = workspaceListFiles(taskId).map((f) => f.path);
           currentInput =
-            "Jangan ulangi kalimat pembuka atau berhenti. Segera tulis file proyek pertama (maksimal 1-2 file per giliran) menggunakan `workspaceWriteFile`, lalu `verifyWorkspace`, dan `submitFinalReport`.";
+            existingList.length > 0
+              ? `File berikut sudah tersimpan di ruang kerja: ${existingList.join(", ")}. Jangan berhenti di teks pengantar: SEGERA panggil tool sekarang — tulis file yang belum selesai menggunakan \`workspaceWriteFile\` (maksimal 1-2 file per giliran) atau jika seluruh file sudah lengkap, jalankan \`verifyWorkspace\` dan \`submitFinalReport\`.`
+              : "Jangan ulangi kalimat pembuka atau berhenti. Segera tulis file proyek pertama (maksimal 1-2 file per giliran) menggunakan `workspaceWriteFile`, lalu `verifyWorkspace`, dan `submitFinalReport`.";
           continue;
         }
 
@@ -6614,8 +7074,9 @@ app.post("/api/task", async (req, res) => {
     }
   };
 
-  const runXkiroTaskLoop = async () => {
-    const taskModelMeta = getClintModelMeta(requestedModel);
+  const runXkiroTaskLoop = async (targetXkiroModel: string) => {
+    if (!xkiroKey) throw new Error("XKIRO_KEY_MISSING");
+    const taskModelMeta = getClintModelMeta(targetXkiroModel);
     const supportsVision = Boolean(taskModelMeta?.vision ?? true);
     const buildTaskUserContent = async (
       text: string,
@@ -6687,7 +7148,7 @@ app.post("/api/task", async (req, res) => {
     let toolErrorRetries = 0;
     let timeoutRetries = 0;
     let truncationRetries = 0;
-    let forceToolChoice = false;
+    let forceToolChoice = isContinuationRequest;
     let supportsRequiredToolChoice = true;
     let needsParagraphBreak = false;
 
@@ -6743,7 +7204,7 @@ app.post("/api/task", async (req, res) => {
             Authorization: `Bearer ${xkiroKey}`,
           },
           body: JSON.stringify({
-            model: requestedModel,
+            model: targetXkiroModel,
             messages,
             stream: true,
             max_tokens: 16384,
@@ -7027,7 +7488,7 @@ app.post("/api/task", async (req, res) => {
           throw new Error("XKIRO_TOOL_VALIDATION_FALLBACK");
         }
         throw new Error(
-          "Pemanggilan tool gagal diproses oleh penyedia model. Silakan coba ulangi atau pilih model Clint Core / Clint 4 Hydrogen."
+          "Pemanggilan tool gagal diproses oleh penyedia model."
         );
       }
 
@@ -7057,7 +7518,8 @@ app.post("/api/task", async (req, res) => {
       }
 
       if (calls.length === 0) {
-        const currentFilesCount = workspaceListFiles(taskId).length;
+        const currentFilesList = workspaceListFiles(taskId);
+        const currentFilesCount = currentFilesList.length;
         const isPrematureIntro =
           looksLikePrematureTaskIntro(hopAssistantText) ||
           (currentFilesCount === 0 && looksLikePrematureTaskIntro(finalTaskText));
@@ -7065,11 +7527,11 @@ app.post("/api/task", async (req, res) => {
           isTaskExecutionPhase &&
           !pausedForUserInput &&
           !finalReportSubmitted &&
-          currentFilesCount === 0 &&
-          (expectsDeliverableFiles || isPrematureIntro);
+          ((currentFilesCount === 0 && (expectsDeliverableFiles || isPrematureIntro)) ||
+            (isContinuationRequest && !workspaceModifiedThisTurn));
 
         if (shouldHaveCalledTool) {
-          if (recoveryRetries < 1 && hop < maxTaskHops) {
+          if (recoveryRetries < 2 && hop < maxTaskHops) {
             recoveryRetries++;
             if (hopAssistantText.trim()) {
               messages.push({ role: "assistant", content: hopAssistantText.trim() });
@@ -7080,12 +7542,16 @@ app.post("/api/task", async (req, res) => {
             messages.push({
               role: "user",
               content:
-                "Jangan ulangi kalimat pembuka atau berhenti. Langsung panggil tool sekarang (`workspaceWriteFile` maksimal 1-2 file per giliran, lalu `verifyWorkspace`, lalu `submitFinalReport`).",
+                currentFilesCount > 0
+                  ? `File tersimpan di ruang kerja: ${currentFilesList.map((f) => f.path).join(", ")}. Jangan berhenti di teks pengantar: SEGERA panggil tool sekarang — tulis sisa file menggunakan \`workspaceWriteFile\` (maksimal 1-2 file per giliran) atau jika semua file sudah selesai, panggil \`verifyWorkspace\` lalu \`submitFinalReport\`.`
+                  : "Jangan ulangi kalimat pembuka atau berhenti. Langsung panggil tool sekarang (`workspaceWriteFile` maksimal 1-2 file per giliran, lalu `verifyWorkspace`, lalu `submitFinalReport`).",
             });
             forceToolChoice = true;
             continue;
           }
-          throw new Error("XKIRO_NO_TOOL_CALLS");
+          if (currentFilesCount === 0) {
+            throw new Error("XKIRO_NO_TOOL_CALLS");
+          }
         }
 
         if (
@@ -7093,7 +7559,7 @@ app.post("/api/task", async (req, res) => {
           !pausedForUserInput &&
           workspaceModifiedThisTurn &&
           !finalReportSubmitted &&
-          recoveryRetries < 1 &&
+          recoveryRetries < 2 &&
           hop < maxTaskHops
         ) {
           recoveryRetries++;
@@ -7121,71 +7587,82 @@ app.post("/api/task", async (req, res) => {
   };
 
   try {
-    if (shouldUseXkiro) {
-      try {
-        await runXkiroTaskLoop();
-      } catch (xkiroErr) {
-        const canFallbackToGemini = Boolean(
-          ai && !clientClosed && !finalReportSubmitted && !pausedForUserInput
+    for (let idx = 0; idx < candidatePlan.length && !clientClosed; idx++) {
+      const candidate = candidatePlan[idx];
+      const resumePartial =
+        idx > 0 &&
+        Boolean(
+          finalTaskText.trim().length > 0 ||
+            workspaceModifiedThisTurn ||
+            hasMadeTaskProgress()
         );
-        if (canFallbackToGemini) {
-          const resumePartial = Boolean(
-            finalTaskText.trim().length > 0 || workspaceModifiedThisTurn || hasMadeTaskProgress()
-          );
+
+      try {
+        if (candidate.backend === "xkiro") {
+          await runXkiroTaskLoop(candidate.modelId);
+        } else {
           try {
             await runGeminiTaskLoop(
-              Boolean(previousInteractionId) && !resumePartial,
-              undefined,
+              Boolean(previousInteractionId) && !resumePartial && idx === 0,
+              candidate.modelId,
               resumePartial
             );
-          } catch {
-            await runGeminiTaskLoop(false, BUILTIN_MODEL_ID, resumePartial);
+          } catch (firstErr) {
+            const msg =
+              firstErr instanceof Error ? firstErr.message : String(firstErr);
+            const isAuthOrRateOrOutage =
+              msg.includes("401") ||
+              msg.includes("403") ||
+              msg.includes("429") ||
+              msg.includes("503") ||
+              msg.includes("API_KEY_INVALID") ||
+              msg.includes("PERMISSION_DENIED") ||
+              msg.includes("RESOURCE_EXHAUSTED") ||
+              msg.includes("UNAVAILABLE");
+            const isExpiredPrev =
+              !emittedAnyTextOrUi &&
+              Boolean(previousInteractionId) &&
+              idx === 0 &&
+              !isAuthOrRateOrOutage;
+            if (isExpiredPrev && !clientClosed) {
+              await runGeminiTaskLoop(false, candidate.modelId, resumePartial);
+            } else {
+              throw firstErr;
+            }
           }
-        } else {
-          throw xkiroErr;
         }
-      }
-    } else {
-      try {
-        await runGeminiTaskLoop(Boolean(previousInteractionId));
-      } catch (firstErr) {
-        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-        const isAuthOrRateOrOutage =
-          msg.includes("401") ||
-          msg.includes("403") ||
-          msg.includes("429") ||
-          msg.includes("503") ||
-          msg.includes("API_KEY_INVALID") ||
-          msg.includes("PERMISSION_DENIED") ||
-          msg.includes("RESOURCE_EXHAUSTED") ||
-          msg.includes("UNAVAILABLE");
-        const isExpiredPrev =
-          !emittedAnyTextOrUi &&
-          Boolean(previousInteractionId) &&
-          !isAuthOrRateOrOutage;
-        const isOverloadedDeepModel =
-          !finalReportSubmitted &&
-          !pausedForUserInput &&
-          activeGeminiModel !== BUILTIN_MODEL_ID &&
-          (msg.includes("503") ||
-            msg.includes("high demand") ||
-            msg.includes("UNAVAILABLE") ||
-            msg.includes("429"));
-        if (isExpiredPrev && !clientClosed) {
-          await runGeminiTaskLoop(false);
-        } else if (isOverloadedDeepModel && !clientClosed) {
-          const resumePartial = Boolean(
-            finalTaskText.trim().length > 0 || workspaceModifiedThisTurn
-          );
-          await runGeminiTaskLoop(false, BUILTIN_MODEL_ID, resumePartial);
-        } else {
-          throw firstErr;
+        clearModelCooldown(candidate.modelId);
+        break;
+      } catch (candidateErr) {
+        if (
+          clientClosed ||
+          finalReportSubmitted ||
+          pausedForUserInput ||
+          idx === candidatePlan.length - 1
+        ) {
+          throw candidateErr;
         }
+        const errText =
+          candidateErr instanceof Error
+            ? candidateErr.message
+            : String(candidateErr);
+        const cooldownMs = /\b429\b|rate[\s_-]*limit|quota|RESOURCE_EXHAUSTED/i.test(
+          errText
+        )
+          ? 90_000
+          : 45_000;
+        markModelRateLimited(candidate.modelId, cooldownMs);
       }
     }
 
-    if (!pausedForUserInput && !finalReportSubmitted && workspaceModifiedThisTurn && !clientClosed) {
-      const latestFiles = workspaceListFiles(taskId);
+    const latestFilesAfterLoop = workspaceListFiles(taskId);
+    if (
+      !pausedForUserInput &&
+      !finalReportSubmitted &&
+      !clientClosed &&
+      (workspaceModifiedThisTurn || (isContinuationRequest && latestFilesAfterLoop.length > 0))
+    ) {
+      const latestFiles = latestFilesAfterLoop;
       if (latestFiles.length > 0) {
         if (!lastVerificationPassed) {
           const autoCheck = await verifyWorkspace(taskId);

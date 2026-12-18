@@ -1,17 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { AudioLines } from "lucide-react";
+import { AudioLines, Code2, PanelRightOpen } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faBars,
-  faCode,
-  faPenNib,
-  faCompass,
-  faLightbulb,
   faCloudArrowUp,
   faGlobe,
   faFlask,
   faMagnifyingGlassChart,
-  faScrewdriverWrench,
 } from "@fortawesome/free-solid-svg-icons";
 import {
   ArtifactItem,
@@ -50,6 +45,8 @@ import { SettingsModal } from "./components/SettingsModal";
 import { LiveCallModal } from "./components/LiveCallModal";
 import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
 import { LandingPage } from "./components/LandingPage";
+import { AgentIdePanel } from "./components/ide/AgentIdePanel";
+import type { AgentWorkflowPhase } from "./machines/ideMachine";
 import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
 import { resolveProjectLiveUrl } from "./utils/domains";
 
@@ -64,10 +61,24 @@ const TEXT_EXTENSIONS = new Set([
 
 const INITIAL_MODELS: ModelOption[] = [
   {
-    id: "gemini-3.5-flash-lite",
-    label: "Clint Core",
+    id: "qwen",
+    label: "Qwen",
+    provider: "xkiro",
+    ownedBy: "qwen",
+    vision: true,
+    tools: true,
+    reasoning: true,
+    webSearch: true,
+    featured: true,
+    requiresKey: false,
+    available: true,
+    description: "Qwen melalui xKiro dengan rotasi otomatis saat limit",
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
     provider: "built-in",
-    ownedBy: "core",
+    ownedBy: "google",
     vision: true,
     tools: true,
     reasoning: true,
@@ -75,95 +86,11 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
-    description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
+    description: "Gemini 4 Hydrogen via Gemini API dengan failover otomatis",
   },
   {
-    id: "gemini-4-hydrogen",
-    label: "Clint 4 Hydrogen",
-    provider: "built-in",
-    ownedBy: "core",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
-  },
-  {
-    id: "qwen/qwen3.8-max:free",
-    label: "Clint 3.8 Max",
-    provider: "xkiro",
-    ownedBy: "qwen",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Penalaran kompleks, visi, dan analisis mendalam",
-  },
-  {
-    id: "qwen/qwen3.7-max:free",
-    label: "Clint 3.7 Soul",
-    provider: "xkiro",
-    ownedBy: "qwen",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Penulisan reflektif, logika kuat, dan sintesis terstruktur",
-  },
-  {
-    id: "qwen/qwen3.7-plus:free",
-    label: "Clint 3.7 Chart",
-    provider: "xkiro",
-    ownedBy: "qwen",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Analisis data, diagram, dokumen visual, dan tabel",
-  },
-  {
-    id: "qwen/qwen3.7-flash:free",
-    label: "Clint 3.6 Flash",
-    provider: "xkiro",
-    ownedBy: "qwen",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Respons cepat dengan dukungan multimodal dan tool",
-  },
-  {
-    id: "qwen/qwen3-coder-plus:free",
-    label: "Clint 3 Coder",
-    provider: "xkiro",
-    ownedBy: "qwen",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Spesialis pemrograman penuh, arsitektur, dan debugging",
-  },
-  {
-    id: "meta/muse-ember-1.1:free",
-    label: "Clint 1.1 Omni",
+    id: "meta",
+    label: "Meta",
     provider: "xkiro",
     ownedBy: "meta",
     vision: true,
@@ -173,7 +100,7 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
-    description: "Model serbaguna konteks panjang dan reasoning aktif",
+    description: "Model Meta melalui xKiro dengan failover otomatis",
   },
 ];
 
@@ -285,33 +212,6 @@ async function readAttachmentFile(file: File): Promise<AttachmentItem | null> {
   };
 }
 
-const CHAT_STARTER_PROMPTS = [
-  {
-    icon: faCode,
-    label: "Buat kode",
-    prompt:
-      "Buatkan contoh komponen React untuk sistem pencarian real-time dengan debounce dan penyorotan kata kunci.",
-  },
-  {
-    icon: faPenNib,
-    label: "Rapikan tulisan",
-    prompt:
-      "Bantu saya menulis ulang email tindak lanjut klien yang sopan, ringkas, dan persuasif dalam Bahasa Indonesia.",
-  },
-  {
-    icon: faCompass,
-    label: "Brainstorming ide",
-    prompt:
-      "Bantu saya brainstorming 5 konsep fitur unggulan untuk aplikasi manajemen keuangan pribadi modern.",
-  },
-  {
-    icon: faLightbulb,
-    label: "Jelaskan konsep",
-    prompt:
-      "Jelaskan cara kerja Server-Sent Events (SSE) dibanding WebSocket dengan analogi sederhana dan tabel perbandingan.",
-  },
-];
-
 const TASK_STARTER_PROMPTS = [
   {
     icon: faGlobe,
@@ -330,12 +230,6 @@ const TASK_STARTER_PROMPTS = [
     label: "Kode & unit test",
     prompt:
       "Bangun modul TypeScript lengkap untuk rate limiter token-bucket dengan dukungan burst dan reset, tulis skrip pengujian otomatisnya, jalankan tes, dan verifikasi hasilnya.",
-  },
-  {
-    icon: faScrewdriverWrench,
-    label: "Audit & debug situs",
-    prompt:
-      "Buka dan audit struktur halaman, log konsol, performa, serta aksesibilitas dari https://example.com lalu susun laporan temuan dan rekomendasi perbaikannya.",
   },
 ];
 
@@ -533,10 +427,21 @@ export default function App() {
     loadConversations()
   );
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [draftMode, setDraftMode] = useState<WorkspaceMode>("chat");
+  const [draftTaskId, setDraftTaskId] = useState<string>(() => makeId());
+  const [draftMode, setDraftMode] = useState<WorkspaceMode>("task");
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : true
   );
+  const [isIdeOpen, setIsIdeOpen] = useState<boolean>(true);
+  const [ideSyncSignal, setIdeSyncSignal] = useState<number>(0);
+  const [ideFileOpenRequest, setIdeFileOpenRequest] = useState<{
+    path: string;
+    seq: number;
+  } | null>(null);
+  const [idePreviewOpenRequest, setIdePreviewOpenRequest] = useState<{
+    entryPath?: string;
+    seq: number;
+  } | null>(null);
   const [composerValue, setComposerValue] = useState("");
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [deepResearch, setDeepResearch] = useState(false);
@@ -570,7 +475,7 @@ export default function App() {
 
   const activeConversation =
     conversations.find((c) => c.id === activeId) || null;
-  const activeMode: WorkspaceMode = activeConversation?.mode || draftMode;
+  const activeMode: WorkspaceMode = "task";
   const isCurrentGenerating = Boolean(activeId && streamingConvIds[activeId]);
   const anyGenerating = Object.keys(streamingConvIds).length > 0;
 
@@ -777,17 +682,18 @@ export default function App() {
     }
   }, []);
 
-  const handleChangeMode = (nextMode: WorkspaceMode) => {
-    setDraftMode(nextMode);
+  const handleChangeMode = (_nextMode: WorkspaceMode) => {
+    setDraftMode("task");
     if (activeId) {
       setConversations((prev) =>
-        prev.map((c) => (c.id === activeId ? { ...c, mode: nextMode } : c))
+        prev.map((c) => (c.id === activeId ? { ...c, mode: "task" } : c))
       );
     }
   };
 
   const handleNewChat = () => {
     setActiveId(null);
+    setDraftTaskId(makeId());
     setActiveArtifact(null);
     setComposerValue("");
     setAttachments([]);
@@ -796,10 +702,7 @@ export default function App() {
   const handleSelectConversation = (id: string) => {
     setActiveId(id);
     setActiveArtifact(null);
-    const found = conversations.find((c) => c.id === id);
-    if (found?.mode) {
-      setDraftMode(found.mode);
-    }
+    setDraftMode("task");
   };
 
   const handleDeleteConversation = (id: string) => {
@@ -1261,6 +1164,7 @@ export default function App() {
                   projectUrl: pUrl || prev.projectUrl,
                   previewPath: pPath || prev.previewPath,
                 }));
+                setIdeSyncSignal((n) => n + 1);
               } else if (payload.event === "verification" && payload.verification) {
                 const ver = payload.verification;
                 updateTaskData((prev) => ({
@@ -1519,7 +1423,7 @@ export default function App() {
       return;
     }
 
-    const effectiveMode = explicitMode || activeMode;
+    const effectiveMode: WorkspaceMode = explicitMode === "task" || !explicitMode ? "task" : "task";
     const now = Date.now();
     const userMsg: ChatMessage = {
       id: makeId(),
@@ -1530,7 +1434,7 @@ export default function App() {
     };
 
     const isNewConv = !activeId;
-    let targetConvId = activeId || makeId();
+    let targetConvId = activeId || draftTaskId;
 
     const assistantMsgId = makeId();
     const assistantPlaceholder: ChatMessage = {
@@ -1769,6 +1673,11 @@ export default function App() {
     taskId: string,
     file: WorkspaceFileInfo
   ) => {
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      setIsIdeOpen(true);
+      setIdeFileOpenRequest({ path: file.path, seq: Date.now() });
+      return;
+    }
     try {
       const res = await fetch(
         `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(file.path)}`
@@ -1810,6 +1719,11 @@ export default function App() {
     taskId: string,
     entryPath: string
   ) => {
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      setIsIdeOpen(true);
+      setIdePreviewOpenRequest({ entryPath, seq: Date.now() });
+      return;
+    }
     let code = "";
     let serverSlug: string | undefined;
     let serverProjectUrl: string | undefined;
@@ -1906,7 +1820,7 @@ export default function App() {
     await streamAssistantTurn({
       convId: activeConversation.id,
       conversationTitle: activeConversation.title,
-      mode: activeConversation.mode || "chat",
+      mode: "task",
       taskId: activeConversation.id,
       phaseAction: idx <= 1 ? "start" : "followup",
       existingPlan,
@@ -1926,7 +1840,7 @@ export default function App() {
     const idx = activeConversation.messages.findIndex(
       (m) => m.id === assistantMessageId
     );
-    if (idx <= 0) return;
+    if (idx < 0) return;
     const targetMsg = activeConversation.messages[idx];
     if (!targetMsg || !targetMsg.taskData) return;
 
@@ -1934,6 +1848,18 @@ export default function App() {
     const existingPlan =
       targetMsg.taskData.plan ||
       [...priorHistory].reverse().find((m) => m.taskData?.plan)?.taskData?.plan;
+    const savedFiles = targetMsg.taskData.workspaceFiles || [];
+    const savedFilesNote =
+      savedFiles.length > 0
+        ? ` File yang sudah tersimpan di ruang kerja: ${savedFiles.map((f) => f.path).join(", ")}.`
+        : "";
+    const pendingSteps = (existingPlan?.steps || [])
+      .filter((s) => s.status !== "completed" && s.status !== "skipped")
+      .map((s) => s.title);
+    const pendingStepsNote =
+      pendingSteps.length > 0
+        ? ` Langkah tersisa: ${pendingSteps.join("; ")}.`
+        : "";
     const turnModel = preferencesRef.current.selectedModel;
 
     setConversations((prev) =>
@@ -1972,8 +1898,7 @@ export default function App() {
       taskId: targetMsg.taskData.taskId || activeConversation.id,
       phaseAction: "followup",
       existingPlan,
-      userText:
-        "Lanjutkan pengerjaan tugas yang terhenti dari progres terakhir tanpa mengulang kalimat pembuka atau file yang sudah tersimpan di ruang kerja.",
+      userText: `Lanjutkan pengerjaan tugas yang terhenti dari progres terakhir tanpa mengulang kalimat pembuka.${savedFilesNote}${pendingStepsNote} Segera tulis sisa file yang belum dibuat menggunakan workspaceWriteFile, lalu jalankan verifyWorkspace dan submitFinalReport.`,
       userAttachments: [],
       priorHistory,
       assistantMsgId: assistantMessageId,
@@ -2009,14 +1934,10 @@ export default function App() {
       thought: "",
       createdAt: Date.now() + 1,
       isStreaming: true,
-      ...(activeConversation.mode === "task"
-        ? {
-            taskData: {
-              taskId: activeConversation.id,
-              phase: "analyzing" as const,
-            },
-          }
-        : {}),
+      taskData: {
+        taskId: activeConversation.id,
+        phase: "analyzing" as const,
+      },
     };
 
     setConversations((prev) =>
@@ -2034,7 +1955,7 @@ export default function App() {
     await streamAssistantTurn({
       convId: activeConversation.id,
       conversationTitle: activeConversation.title,
-      mode: activeConversation.mode || "chat",
+      mode: "task",
       taskId: activeConversation.id,
       phaseAction: idx === 0 ? "start" : "followup",
       userText: newContent,
@@ -2140,7 +2061,7 @@ export default function App() {
         const newConv: Conversation = {
           id: newId,
           title: initialTitle,
-          mode: "chat",
+          mode: "task",
           messages: callMessages,
           createdAt: now,
           updatedAt: now,
@@ -2149,7 +2070,7 @@ export default function App() {
         };
         setConversations((prev) => [newConv, ...prev]);
         setActiveId(newId);
-        setDraftMode("chat");
+        setDraftMode("task");
         void generateAutoTitle(
           newId,
           firstUser.text,
@@ -2163,8 +2084,7 @@ export default function App() {
 
   const isEmptyState =
     !activeConversation || activeConversation.messages.length === 0;
-  const starterPrompts =
-    activeMode === "task" ? TASK_STARTER_PROMPTS : CHAT_STARTER_PROMPTS;
+  const starterPrompts = TASK_STARTER_PROMPTS;
 
   const pendingTaskOverlay = (() => {
     if (!activeConversation || isCurrentGenerating) return null;
@@ -2184,12 +2104,17 @@ export default function App() {
   const handleEnterWorkspace = (options?: {
     mode?: WorkspaceMode;
     initialPrompt?: string;
+    selectedModel?: string;
     openCall?: boolean;
     openSettings?: boolean;
   }) => {
-    const targetMode = options?.mode || draftMode;
-    if (options?.mode) {
-      setDraftMode(options.mode);
+    const targetMode: WorkspaceMode = "task";
+    setDraftMode(targetMode);
+    if (options?.selectedModel) {
+      setPreferences((prev) => ({
+        ...prev,
+        selectedModel: options.selectedModel!,
+      }));
     }
     if (options?.initialPrompt?.trim()) {
       setActiveId(null);
@@ -2238,6 +2163,25 @@ export default function App() {
     );
   }
 
+  const ideTaskId = activeConversation?.id || draftTaskId;
+  const latestIdePhase: AgentWorkflowPhase = (() => {
+    if (!activeConversation) return "idle";
+    for (let i = activeConversation.messages.length - 1; i >= 0; i--) {
+      const p = activeConversation.messages[i]?.taskData?.phase;
+      if (p) {
+        if (p === "rejected") return "error";
+        return p;
+      }
+    }
+    return isCurrentGenerating ? "analyzing" : "idle";
+  })();
+  const idePreviewMeta = findKnownProjectMeta(ideTaskId);
+  const idePreviewUrlHint = resolveProjectLiveUrl({
+    projectSlug: idePreviewMeta.projectSlug,
+    projectUrl: idePreviewMeta.projectUrl,
+    previewPath: idePreviewMeta.previewPath,
+  });
+
   return (
     <div
       className="app-viewport-shell flex bg-[var(--claude-bg)] text-[var(--claude-text)]"
@@ -2272,7 +2216,13 @@ export default function App() {
       />
 
       <div className="flex-1 flex min-w-0 max-w-full h-full relative overflow-hidden">
-        <main className="flex-1 flex flex-col min-w-0 max-w-full min-h-0 h-full relative overflow-hidden">
+        <main
+          className={`flex flex-col min-w-0 max-w-full min-h-0 h-full relative overflow-hidden ${
+            isIdeOpen && !activeArtifact
+              ? "flex-1 lg:flex-none lg:w-[44%] xl:w-[43%] shrink-0"
+              : "flex-1"
+          }`}
+        >
           <header className="flex items-center justify-between gap-3 px-3 sm:px-4 py-2.5 sm:py-3 shrink-0 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
@@ -2296,6 +2246,23 @@ export default function App() {
                   Tutup Artefak
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setIsIdeOpen((v) => !v)}
+                className={`hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-full border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                  isIdeOpen
+                    ? "bg-[var(--claude-accent)]/12 border-[var(--claude-accent)]/35 text-[var(--claude-accent)]"
+                    : "bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
+                }`}
+                title={isIdeOpen ? "Sembunyikan Agent IDE" : "Buka Agent IDE"}
+              >
+                {isIdeOpen ? (
+                  <Code2 className="w-3.5 h-3.5" />
+                ) : (
+                  <PanelRightOpen className="w-3.5 h-3.5" />
+                )}
+                <span>Agent IDE</span>
+              </button>
               <button
                 type="button"
                 onClick={handleOpenCall}
@@ -2414,9 +2381,7 @@ export default function App() {
                     }
                     onStop={handleStop}
                     isGenerating={isCurrentGenerating}
-                    placeholder={
-                      activeMode === "task" ? "Mode Tugas" : "Mode Obrolan"
-                    }
+                    placeholder="Mode Kerja"
                   />
                   <p className="composer-disclaimer text-center text-[10.5px] sm:text-[11px] leading-snug text-[var(--claude-text-muted)] mt-2 px-1 w-full max-w-full break-words text-balance">
                     Clint AI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
@@ -2436,12 +2401,28 @@ export default function App() {
           )}
         </main>
 
-        {activeArtifact && (
+        {activeArtifact ? (
           <ArtifactPanel
             key={activeArtifact.id}
             artifact={activeArtifact}
             onClose={() => setActiveArtifact(null)}
           />
+        ) : (
+          isIdeOpen && (
+            <div className="hidden lg:flex flex-1 min-w-0 h-full">
+              <AgentIdePanel
+                taskId={ideTaskId}
+                theme={preferences.theme}
+                selectedModel={preferences.selectedModel}
+                workflowPhase={latestIdePhase}
+                syncSignal={ideSyncSignal}
+                previewUrlHint={idePreviewUrlHint || undefined}
+                requestedFileOpen={ideFileOpenRequest}
+                requestedPreviewOpen={idePreviewOpenRequest}
+                onClose={() => setIsIdeOpen(false)}
+              />
+            </div>
+          )
         )}
       </div>
 

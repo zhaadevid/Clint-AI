@@ -176,7 +176,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
               sandbox={
                 isCrossOriginUrl(safePreviewUrl)
                   ? "allow-scripts allow-forms allow-same-origin allow-popups"
-                  : "allow-scripts allow-forms allow-same-origin allow-modals allow-popups"
+                  : "allow-scripts allow-forms allow-modals allow-popups"
               }
               src={safePreviewUrl}
               className="w-full h-full bg-white border-0"

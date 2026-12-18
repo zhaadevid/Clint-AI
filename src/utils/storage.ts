@@ -21,7 +21,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   userName: "Pengguna",
   defaultThinkingLevel: "minimal",
   defaultStyle: "normal",
-  selectedModel: "gemini-3.5-flash-lite",
+  selectedModel: "gemini",
   memoryEnabled: true,
   memoryGroupId: "",
   callVoiceId: "gadis",
@@ -42,6 +42,7 @@ export function loadConversations(): Conversation[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.map((conv: Conversation) => ({
       ...conv,
+      mode: "task",
       messages: Array.isArray(conv.messages)
         ? conv.messages.map((m) => ({
             ...m,
@@ -117,6 +118,14 @@ export function loadPreferences(): UserPreferences {
     const parsed = raw ? (JSON.parse(raw) as Partial<UserPreferences>) : {};
     const merged: UserPreferences = { ...DEFAULT_PREFERENCES, ...parsed };
     merged.callVoiceProvider = "voxcpm";
+    const lowerModel = String(merged.selectedModel || "").toLowerCase();
+    if (lowerModel.includes("meta") || lowerModel.includes("muse") || lowerModel.includes("llama")) {
+      merged.selectedModel = "meta";
+    } else if (lowerModel.includes("qwen")) {
+      merged.selectedModel = "qwen";
+    } else {
+      merged.selectedModel = "gemini";
+    }
     if (typeof merged.memoryEnabled !== "boolean") {
       merged.memoryEnabled = true;
     }

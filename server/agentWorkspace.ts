@@ -4,6 +4,7 @@ import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import * as esbuild from "esbuild";
+import { runAntiSlopAudit } from "./antiSlopTools.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -135,16 +136,47 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
     id: "anti-slop",
     name: "Standar Kualitas Desain, Kode & Responsivitas",
     description:
-      "Standar kualitas antarmuka, copywriting natural, aksesibilitas WCAG, tata letak responsif desktop/mobile, dan kebersihan kode.",
+      "Standar kualitas UI, copywriting natural, aksesibilitas WCAG, tata letak responsif desktop/mobile, Design Read (ENERGY/RHYTHM/MOTION), Purpose-Gate, dan kebersihan kode.",
     category: "Quality & UI Engineering",
     instructions:
-      "Terapkan standar kualitas tinggi pada UI, copywriting, kode, aksesibilitas, dan tata letak mobile: larang emoji Unicode (pakai ikon lucide.dev / fontawesome.com), larang gradasi ungu generik, larang badge pill pengulang H1, larang kartu bersarang berlapis, larang data placeholder fiktif ('John Doe'), larang klise buzzword ('unlock', 'empower', 'supercharge', 'revolusioner'), pastikan kontras WCAG AA (>= 4.5:1) dan kontrol semantik native, pastikan tidak ada komponen melebar keluar layar mobile, serta jalankan pemeriksaan kualitas dan inspeksi browser desktop/mobile sebelum finalisasi.",
+      "Terapkan seluruh aturan R-01 hingga R-40: lakukan Design Read (ENERGY, RHYTHM, MOTION) untuk produk nyata; patuhi Hard Gate: R-02 tanpa em dash (—) pada UI/copywriting atau penumpukan tanda seru; R-03 tanpa horizontal overflow di desktop 1440px maupun mobile 375px; R-04 nol emoji Unicode (pakai lucide.dev / fontawesome.com); R-09/R-14/R-19 tanpa gradasi ungu/indigo generik, tanpa badge kapsul pengulang H1, tanpa border-l-4, dan tanpa animasi pulse dekoratif permanen; R-15/R-16 tanpa klise pemasaran atau CTA generik; R-17/R-18/R-23/R-36 tanpa data fiktif ('John Doe', '99.9% uptime') atau klaim sertifikasi palsu; R-24/R-26/R-32/R-39 kontras WCAG AA (>= 4.5:1), focus-visible, elemen semantik native (<button>, <a>, <main>, <title>, alt), dan <label> pada form; R-31 kode bersih tanpa komentar banner atau TODO kabur; serta jalankan Purpose-Gate sebelum Delivery Gate.",
     checklist: [
-      "Nol emoji Unicode pada UI, teks, dan komentar kode",
-      "Bebas pola UI generik, kartu bersarang berlebih, dan data fiktif",
-      "Copywriting natural tanpa klise pemasaran berlebihan",
+      "Nol emoji Unicode dan nol em dash (—) pada UI maupun copywriting",
+      "Bebas pola UI generik, kartu bersarang berlebih, dan data/klaim fiktif",
+      "Copywriting natural dengan CTA spesifik tanpa klise pemasaran",
       "Kontras WCAG AA, fokus keyboard terlihat, dan elemen semantik native",
-      "Responsif desktop & mobile bebas horizontal overflow setelah dicek di browser",
+      "Responsif desktop (1440px) & mobile (375px) bebas horizontal overflow",
+    ],
+  },
+  {
+    id: "flutter-skills",
+    name: "Flutter & Dart Mobile Architect",
+    description:
+      "Standar arsitektur Flutter 3.x, Dart 3, Riverpod 3.x, go_router, Material 3, Feature-first MVVM, aksesibilitas, dan strategi pengujian aplikasi mobile.",
+    category: "Mobile Engineering",
+    instructions:
+      "Gunakan Flutter 3.x dan Dart 3.x dengan struktur Feature-first MVVM (lib/main.dart, lib/bootstrap.dart, lib/app.dart, lib/core/, lib/data/, lib/services/, lib/routing/, lib/theme/, lib/l10n/, lib/features/). State management gunakan Riverpod 3.x (Notifier/AsyncNotifier/StreamNotifier atas immutable state berkesamaan nilai; larang StateProvider/StateNotifierProvider/ChangeNotifierProvider warisan). Terapkan sealed classes + exhaustive switch untuk UI state, ThemeExtension tokens, const constructors pada widget kecil, Semantics + touch target >= 48dp, dan unit/widget test di test/.",
+    checklist: [
+      "Struktur Feature-first MVVM (core, data, services, routing, theme, features)",
+      "Dart 3 idioms: sealed states, pattern matching, immutable models dengan copyWith",
+      "Riverpod 3.x Notifier/AsyncNotifier/StreamNotifier dengan single write path",
+      "UI states lengkap (loading, empty, error dengan retry, data) & Material 3 ThemeExtension",
+      "Aksesibilitas Semantics, kontras warna >= 4.5:1, touch target >= 48x48dp",
+      "Unit test dan widget test di folder test/",
+    ],
+  },
+  {
+    id: "droid-lab-mcp",
+    name: "Android Emulator Automation (DroidLab)",
+    description:
+      "Kontrol penuh Android emulator untuk uji coba aplikasi mobile: start/stop AVD, screenshot, ui_dump, tap/swipe/type, install APK, dan logcat.",
+    category: "Mobile QA & Emulator",
+    instructions:
+      "Gunakan tool emulator Android untuk memeriksa ketersediaan SDK/AVD (env_status, env_list), menyalakan emulator (env_start), memasang APK (install_apk), meluncurkan aplikasi (open_app), membaca pohon elemen UI (ui_dump, wait_for), mengambil screenshot (screenshot), serta menjalankan interaksi sentuh (tap, swipe, text, key) dan inspeksi logcat.",
+    checklist: [
+      "Periksa status emulator & Android SDK via env_status sebelum menjalankan aksi perangkat",
+      "Install APK debug hasil build dan verifikasi launch tanpa crash via logcat",
+      "Ambil screenshot & ui_dump untuk memastikan tata letak mobile rapi dan bebas overflow",
     ],
   },
 ];
@@ -904,6 +936,89 @@ const IGNORED_WORKSPACE_DIRS = new Set([
   ".vite",
 ]);
 
+export interface WorkspaceTreeEntry {
+  path: string;
+  name: string;
+  type: "file" | "folder";
+  size: number;
+  language: string;
+  updatedAt: string;
+}
+
+export function workspaceCreateFolder(
+  taskId: string,
+  relPath: string
+): WorkspaceTreeEntry {
+  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(taskId, relPath, {
+    create: true,
+    allowHidden: false,
+  });
+  if (fs.existsSync(fullPath)) {
+    const stat = fs.statSync(fullPath);
+    if (!stat.isDirectory()) {
+      throw new Error(`File dengan nama '${normalizedRel}' sudah ada.`);
+    }
+    return {
+      path: normalizedRel,
+      name: path.posix.basename(normalizedRel),
+      type: "folder",
+      size: 0,
+      language: "folder",
+      updatedAt: stat.mtime.toISOString(),
+    };
+  }
+  fs.mkdirSync(fullPath, { recursive: true });
+  const stat = fs.statSync(fullPath);
+  return {
+    path: normalizedRel,
+    name: path.posix.basename(normalizedRel),
+    type: "folder",
+    size: 0,
+    language: "folder",
+    updatedAt: stat.mtime.toISOString(),
+  };
+}
+
+export function workspaceRenameEntry(
+  taskId: string,
+  oldPath: string,
+  newPath: string
+): { oldPath: string; newPath: string; type: "file" | "folder" } {
+  const src = resolveSafeWorkspacePath(taskId, oldPath, {
+    create: false,
+    allowHidden: false,
+  });
+  const dst = resolveSafeWorkspacePath(taskId, newPath, {
+    create: false,
+    allowHidden: false,
+  });
+  if (!fs.existsSync(src.fullPath)) {
+    throw new Error(`Path '${src.normalizedRel}' tidak ditemukan.`);
+  }
+  if (src.fullPath === dst.fullPath) {
+    const isDir = fs.statSync(src.fullPath).isDirectory();
+    return {
+      oldPath: src.normalizedRel,
+      newPath: dst.normalizedRel,
+      type: isDir ? "folder" : "file",
+    };
+  }
+  if (dst.fullPath.startsWith(src.fullPath + path.sep)) {
+    throw new Error("Tidak dapat memindahkan folder ke dalam subfoldernya sendiri.");
+  }
+  if (fs.existsSync(dst.fullPath)) {
+    throw new Error(`Path tujuan '${dst.normalizedRel}' sudah ada.`);
+  }
+  const stat = fs.statSync(src.fullPath);
+  ensureDir(path.dirname(dst.fullPath));
+  fs.renameSync(src.fullPath, dst.fullPath);
+  return {
+    oldPath: src.normalizedRel,
+    newPath: dst.normalizedRel,
+    type: stat.isDirectory() ? "folder" : "file",
+  };
+}
+
 export function workspaceListFiles(taskId: string): WorkspaceFileSummary[] {
   const rootDir = getSafeTaskDir(taskId, false);
   if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
@@ -935,6 +1050,52 @@ export function workspaceListFiles(taskId: string): WorkspaceFileSummary[] {
 
   walk(rootDir);
   return results.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export function workspaceListEntries(taskId: string): WorkspaceTreeEntry[] {
+  const rootDir = getSafeTaskDir(taskId, false);
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    return [];
+  }
+  const results: WorkspaceTreeEntry[] = [];
+
+  const walk = (dir: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || IGNORED_WORKSPACE_DIRS.has(entry.name)) {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+      const stat = fs.statSync(full);
+      if (entry.isDirectory()) {
+        results.push({
+          path: rel,
+          name: entry.name,
+          type: "folder",
+          size: 0,
+          language: "folder",
+          updatedAt: stat.mtime.toISOString(),
+        });
+        walk(full);
+      } else if (entry.isFile()) {
+        results.push({
+          path: rel,
+          name: entry.name,
+          type: "file",
+          size: stat.size,
+          language: detectLanguageFromPath(rel),
+          updatedAt: stat.mtime.toISOString(),
+        });
+      }
+    }
+  };
+
+  walk(rootDir);
+  return results.sort((a, b) => {
+    if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
 }
 
 // ============================================================================
@@ -1166,6 +1327,14 @@ const ALLOWED_WORKSPACE_CMDS = new Set([
   "vitest",
   "eslint",
   "prettier",
+  "flutter",
+  "dart",
+  "adb",
+  "emulator",
+  "gradle",
+  "gradlew",
+  "sdkmanager",
+  "avdmanager",
   "ls",
   "mkdir",
   "cp",
@@ -1212,19 +1381,58 @@ export async function runWorkspaceCommand(params: {
 
   if (!ALLOWED_WORKSPACE_CMDS.has(binName)) {
     throw new Error(
-      `Perintah '${binName}' tidak diizinkan. Gunakan npm, npx, node, tsc, vite, vitest, esbuild, eslint, atau utilitas file dasar.`
+      `Perintah '${binName}' tidak diizinkan. Gunakan npm, npx, node, tsc, vite, vitest, esbuild, eslint, flutter, dart, adb, emulator, atau utilitas file dasar.`
     );
   }
 
+  const SYSTEM_PATH_ARG_RE =
+    /(?:^|[=:\s"'])\/(?:etc|proc|sys|dev|var|root|home|Users|app|usr\/local|tmp)(?:\/|$)/i;
+  const BLOCKED_NODE_FLAGS = new Set([
+    "-e",
+    "--eval",
+    "-p",
+    "--print",
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+  ]);
+  const BLOCKED_NPM_FLAGS = [
+    "--prefix",
+    "--userconfig",
+    "--globalconfig",
+    "--cache",
+  ];
+
   for (const arg of cmdArgs) {
-    if (arg.includes("..") || arg.startsWith("/etc") || arg.startsWith("/app") || arg.startsWith("/root")) {
+    if (arg.includes("\0") || arg.includes("..") || SYSTEM_PATH_ARG_RE.test(arg)) {
       throw new Error(`Argumen path '${arg}' melampaui batas ruang kerja.`);
+    }
+    const lowerArg = arg.toLowerCase();
+    const flagName = lowerArg.split("=")[0];
+    if (binName === "node" && BLOCKED_NODE_FLAGS.has(flagName)) {
+      throw new Error(`Flag '${flagName}' pada node tidak diizinkan demi keamanan.`);
+    }
+    if (
+      (binName === "npm" || binName === "npx") &&
+      BLOCKED_NPM_FLAGS.some((f) => flagName === f)
+    ) {
+      throw new Error(`Flag '${flagName}' pada ${binName} tidak diizinkan demi keamanan.`);
     }
   }
 
   let resolvedBin = binName;
   if (binName === "npm" || binName === "npx") {
     resolvedBin = process.platform === "win32" ? `${binName}.cmd` : binName;
+  } else if (binName === "gradlew") {
+    const localGradlew = path.join(rootDir, "android", "gradlew");
+    const rootGradlew = path.join(rootDir, "gradlew");
+    resolvedBin = fs.existsSync(rootGradlew)
+      ? rootGradlew
+      : fs.existsSync(localGradlew)
+        ? localGradlew
+        : binName;
   } else if (binName === "node") {
     resolvedBin = process.execPath;
   } else if (["tsc", "vite", "esbuild", "vitest", "eslint", "prettier"].includes(binName)) {
@@ -1420,6 +1628,24 @@ export async function verifyWorkspace(
         : `Ditemukan emoji Unicode pada: ${emojiFiles.join(", ")}. Ganti semua emoji dengan ikon vektor lucide.dev atau fontawesome.com.`,
   });
 
+  // 1c. Automated Anti-Slop Design, Copywriting, Accessibility & Code Audit
+  const qualityReport = runAntiSlopAudit({ taskId });
+  if (qualityReport.filesScanned > 0) {
+    const issuePreview = qualityReport.issues
+      .slice(0, 4)
+      .map((iss) => `[${iss.ruleId}] ${iss.file}${iss.line ? `:${iss.line}` : ""} - ${iss.pattern}`)
+      .join("; ");
+    checks.push({
+      name: "Audit Kualitas Desain, Copywriting & Aksesibilitas",
+      passed: qualityReport.passed,
+      detail: qualityReport.passed
+        ? qualityReport.warningCount > 0
+          ? `Lulus dengan skor ${qualityReport.score}/100 (${qualityReport.warningCount} catatan minor: ${issuePreview}).`
+          : `Lulus penuh dengan skor ${qualityReport.score}/100 pada ${qualityReport.filesScanned} file.`
+        : `Skor ${qualityReport.score}/100 (${qualityReport.errorCount} error): ${issuePreview}`,
+    });
+  }
+
   // 2. Validate JSON files
   const jsonErrors: string[] = [];
   const jsonFiles = files.filter((f) => f.language === "json");
@@ -1613,6 +1839,55 @@ export async function verifyWorkspace(
       }
     } catch {
       // Handled by JSON check above
+    }
+  }
+
+  // 6. Flutter / Dart project structural check (and dart analyze if Flutter/Dart SDK exists)
+  const hasPubspec = files.some((f) => f.path === "pubspec.yaml");
+  const dartFiles = files.filter((f) => f.path.endsWith(".dart"));
+  if (hasPubspec || dartFiles.length > 0) {
+    const dartIssues: string[] = [];
+    if (!hasPubspec) {
+      dartIssues.push("File pubspec.yaml belum ada pada proyek Flutter/Dart.");
+    }
+    if (!dartFiles.some((f) => f.path === "lib/main.dart" || f.path.endsWith("/main.dart"))) {
+      dartIssues.push("Entry point lib/main.dart belum ditemukan.");
+    }
+    for (const df of dartFiles) {
+      const { content } = workspaceReadFile(taskId, df.path);
+      if (/\bStateProvider\b|\bStateNotifierProvider\b|\bChangeNotifierProvider\b/.test(content)) {
+        dartIssues.push(`${df.path}: Hindari legacy StateProvider/StateNotifierProvider/ChangeNotifierProvider; gunakan Riverpod 3 Notifier/AsyncNotifier.`);
+      }
+    }
+    checks.push({
+      name: "Struktur Proyek Flutter & Dart",
+      passed: dartIssues.length === 0,
+      detail:
+        dartIssues.length === 0
+          ? `${dartFiles.length} file Dart dan pubspec.yaml terstruktur rapi.`
+          : dartIssues.join(" | "),
+    });
+
+    if (hasPubspec) {
+      const analyzeRes = await runWorkspaceCommand({
+        taskId,
+        command: "dart",
+        args: ["analyze"],
+        timeoutMs: 45_000,
+      });
+      if (analyzeRes.passed) {
+        checks.push({
+          name: "Analisis Statis Dart (`dart analyze`)",
+          passed: true,
+          detail: "Analisis statis Dart lulus tanpa masalah.",
+        });
+      } else if (!/ENOENT|not found/i.test(analyzeRes.stderr)) {
+        checks.push({
+          name: "Analisis Statis Dart (`dart analyze`)",
+          passed: false,
+          detail: (analyzeRes.stdout || analyzeRes.stderr).split("\n").slice(0, 6).join(" | "),
+        });
+      }
     }
   }
 

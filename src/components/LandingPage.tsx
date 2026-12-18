@@ -1,28 +1,27 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowRight,
-  ArrowUp,
   AudioLines,
   Bot,
-  Check,
+  CheckCircle2,
+  Code2,
+  FileText,
   Globe,
   Menu,
-  MessageSquare,
   Moon,
   ShieldCheck,
-  Shuffle,
   SlidersHorizontal,
   Sun,
   Terminal,
   X,
-  FileText,
-  Lock,
-  BookOpen,
-  Sparkles,
 } from "lucide-react";
-import heroGlassPrism from "../assets/images/hero_glass_prism_1797538856782.jpg";
 import { WorkspaceMode } from "../types/chat";
 import { ClaudeLogo } from "./ClaudeLogo";
+import {
+  PromptAgentOption,
+  PromptAgentTextarea,
+  PromptAppType,
+} from "./PromptAgentTextarea";
 
 export interface LandingPageProps {
   savedConversationsCount: number;
@@ -31,29 +30,90 @@ export interface LandingPageProps {
   onEnterWorkspace: (options?: {
     mode?: WorkspaceMode;
     initialPrompt?: string;
+    selectedModel?: string;
     openCall?: boolean;
     openSettings?: boolean;
   }) => void;
 }
 
-const SAMPLE_PROMPTS: Array<{ mode: WorkspaceMode; text: string }> = [
+type DocModalKey = "docs" | "privacy" | "terms" | "blog";
+type CapabilityKey = "search" | "agent" | "voice";
+
+const CAPABILITY_PANELS: Record<
+  CapabilityKey,
   {
-    mode: "task",
-    text: "Bangun aplikasi web kasir & stok harian multi-file dengan laporan grafik penjualan serta formulir input transaksi, lalu verifikasi hasilnya.",
+    index: string;
+    label: string;
+    title: string;
+    summary: string;
+    modeOption: { mode?: WorkspaceMode; openCall?: boolean };
+    ctaLabel: string;
+    highlights: string[];
+    previewTitle: string;
+    previewRows: Array<{ tag: string; text: string }>;
+  }
+> = {
+  search: {
+    index: "01",
+    label: "Riset Web & Sitasi",
+    title: "Jawaban terstruktur dengan sitasi domain nyata",
+    summary:
+      "Saat membutuhkan data terkini, agen menjalankan penelusuran web, membaca isi halaman sumber, lalu menyusun temuan disertai daftar tautan referensi yang dapat Anda periksa langsung.",
+    modeOption: { mode: "task" },
+    ctaLabel: "Mulai Riset di Workspace",
+    highlights: [
+      "Streaming respons teks dan ringkasan penalaran bertahap",
+      "Menampilkan kueri pencarian aktif dan daftar URL sumber",
+      "Mendukung lampiran gambar, PDF, kode, CSV, dan audio",
+    ],
+    previewTitle: "Alur Riset Web Langsung",
+    previewRows: [
+      { tag: "Kueri", text: "Menjalankan pencarian multi-sumber sesuai konteks pertanyaan" },
+      { tag: "Baca", text: "Mengekstrak isi artikel atau dokumentasi secara penuh" },
+      { tag: "Sitasi", text: "Menautkan sumber halaman yang berhasil diverifikasi" },
+    ],
   },
-  {
-    mode: "chat",
-    text: "Cari berita teknologi dan perkembangan model AI terbuka terbaru minggu ini beserta rangkuman sumber terverifikasi.",
+  agent: {
+    index: "02",
+    label: "Mode Kerja Otonom",
+    title: "Menulis file proyek, memasang paket, dan memverifikasi build",
+    summary:
+      "Dalam Mode Kerja, agen bekerja di ruang kerja proyek terisolasi: menulis berkas HTML, TypeScript, React, atau Flutter Android, memasang dependensi, dan memeriksa hasil build sebelum laporan akhir dikirim.",
+    modeOption: { mode: "task" },
+    ctaLabel: "Buka Mode Kerja",
+    highlights: [
+      "Klarifikasi kebutuhan singkat sebelum mulai menulis kode",
+      "Penyimpanan file bertahap agar progres tetap aman jika koneksi terputus",
+      "Audit kualitas kode, kontras WCAG, dan inspeksi layar 1440px serta 375px",
+    ],
+    previewTitle: "Ruang Kerja Tugas Terisolasi",
+    previewRows: [
+      { tag: "Berkas", text: "Menulis kode lengkap ke workspace tanpa potongan placeholder" },
+      { tag: "Uji", text: "Menjalankan pemeriksaan sintaks, tsc --noEmit, dan npm run build" },
+      { tag: "Pratinjau", text: "Menyediakan tautan preview langsung yang dapat dibuka di tab baru" },
+    ],
   },
-  {
-    mode: "task",
-    text: "Audit komponen UI halaman produk berikut terhadap standar aksesibilitas WCAG, kontras warna, dan kebersihan tata letak mobile.",
+  voice: {
+    index: "03",
+    label: "Panggilan Suara",
+    title: "Percakapan suara dua arah dengan pemulihan koneksi",
+    summary:
+      "Terhubung melalui antarmuka panggilan suara langsung untuk berdiskusi secara lisan, lengkap dengan kontrol mikrofon, pemilihan karakter suara, serta penyambungan ulang otomatis saat koneksi diam.",
+    modeOption: { openCall: true },
+    ctaLabel: "Mulai Panggilan Suara",
+    highlights: [
+      "Mendukung pengiriman suara ekspresif dan jeda percakapan alami",
+      "Kontrol bisu mikrofon dan penyesuaian profil suara di modal panggilan",
+      "Rekap percakapan tetap tersimpan rapi di riwayat ruang kerja",
+    ],
+    previewTitle: "Sesi Suara Real-Time",
+    previewRows: [
+      { tag: "Audio", text: "Menangkap input mikrofon dengan transkripsi dan respons lisan" },
+      { tag: "Koneksi", text: "Menjaga sesi tetap hidup dan menyambung ulang jika terputus" },
+      { tag: "Kontrol", text: "Pengaturan suara, teks transkrip, dan akhir sesi dalam satu modal" },
+    ],
   },
-  {
-    mode: "chat",
-    text: "Bandingkan arsitektur WebSocket dan Server-Sent Events untuk aplikasi streaming real-time dalam tabel yang ringkas.",
-  },
-];
+};
 
 export const LandingPage: React.FC<LandingPageProps> = ({
   savedConversationsCount,
@@ -62,24 +122,47 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onEnterWorkspace,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [promptMode, setPromptMode] = useState<WorkspaceMode>("task");
-  const [sampleIndex, setSampleIndex] = useState(0);
-  const [promptValue, setPromptValue] = useState(SAMPLE_PROMPTS[0].text);
-  const [activeDocModal, setActiveDocModal] = useState<"docs" | "privacy" | "terms" | "blog" | null>(null);
+  const [promptValue, setPromptValue] = useState("");
+  const [activeCapability, setActiveCapability] = useState<CapabilityKey>("agent");
+  const [activeDocModal, setActiveDocModal] = useState<DocModalKey | null>(null);
 
-  const handleShufflePrompt = () => {
-    const nextIdx = (sampleIndex + 1) % SAMPLE_PROMPTS.length;
-    setSampleIndex(nextIdx);
-    setPromptMode(SAMPLE_PROMPTS[nextIdx].mode);
-    setPromptValue(SAMPLE_PROMPTS[nextIdx].text);
-  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setActiveDocModal(null);
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
-  const handleSubmitHeroPrompt = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const clean = promptValue.trim();
+  const handleSubmitHeroPrompt = ({
+    message,
+    agent,
+    appType,
+  }: {
+    message: string;
+    agent: PromptAgentOption;
+    appType: PromptAppType;
+  }) => {
+    const clean = message.trim();
+    const targetMode: WorkspaceMode = "task";
+
+    let finalPrompt: string | undefined = clean || undefined;
+    if (appType === "Mobile App") {
+      if (!clean) {
+        finalPrompt =
+          "Buat aplikasi mobile Flutter dengan arsitektur Riverpod, Material 3, dan verifikasi emulator Android.";
+      } else if (!/\b(flutter|android|mobile|apk|dart)\b/i.test(clean)) {
+        finalPrompt = `${clean} (Bangun sebagai aplikasi mobile Flutter & Android lengkap beserta uji coba emulator)`;
+      }
+    }
+
     onEnterWorkspace({
-      mode: promptMode,
-      initialPrompt: clean || undefined,
+      mode: targetMode,
+      selectedModel: agent.modelId,
+      initialPrompt: finalPrompt,
     });
   };
 
@@ -90,30 +173,31 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   };
 
   const isDark = theme === "dark";
+  const currentCap = CAPABILITY_PANELS[activeCapability];
 
   return (
     <div
       className={`h-full w-full overflow-y-auto overflow-x-hidden font-sans transition-colors duration-200 ${
         isDark
-          ? "bg-[#161514] text-[#ECEAE4] selection:bg-[#D97757]/30 selection:text-white"
+          ? "bg-[#151515] text-[#ECEAE4] selection:bg-[#D97757]/30 selection:text-white"
           : "bg-[#FAF9F5] text-[#1F1E1C] selection:bg-[#D97757]/20 selection:text-[#1F1E1C]"
       }`}
     >
       <header
         className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${
           isDark
-            ? "border-white/[0.08] bg-[#161514]/92 text-[#ECEAE4]"
-            : "border-[#E4E1D8]/80 bg-[#FAF9F5]/92 text-[#1F1E1C]"
+            ? "border-[#2D2C29] bg-[#151515]/92 text-[#ECEAE4]"
+            : "border-[#E4E1D8] bg-[#FAF9F5]/92 text-[#1F1E1C]"
         }`}
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-7">
+          <div className="flex items-center gap-8 min-w-0">
             <button
               type="button"
               onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-md text-left focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-[#D97757]"
             >
-              <ClaudeLogo className="size-6 text-[var(--claude-accent)]" />
+              <ClaudeLogo className="size-6 text-[#D97757]" />
               <span className="text-[17px] font-medium tracking-[-0.02em] whitespace-nowrap">
                 Clint AI
               </span>
@@ -126,8 +210,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={() => scrollToSection("landing-capabilities")}
-                className={`cursor-pointer whitespace-nowrap text-[14px] font-light transition-colors hover:text-[var(--claude-accent)] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                  isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                className={`cursor-pointer whitespace-nowrap text-[14px] font-normal transition-colors hover:text-[#D97757] focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                 }`}
               >
                 Kemampuan
@@ -135,90 +219,41 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={() => scrollToSection("landing-workflows")}
-                className={`cursor-pointer whitespace-nowrap text-[14px] font-light transition-colors hover:text-[var(--claude-accent)] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                  isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                className={`cursor-pointer whitespace-nowrap text-[14px] font-normal transition-colors hover:text-[#D97757] focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                 }`}
               >
                 Alur Kerja
               </button>
               <button
                 type="button"
-                onClick={() => scrollToSection("landing-engineering")}
-                className={`cursor-pointer whitespace-nowrap text-[14px] font-light transition-colors hover:text-[var(--claude-accent)] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                  isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                onClick={() => scrollToSection("landing-standards")}
+                className={`cursor-pointer whitespace-nowrap text-[14px] font-normal transition-colors hover:text-[#D97757] focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                 }`}
               >
-                Standar Kualitas
+                Standar Kerja
               </button>
             </nav>
           </div>
 
-          <div className="hidden items-center gap-3 sm:flex">
-            {savedConversationsCount > 0 && (
+          {savedConversationsCount > 0 && (
+            <div className="hidden items-center sm:flex shrink-0">
               <button
                 type="button"
                 onClick={() => onEnterWorkspace()}
-                className={`cursor-pointer whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-normal transition-colors ${
+                className={`cursor-pointer whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
                   isDark
-                    ? "text-[#9E9C95] hover:text-[#ECEAE4]"
-                    : "text-[#6E6B63] hover:text-[#1F1E1C]"
+                    ? "text-[#B6B4AC] hover:text-[#ECEAE4]"
+                    : "text-[#5E5B54] hover:text-[#1F1E1C]"
                 }`}
               >
                 Riwayat ({savedConversationsCount})
               </button>
-            )}
+            </div>
+          )}
 
-            {onToggleTheme && (
-              <button
-                type="button"
-                onClick={onToggleTheme}
-                aria-label="Alihkan tema tampilan"
-                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border transition-colors ${
-                  isDark
-                    ? "border-[#3E3E3A] bg-[#1F1E1C] text-[#ECEAE4] hover:border-[var(--claude-accent)]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[var(--claude-accent)]"
-                }`}
-              >
-                {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onEnterWorkspace({ openCall: true })}
-              className={`cursor-pointer whitespace-nowrap rounded-full border px-4 py-2 text-[13.5px] font-normal transition-colors ${
-                isDark
-                  ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[var(--claude-accent)] hover:bg-white/[0.04]"
-                  : "border-[#E4E1D8] text-[#1F1E1C] hover:border-[var(--claude-accent)] hover:bg-black/[0.02]"
-              }`}
-            >
-              Panggilan Suara
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onEnterWorkspace({ mode: "chat" })}
-              className="cursor-pointer whitespace-nowrap rounded-full bg-[var(--claude-accent)] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--claude-accent-hover)] shadow-sm"
-            >
-              Mulai Workspace
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 sm:hidden">
-            {onToggleTheme && (
-              <button
-                type="button"
-                onClick={onToggleTheme}
-                aria-label="Alihkan tema"
-                className={`flex h-9 w-9 items-center justify-center rounded-full border ${
-                  isDark
-                    ? "border-[#3E3E3A] bg-[#1F1E1C] text-[#ECEAE4]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF] text-[#1F1E1C]"
-                }`}
-              >
-                {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              </button>
-            )}
+          <div className="flex items-center gap-2 sm:hidden shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -227,7 +262,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] ${
                 isDark
                   ? "border-[#3E3E3A] text-[#ECEAE4]"
-                  : "border-[#E4E1D8] text-[#1F1E1C]"
+                  : "border-[#D8D4C9] text-[#1F1E1C]"
               }`}
             >
               {mobileMenuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
@@ -239,15 +274,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {mobileMenuOpen && (
           <div
             className={`border-t px-4 py-4 sm:hidden ${
-              isDark ? "border-[#3E3E3A] bg-[#1F1E1C]" : "border-[#E4E1D8] bg-[#FFFFFF]"
+              isDark ? "border-[#2D2C29] bg-[#1F1E1C]" : "border-[#E4E1D8] bg-[#FFFFFF]"
             }`}
           >
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1.5">
               <button
                 type="button"
                 onClick={() => scrollToSection("landing-capabilities")}
-                className={`min-h-[40px] rounded-md px-3 text-left text-[14px] ${
-                  isDark ? "text-[#9E9C95] hover:text-[#ECEAE4]" : "text-[#6E6B63] hover:text-[#1F1E1C]"
+                className={`min-h-[42px] rounded-md px-3 text-left text-[14px] ${
+                  isDark ? "text-[#B6B4AC] hover:text-[#ECEAE4]" : "text-[#5E5B54] hover:text-[#1F1E1C]"
                 }`}
               >
                 Kemampuan
@@ -255,500 +290,684 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={() => scrollToSection("landing-workflows")}
-                className={`min-h-[40px] rounded-md px-3 text-left text-[14px] ${
-                  isDark ? "text-[#9E9C95] hover:text-[#ECEAE4]" : "text-[#6E6B63] hover:text-[#1F1E1C]"
+                className={`min-h-[42px] rounded-md px-3 text-left text-[14px] ${
+                  isDark ? "text-[#B6B4AC] hover:text-[#ECEAE4]" : "text-[#5E5B54] hover:text-[#1F1E1C]"
                 }`}
               >
                 Alur Kerja
               </button>
               <button
                 type="button"
-                onClick={() => scrollToSection("landing-engineering")}
-                className={`min-h-[40px] rounded-md px-3 text-left text-[14px] ${
-                  isDark ? "text-[#9E9C95] hover:text-[#ECEAE4]" : "text-[#6E6B63] hover:text-[#1F1E1C]"
+                onClick={() => scrollToSection("landing-standards")}
+                className={`min-h-[42px] rounded-md px-3 text-left text-[14px] ${
+                  isDark ? "text-[#B6B4AC] hover:text-[#ECEAE4]" : "text-[#5E5B54] hover:text-[#1F1E1C]"
                 }`}
               >
-                Standar Kualitas
+                Standar Kerja
               </button>
-              <div className="mt-2 flex flex-col gap-2 pt-2 border-t border-[var(--claude-border)]">
+              {savedConversationsCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => onEnterWorkspace({ openCall: true })}
-                  className="min-h-[40px] rounded-full border border-[var(--claude-border)] px-4 py-2 text-center text-[14px]"
+                  onClick={() => onEnterWorkspace()}
+                  className={`min-h-[42px] rounded-md px-3 text-left text-[14px] ${
+                    isDark ? "text-[#B6B4AC] hover:text-[#ECEAE4]" : "text-[#5E5B54] hover:text-[#1F1E1C]"
+                  }`}
                 >
-                  Panggilan Suara
+                  Riwayat ({savedConversationsCount})
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onEnterWorkspace({ mode: "chat" })}
-                  className="min-h-[40px] rounded-full bg-[var(--claude-accent)] px-4 py-2 text-center text-[14px] text-white font-medium"
-                >
-                  Mulai Workspace
-                </button>
-              </div>
+              )}
             </div>
           </div>
         )}
       </header>
 
       <main>
-        {/* Hero Section with Terracotta & Milk/Dark styling */}
+        {/* Hero: Retool-inspired thin weight 300 display + two-tone split + contrasting Milk prompt card */}
         <section className="mx-auto max-w-5xl px-4 pt-12 pb-16 sm:px-6 sm:pt-20 sm:pb-24">
           <div className="mx-auto max-w-3xl text-center">
             <h1
-              className={`text-[clamp(2.35rem,5.2vw,4.2rem)] font-light leading-[1.08] tracking-[-0.022em] ${
-                isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+              className={`text-[clamp(2.25rem,5.2vw,4.3rem)] font-light leading-[1.06] tracking-[-0.025em] ${
+                isDark ? "text-[#ECEAE4]" : "text-[#151515]"
               }`}
-              style={{ fontFamily: "var(--font-serif), Georgia, serif" }}
             >
-              <span className="block">Riset, bangun, dan bicara.</span>
-              <span className={`block mt-1 ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
-                Satu ruang kerja AI yang utuh.
+              <span className="block">Riset, tulis kode, dan uji.</span>
+              <span className="mt-1.5 block">
+                Dalam satu ruang kerja terarah.
               </span>
             </h1>
 
             <p
-              className={`mx-auto mt-6 max-w-xl text-[15px] font-light leading-[1.6] tracking-[0.01em] ${
-                isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+              className={`mx-auto mt-6 max-w-xl text-[15px] font-normal leading-[1.6] ${
+                isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
               }`}
             >
-              Clint AI memadukan penelusuran web langsung dengan sitasi sumber, agen tugas otonom yang membangun dan memverifikasi kode nyata, serta panggilan suara natural.
+              Clint AI menyatukan riset web bersitasi, agen kerja untuk membangun serta memverifikasi proyek multi-file web dan mobile, serta panggilan suara dua arah.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => onEnterWorkspace({ mode: "chat" })}
-                className="min-h-[44px] cursor-pointer whitespace-nowrap rounded-full bg-[var(--claude-accent)] px-6 py-2.5 text-[14.5px] font-medium text-white transition-colors hover:bg-[var(--claude-accent-hover)] shadow-sm"
+                onClick={() => onEnterWorkspace({ mode: "task" })}
+                className="min-h-[44px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-6 py-2.5 text-[14.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97757]"
               >
-                Buka Workspace
+                Buka Ruang Kerja
               </button>
               <button
                 type="button"
-                onClick={() => onEnterWorkspace({ mode: "task" })}
-                className={`min-h-[44px] cursor-pointer whitespace-nowrap rounded-full border px-6 py-2.5 text-[14.5px] font-normal transition-colors ${
+                onClick={() => onEnterWorkspace({ openCall: true })}
+                className={`min-h-[44px] cursor-pointer whitespace-nowrap rounded-full border px-6 py-2.5 text-[14.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
                   isDark
-                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:bg-white/[0.04]"
-                    : "border-[#E4E1D8] text-[#1F1E1C] hover:bg-black/[0.02]"
+                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[#D97757] hover:bg-white/[0.04]"
+                    : "border-[#D8D4C9] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[#C25A38]"
                 }`}
               >
-                Coba Mode Tugas Otonom
+                Panggilan Suara
               </button>
             </div>
           </div>
 
-          {/* Floated Prompt Card */}
-          <div className="relative mx-auto mt-12 sm:mt-16 max-w-3xl">
-            <div
-              className={`overflow-hidden rounded-[24px] sm:rounded-[32px] border ${
-                isDark ? "border-[#3E3E3A] bg-[#1F1E1C]" : "border-[#E4E1D8] bg-[#FFFFFF]"
-              } p-5 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.18)]`}
-            >
-              <form onSubmit={handleSubmitHeroPrompt}>
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-[var(--claude-border)]">
-                  <div
-                    role="group"
-                    aria-label="Pilih mode kerja awal"
-                    className="inline-flex items-center rounded-full bg-[var(--claude-bubble)] p-1"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setPromptMode("chat")}
-                      className={`min-h-[32px] cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors ${
-                        promptMode === "chat"
-                          ? "bg-[var(--claude-accent)] text-white shadow-sm"
-                          : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                      }`}
-                    >
-                      Mode Obrolan
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPromptMode("task")}
-                      className={`min-h-[32px] cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors ${
-                        promptMode === "task"
-                          ? "bg-[var(--claude-accent)] text-white shadow-sm"
-                          : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-                      }`}
-                    >
-                      Mode Tugas
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleShufflePrompt}
-                    className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] text-[var(--claude-text-muted)] transition-colors hover:bg-[var(--claude-hover)] hover:text-[var(--claude-text)]"
-                  >
-                    <Shuffle className="size-3.5" strokeWidth={1.8} aria-hidden="true" />
-                    <span>Contoh prompt</span>
-                  </button>
-                </div>
-
-                <label htmlFor="landing-hero-prompt" className="sr-only">
-                  Instruksi untuk Clint AI
-                </label>
-                <textarea
-                  id="landing-hero-prompt"
-                  value={promptValue}
-                  onChange={(e) => setPromptValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSubmitHeroPrompt();
-                    }
-                  }}
-                  rows={3}
-                  placeholder="Ketik pertanyaan riset atau proyek yang ingin Anda bangun..."
-                  className="mt-3.5 w-full resize-none bg-transparent text-[15px] font-normal leading-[1.55] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)] focus:outline-none"
-                />
-
-                <div className="mt-4 flex items-center justify-between gap-3 pt-2 border-t border-[var(--claude-border)]/60">
-                  <span className="text-[12.5px] text-[var(--claude-text-muted)]">
-                    {promptMode === "task"
-                      ? "Membangun kode, verifikasi build, dan pratinjau langsung."
-                      : "Menelusuri web dengan sitasi dan penalaran terstruktur."}
-                  </span>
-
-                  <button
-                    type="submit"
-                    aria-label="Kirim instruksi dan buka workspace"
-                    className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--claude-accent)] text-white transition-transform hover:scale-[1.04] active:scale-[0.96] shadow-sm"
-                  >
-                    <ArrowUp className="size-4.5" strokeWidth={2.1} aria-hidden="true" />
-                  </button>
-                </div>
-              </form>
-            </div>
+          <div className="mx-auto mt-12 max-w-2xl sm:mt-16">
+            <PromptAgentTextarea
+              value={promptValue}
+              onChange={setPromptValue}
+              onSubmit={handleSubmitHeroPrompt}
+              isDark={isDark}
+            />
           </div>
         </section>
 
-        {/* Capabilities Section */}
+        {/* Non-classic interactive workbench section: Asymmetric 12-col split with crisp 4px structural radii */}
         <section
           id="landing-capabilities"
           className={`border-y py-16 sm:py-24 ${
-            isDark ? "border-[#3E3E3A] bg-[#1F1E1C]/60" : "border-[#E4E1D8] bg-[#F4F3EE]/50"
+            isDark ? "border-[#2D2C29] bg-[#1B1A18]" : "border-[#E4E1D8] bg-[#F4F3EE]"
           }`}
         >
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            <div className="max-w-2xl">
-              <h2
-                className={`text-[clamp(1.85rem,3.4vw,2.8rem)] font-light leading-[1.12] tracking-[-0.02em] ${
-                  isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+            <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+              <div className="max-w-2xl">
+                <h2
+                  className={`text-[clamp(1.85rem,3.4vw,2.85rem)] font-light leading-[1.1] tracking-[-0.02em] ${
+                    isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                  }`}
+                >
+                  <span>Alur kerja utama.</span>
+                  <span className={`block mt-1 ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
+                    Fokus penuh dari riset hingga verifikasi.
+                  </span>
+                </h2>
+              </div>
+              <p
+                className={`max-w-sm text-[14px] font-normal leading-[1.55] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                 }`}
               >
-                <span>Dirancang untuk kerja nyata.</span>
-                <span className={`block mt-1 ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
-                  Bukan sekadar obrolan biasa.
-                </span>
-              </h2>
+                Setiap langkah terhubung dalam satu riwayat kerja sehingga konteks proyek tidak perlu diulang dari awal.
+              </p>
             </div>
 
-            <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
-              <article
-                className={`flex flex-col justify-between rounded-2xl border p-6 transition-colors ${
-                  isDark
-                    ? "border-[#3E3E3A] bg-[#30302E]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF]"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center gap-2 text-[var(--claude-accent)]">
-                    <MessageSquare className="size-4" strokeWidth={1.8} aria-hidden="true" />
-                    <span className="text-[12px] font-medium uppercase tracking-[0.08em] text-[var(--claude-text-muted)]">
-                      Obrolan & Web Search
-                    </span>
-                  </div>
-                  <h3 className="mt-4 text-[20px] font-medium leading-[1.3] text-[var(--claude-text)]">
-                    Riset langsung dengan sitasi sumber
-                  </h3>
-                  <p className="mt-3 text-[14px] font-light leading-[1.6] text-[var(--claude-text-muted)]">
-                    Mencari informasi terkini di web, membaca isi halaman penuh, menampilkan kueri aktif beserta favicon sumber terverifikasi, dan menyertakan sitasi ringkas.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onEnterWorkspace({ mode: "chat" })}
-                  className="mt-6 inline-flex min-h-[36px] w-fit cursor-pointer items-center gap-2 text-[13.5px] font-medium text-[var(--claude-accent)] hover:underline"
-                >
-                  <span>Buka Mode Obrolan</span>
-                  <ArrowRight className="size-3.5" strokeWidth={1.8} />
-                </button>
-              </article>
+            <div className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Left architectural index selector (5 cols) */}
+              <div className="flex flex-col divide-y rounded-2xl border lg:col-span-5 overflow-hidden self-start w-full min-w-0 border-[#3E3E3A]/60 dark:divide-[#2D2C29] divide-[#E4E1D8]">
+                {(["search", "agent", "voice"] as CapabilityKey[]).map((key) => {
+                  const item = CAPABILITY_PANELS[key];
+                  const active = activeCapability === key;
+                  const Icon =
+                    key === "search" ? Globe : key === "agent" ? Bot : AudioLines;
 
-              <article
-                className={`flex flex-col justify-between rounded-2xl border p-6 transition-colors ${
-                  isDark
-                    ? "border-[#3E3E3A] bg-[#30302E]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF]"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center gap-2 text-[var(--claude-accent)]">
-                    <Bot className="size-4" strokeWidth={1.8} aria-hidden="true" />
-                    <span className="text-[12px] font-medium uppercase tracking-[0.08em] text-[var(--claude-text-muted)]">
-                      Agen Tugas Otonom
-                    </span>
-                  </div>
-                  <h3 className="mt-4 text-[20px] font-medium leading-[1.3] text-[var(--claude-text)]">
-                    Tulis kode, pasang paket, verifikasi build
-                  </h3>
-                  <p className="mt-3 text-[14px] font-light leading-[1.6] text-[var(--claude-text-muted)]">
-                    Membangun proyek multi-file, memasang dependensi npm, menjalankan perintah terminal, dan menguji pratinjau langsung di desktop serta mobile.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onEnterWorkspace({ mode: "task" })}
-                  className="mt-6 inline-flex min-h-[36px] w-fit cursor-pointer items-center gap-2 text-[13.5px] font-medium text-[var(--claude-accent)] hover:underline"
-                >
-                  <span>Buka Mode Tugas</span>
-                  <ArrowRight className="size-3.5" strokeWidth={1.8} />
-                </button>
-              </article>
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setActiveCapability(key)}
+                      aria-pressed={active}
+                      className={`group flex w-full cursor-pointer items-start gap-4 p-5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#D97757] ${
+                        active
+                          ? isDark
+                            ? "bg-[#242424]"
+                            : "bg-[#FFFFFF]"
+                          : isDark
+                            ? "bg-[#151515] hover:bg-[#1E1D1B]"
+                            : "bg-[#FAF9F5] hover:bg-[#FFFFFF]/70"
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 font-mono text-[12px] font-medium ${
+                          active
+                            ? "text-[#D97757]"
+                            : isDark
+                              ? "text-[#8B867F]"
+                              : "text-[#6E6B63]"
+                        }`}
+                      >
+                        {item.index}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[15.5px] font-medium ${
+                              isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                          <Icon
+                            className={`size-4 shrink-0 ${
+                              active
+                                ? "text-[#D97757]"
+                                : isDark
+                                  ? "text-[#8B867F]"
+                                  : "text-[#6E6B63]"
+                            }`}
+                            strokeWidth={1.8}
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <p
+                          className={`mt-1.5 text-[13.5px] font-normal leading-[1.5] ${
+                            isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                          }`}
+                        >
+                          {item.title}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
 
-              <article
-                className={`flex flex-col justify-between rounded-2xl border p-6 transition-colors ${
+              {/* Right architectural workbench inspection panel (7 cols) */}
+              <div
+                className={`flex flex-col justify-between rounded-2xl border p-6 sm:p-8 lg:col-span-7 ${
                   isDark
-                    ? "border-[#3E3E3A] bg-[#30302E]"
+                    ? "border-[#3E3E3A] bg-[#242424]"
                     : "border-[#E4E1D8] bg-[#FFFFFF]"
                 }`}
               >
                 <div>
-                  <div className="flex items-center gap-2 text-[var(--claude-accent)]">
-                    <AudioLines className="size-4" strokeWidth={1.8} aria-hidden="true" />
-                    <span className="text-[12px] font-medium uppercase tracking-[0.08em] text-[var(--claude-text-muted)]">
-                      Suara Realistis
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-4 border-[#3E3E3A]/40 dark:border-[#3E3E3A] border-[#E4E1D8]">
+                    <span className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
+                      {currentCap.index} / {currentCap.label}
+                    </span>
+                    <span
+                      className={`text-[12px] ${
+                        isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                      }`}
+                    >
+                      {currentCap.previewTitle}
                     </span>
                   </div>
-                  <h3 className="mt-4 text-[20px] font-medium leading-[1.3] text-[var(--claude-text)]">
-                    Panggilan suara ekspresif & stabil
+
+                  <h3
+                    className={`mt-5 text-[22px] font-normal leading-[1.25] tracking-[-0.015em] ${
+                      isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                    }`}
+                  >
+                    {currentCap.title}
                   </h3>
-                  <p className="mt-3 text-[14px] font-light leading-[1.6] text-[var(--claude-text-muted)]">
-                    Suara alami dengan intonasi emosional, karakter anime, jeda wajar, dan pemulihan koneksi otomatis saat dibisukan dalam waktu lama.
+
+                  <p
+                    className={`mt-3 text-[14.5px] font-normal leading-[1.6] ${
+                      isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                    }`}
+                  >
+                    {currentCap.summary}
                   </p>
+
+                  <ul className="mt-6 space-y-2.5">
+                    {currentCap.highlights.map((point) => (
+                      <li
+                        key={point}
+                        className={`flex items-start gap-2.5 text-[13.5px] ${
+                          isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                        }`}
+                      >
+                        <CheckCircle2
+                          className="mt-0.5 size-4 shrink-0 text-[#C25A38] dark:text-[#D97757]"
+                          strokeWidth={1.8}
+                          aria-hidden="true"
+                        />
+                        <span>{point}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {/* Compact execution strip inside workbench */}
+                  <div
+                    className={`mt-7 divide-y rounded-xl border overflow-hidden ${
+                      isDark
+                        ? "divide-[#2E2E2B] border-[#3E3E3A] bg-[#1A1A18]"
+                        : "divide-[#E4E1D8] border-[#E4E1D8] bg-[#FAF9F5]"
+                    }`}
+                  >
+                    {currentCap.previewRows.map((row) => (
+                      <div
+                        key={row.tag}
+                        className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4"
+                      >
+                        <span className="w-20 shrink-0 font-mono text-[11.5px] uppercase tracking-[0.06em] text-[#C25A38] dark:text-[#D97757]">
+                          {row.tag}
+                        </span>
+                        <span
+                          className={`text-[13px] ${
+                            isDark ? "text-[#CBCCC4]" : "text-[#4E4B45]"
+                          }`}
+                        >
+                          {row.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onEnterWorkspace({ openCall: true })}
-                  className="mt-6 inline-flex min-h-[36px] w-fit cursor-pointer items-center gap-2 text-[13.5px] font-medium text-[var(--claude-accent)] hover:underline"
-                >
-                  <span>Mulai Panggilan Suara</span>
-                  <ArrowRight className="size-3.5" strokeWidth={1.8} />
-                </button>
-              </article>
+
+                <div className="mt-7 flex items-center justify-between pt-4 border-t border-[#3E3E3A]/40 dark:border-[#3E3E3A] border-[#E4E1D8]">
+                  <button
+                    type="button"
+                    onClick={() => onEnterWorkspace(currentCap.modeOption)}
+                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full bg-[#C25A38] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-[#D97757]"
+                  >
+                    <span>{currentCap.ctaLabel}</span>
+                    <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        {/* Workflows & Engineering Section */}
+        {/* Architectural Ledger Section: Workflow & Standards without classic rounded cards */}
         <section
           id="landing-workflows"
           className="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24"
         >
-          <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-start">
-            <div className="lg:col-span-5">
+          <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-end">
+            <div className="lg:col-span-7">
               <h2
-                className={`text-[clamp(1.75rem,3.2vw,2.7rem)] font-light leading-[1.12] tracking-[-0.02em] ${
+                className={`text-[clamp(1.75rem,3.2vw,2.75rem)] font-light leading-[1.12] tracking-[-0.02em] ${
                   isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                 }`}
               >
-                <span>Kontrol penuh dari riset</span>
+                <span>Proses terlihat jelas.</span>
                 <span className={`block mt-1 ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
-                  hingga rilis siap pakai.
+                  Dari kueri pertama hingga hasil verifikasi.
                 </span>
               </h2>
-              <p
-                className={`mt-4 text-[14.5px] font-light leading-[1.6] ${
-                  isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
-                }`}
-              >
-                Seluruh proses berjalan transparan: Anda melihat kueri penelusuran nyata, daftar file proyek yang ditulis, hasil audit kualitas, hingga tautan pratinjau live.
-              </p>
-
-              <div className="mt-7 flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onEnterWorkspace({
-                      mode: "task",
-                      initialPrompt:
-                        "Buat halaman web portofolio produk yang bersih dan responsif, lalu jalankan audit kualitas serta verifikasi build sebelum menyimpulkan.",
-                    })
-                  }
-                  className="min-h-[42px] cursor-pointer whitespace-nowrap rounded-full bg-[var(--claude-accent)] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[var(--claude-accent-hover)] shadow-sm"
-                >
-                  Uji Alur Kerja Tugas
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onEnterWorkspace({ openSettings: true })}
-                  className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border px-5 py-2 text-[13.5px] font-normal transition-colors ${
-                    isDark
-                      ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[var(--claude-accent)]"
-                      : "border-[#E4E1D8] text-[#1F1E1C] hover:border-[var(--claude-accent)]"
-                  }`}
-                >
-                  <SlidersHorizontal className="size-3.5 text-[var(--claude-accent)]" strokeWidth={1.8} />
-                  <span>Buka Pengaturan</span>
-                </button>
-              </div>
             </div>
 
-            <div id="landing-engineering" className="space-y-4 lg:col-span-7">
-              <div
-                className={`rounded-2xl border p-6 transition-colors ${
+            <div className="flex flex-wrap gap-3 lg:col-span-5 lg:justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  onEnterWorkspace({
+                    mode: "task",
+                    initialPrompt:
+                      "Buat halaman kalkulator estimasi biaya proyek sederhana dengan ringkasan rincian dan verifikasi build.",
+                  })
+                }
+                className="min-h-[42px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-[#D97757]"
+              >
+                Uji Tugas Baru
+              </button>
+              <button
+                type="button"
+                onClick={() => onEnterWorkspace({ openSettings: true })}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border px-5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
                   isDark
-                    ? "border-[#3E3E3A] bg-[#30302E]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF]"
+                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[#D97757]"
+                    : "border-[#D8D4C9] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[#C25A38]"
                 }`}
               >
-                <div className="flex items-center gap-2 text-[12px] font-medium uppercase tracking-[0.08em] text-[var(--claude-accent)]">
-                  <Globe className="size-3.5" strokeWidth={1.8} />
-                  <span>01 · Penelusuran Web Terstruktur</span>
-                </div>
-                <h3 className="mt-2.5 text-[18px] font-medium text-[var(--claude-text)]">
-                  Kueri nyata, domain terverifikasi, tanpa data demo
-                </h3>
-                <p className="mt-2 text-[14px] font-light leading-[1.6] text-[var(--claude-text-muted)]">
-                  Menampilkan kueri aktif dan tautan sumber asli yang berhasil diambil pada sesi tersebut, lengkap dengan tautan langsung dan ringkasan sitasi.
-                </p>
-              </div>
+                <SlidersHorizontal className="size-3.5 text-[#D97757]" strokeWidth={1.8} />
+                <span>Pengaturan</span>
+              </button>
+            </div>
+          </div>
 
-              <div
-                className={`rounded-2xl border p-6 transition-colors ${
-                  isDark
-                    ? "border-[#3E3E3A] bg-[#30302E]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF]"
-                }`}
-              >
-                <div className="flex items-center gap-2 text-[12px] font-medium uppercase tracking-[0.08em] text-[var(--claude-accent)]">
-                  <ShieldCheck className="size-3.5" strokeWidth={1.8} />
-                  <span>02 · Audit Kualitas Desain & Kode</span>
+          {/* Hairline-bordered architectural spec grid */}
+          <div
+            id="landing-standards"
+            className={`mt-10 grid grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-3 md:divide-x md:divide-y-0 ${
+              isDark
+                ? "divide-[#2D2C29] border-[#2D2C29] bg-[#1C1B19]"
+                : "divide-[#E4E1D8] border-[#E4E1D8] bg-[#FFFFFF]"
+            }`}
+          >
+            <div className="flex flex-col justify-between p-6 sm:p-7">
+              <div>
+                <div className="flex items-center justify-between border-t-2 border-[#D97757] pt-4">
+                  <span className="font-mono text-[12px] text-[#C25A38] dark:text-[#D97757]">
+                    01 / RISET WEB
+                  </span>
+                  <Globe className="size-4 text-[#D97757]" strokeWidth={1.8} aria-hidden="true" />
                 </div>
-                <h3 className="mt-2.5 text-[18px] font-medium text-[var(--claude-text)]">
-                  Bebas pola UI generik, bebas emoji, kontras WCAG terukur
+                <h3
+                  className={`mt-4 text-[18px] font-normal ${
+                    isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                  }`}
+                >
+                  Sitasi halaman yang benar-benar dibuka
                 </h3>
-                <p className="mt-2 text-[14px] font-light leading-[1.6] text-[var(--claude-text-muted)]">
-                  Memindai kode UI, copywriting, aksesibilitas keyboard, tata letak mobile, serta rasio kontras warna secara otomatis sebelum hasil diserahkan.
+                <p
+                  className={`mt-2.5 text-[14px] font-normal leading-[1.6] ${
+                    isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                  }`}
+                >
+                  Panel pencarian menampilkan kueri aktif dan tautan domain yang diambil selama sesi berlangsung sehingga fakta bisa Anda tinjau kembali.
                 </p>
               </div>
+              <p className={`mt-6 font-mono text-[11.5px] ${isDark ? "text-[#8B867F]" : "text-[#6E6B63]"}`}>
+                Pencarian & Ekstraksi Konten
+              </p>
+            </div>
 
-              <div
-                className={`rounded-2xl border p-6 transition-colors ${
-                  isDark
-                    ? "border-[#3E3E3A] bg-[#30302E]"
-                    : "border-[#E4E1D8] bg-[#FFFFFF]"
-                }`}
-              >
-                <div className="flex items-center gap-2 text-[12px] font-medium uppercase tracking-[0.08em] text-[var(--claude-accent)]">
-                  <Terminal className="size-3.5" strokeWidth={1.8} />
-                  <span>03 · Verifikasi Build & Pratinjau Live</span>
+            <div className="flex flex-col justify-between p-6 sm:p-7">
+              <div>
+                <div className="flex items-center justify-between border-t-2 border-[#D97757] pt-4">
+                  <span className="font-mono text-[12px] text-[#C25A38] dark:text-[#D97757]">
+                    02 / AUDIT DESAIN & KODE
+                  </span>
+                  <ShieldCheck className="size-4 text-[#D97757]" strokeWidth={1.8} aria-hidden="true" />
                 </div>
-                <h3 className="mt-2.5 text-[18px] font-medium text-[var(--claude-text)]">
-                  Teruji di ruang kerja, siap dibuka langsung di pratinjau
+                <h3
+                  className={`mt-4 text-[18px] font-normal ${
+                    isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                  }`}
+                >
+                  Pemeriksaan UI, aksesibilitas, dan teks
                 </h3>
-                <p className="mt-2 text-[14px] font-light leading-[1.6] text-[var(--claude-text-muted)]">
-                  Kompilasi TypeScript, validasi HTML/aset lokal, eksekusi tes terisolasi, hingga build produksi diperiksa sebelum tautan pratinjau live disajikan.
+                <p
+                  className={`mt-2.5 text-[14px] font-normal leading-[1.6] ${
+                    isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                  }`}
+                >
+                  Sistem memeriksa kepatuhan bebas emoji Unicode, keselarasan rasio kontras WCAG, atribut HTML semantik, serta tata letak pada ukuran 1440px dan 375px.
                 </p>
               </div>
+              <p className={`mt-6 font-mono text-[11.5px] ${isDark ? "text-[#8B867F]" : "text-[#6E6B63]"}`}>
+                Pemeriksaan Otomatis Pra-Rilis
+              </p>
+            </div>
+
+            <div className="flex flex-col justify-between p-6 sm:p-7">
+              <div>
+                <div className="flex items-center justify-between border-t-2 border-[#D97757] pt-4">
+                  <span className="font-mono text-[12px] text-[#C25A38] dark:text-[#D97757]">
+                    03 / BUILD & LANJUTKAN
+                  </span>
+                  <Terminal className="size-4 text-[#D97757]" strokeWidth={1.8} aria-hidden="true" />
+                </div>
+                <h3
+                  className={`mt-4 text-[18px] font-normal ${
+                    isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                  }`}
+                >
+                  Progres file tersimpan per langkah
+                </h3>
+                <p
+                  className={`mt-2.5 text-[14px] font-normal leading-[1.6] ${
+                    isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                  }`}
+                >
+                  Setiap file proyek langsung ditulis ke ruang kerja dan diuji lewat TypeScript/build. Jika koneksi terputus di tengah tugas, tombol Lanjutkan menyambung dari file terakhir.
+                </p>
+              </div>
+              <p className={`mt-6 font-mono text-[11.5px] ${isDark ? "text-[#8B867F]" : "text-[#6E6B63]"}`}>
+                Workspace Multi-File & Preview
+              </p>
             </div>
           </div>
         </section>
       </main>
 
-      {/* Non-Classic Interactive Architectural Footer */}
+      {/* Non-Classic Architectural Multi-Band Footer */}
       <footer
-        className={`border-t py-12 px-4 sm:px-6 transition-colors ${
-          isDark ? "border-[#3E3E3A] bg-[#1F1E1C]" : "border-[#E4E1D8] bg-[#F4F3EE]"
+        className={`border-t transition-colors ${
+          isDark
+            ? "border-[#2D2C29] bg-[#1F1E1C] text-[#ECEAE4]"
+            : "border-[#E4E1D8] bg-[#EFECE6] text-[#1F1E1C]"
         }`}
       >
-        <div className="mx-auto max-w-6xl flex flex-col items-start justify-between gap-8 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-2.5">
-            <ClaudeLogo className="size-5 text-[var(--claude-accent)]" />
-            <span className="text-[15px] font-medium tracking-[-0.01em]">Clint AI</span>
-            <span className={`text-[13px] font-light ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
-              · Ruang kerja AI terintegrasi
-            </span>
+        {/* Top architectural band */}
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+          <div
+            className={`flex flex-col justify-between gap-6 border-b pb-10 lg:flex-row lg:items-center ${
+              isDark ? "border-[#32312D]" : "border-[#DCD8CE]"
+            }`}
+          >
+            <div>
+              <p className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
+                Ruang Kerja Clint AI
+              </p>
+              <h2 className="mt-2 text-[clamp(1.45rem,2.6vw,2.1rem)] font-light tracking-[-0.02em]">
+                Siap mengerjakan sesi berikutnya?
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onEnterWorkspace({ mode: "task" })}
+                className="min-h-[42px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-[#D97757]"
+              >
+                Buat Proyek di Mode Kerja
+              </button>
+              <button
+                type="button"
+                onClick={() => onEnterWorkspace({ openCall: true })}
+                className={`min-h-[42px] cursor-pointer whitespace-nowrap rounded-full border px-5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark
+                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[#D97757]"
+                    : "border-[#D2CEC3] bg-[#FAF9F5] text-[#1F1E1C] hover:border-[#C25A38]"
+                }`}
+              >
+                Panggilan Suara
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6 text-[13.5px] font-normal">
-            <button
-              type="button"
-              onClick={() => setActiveDocModal("docs")}
-              className="cursor-pointer text-[var(--claude-text)] hover:text-[var(--claude-accent)] transition-colors"
-            >
-              Docs
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveDocModal("privacy")}
-              className="cursor-pointer text-[var(--claude-text)] hover:text-[var(--claude-accent)] transition-colors"
-            >
-              Privacy Policy
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveDocModal("terms")}
-              className="cursor-pointer text-[var(--claude-text)] hover:text-[var(--claude-accent)] transition-colors"
-            >
-              Terms of Service
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveDocModal("blog")}
-              className="cursor-pointer text-[var(--claude-text)] hover:text-[var(--claude-accent)] transition-colors"
-            >
-              Blog
-            </button>
+          {/* Bottom asymmetrical index grid */}
+          <div className="grid grid-cols-1 gap-10 pt-10 sm:grid-cols-2 lg:grid-cols-12">
+            <div className="lg:col-span-5 space-y-3">
+              <div className="flex items-center gap-2.5">
+                <ClaudeLogo className="size-5 text-[#D97757]" />
+                <span className="text-[15.5px] font-medium tracking-[-0.01em]">Clint AI</span>
+              </div>
+              <p
+                className={`max-w-sm text-[13.5px] font-normal leading-[1.6] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                }`}
+              >
+                Antarmuka kerja untuk riset web bersitasi, penulisan kode multi-file dengan verifikasi build, dan panggilan suara langsung.
+              </p>
+              {onToggleTheme ? (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                    isDark
+                      ? "border-[#3E3E3A] bg-[#242424] text-[#ECEAE4] hover:border-[#D97757]"
+                      : "border-[#D8D4C9] bg-[#FAF9F5] text-[#1F1E1C] hover:border-[#C25A38]"
+                  }`}
+                >
+                  {isDark ? <Sun className="size-3.5 text-[#D97757]" /> : <Moon className="size-3.5 text-[#C25A38]" />}
+                  <span>Tema: {isDark ? "Dark Terracotta" : "Milk Terracotta"}</span>
+                </button>
+              ) : (
+                <p
+                  className={`font-mono text-[12px] ${
+                    isDark ? "text-[#8B867F]" : "text-[#6E6B63]"
+                  }`}
+                >
+                  Tema aktif: {isDark ? "Dark Terracotta" : "Milk Terracotta"}
+                </p>
+              )}
+            </div>
+
+            <div className="lg:col-span-2 space-y-2.5">
+              <h3 className="font-mono text-[11.5px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
+                Workspace
+              </h3>
+              <ul className="space-y-2 text-[13.5px]">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => onEnterWorkspace({ mode: "task" })}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Riset Web & Sitasi
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => onEnterWorkspace({ mode: "task" })}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Mode Kerja Otonom
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => onEnterWorkspace({ openCall: true })}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Panggilan Suara
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => onEnterWorkspace({ openSettings: true })}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Pengaturan
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div className="lg:col-span-2 space-y-2.5">
+              <h3 className="font-mono text-[11.5px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
+                Sumber Bacaan
+              </h3>
+              <ul className="space-y-2 text-[13.5px]">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDocModal("docs")}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Docs
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDocModal("blog")}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Blog
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div className="lg:col-span-3 space-y-2.5">
+              <h3 className="font-mono text-[11.5px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
+                Kebijakan & Ketentuan
+              </h3>
+              <ul className="space-y-2 text-[13.5px]">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDocModal("privacy")}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Privacy Policy
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDocModal("terms")}
+                    className="cursor-pointer transition-colors hover:text-[#D97757]"
+                  >
+                    Terms of Service
+                  </button>
+                </li>
+              </ul>
+            </div>
           </div>
         </div>
       </footer>
 
-      {/* Interactive Docs / Legal / Blog Modal Reader */}
+      {/* Accessible Modal Reader for Docs / Privacy Policy / Terms of Service / Blog */}
       {activeDocModal && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-call-overlay"
+          aria-labelledby="landing-doc-modal-title"
+          onClick={() => setActiveDocModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
           <div
-            className={`relative w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl border p-6 sm:p-8 shadow-2xl ${
-              isDark ? "border-[#3E3E3A] bg-[#262624] text-[#ECEAE4]" : "border-[#E4E1D8] bg-[#FFFFFF] text-[#1F1E1C]"
+            onClick={(e) => e.stopPropagation()}
+            className={`relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-[16px] border p-6 shadow-2xl sm:p-8 ${
+              isDark
+                ? "border-[#3E3E3A] bg-[#242424] text-[#ECEAE4]"
+                : "border-[#E4E1D8] bg-[#FFFFFF] text-[#1F1E1C]"
             }`}
           >
-            <div className="flex items-center justify-between pb-4 border-b border-[var(--claude-border)]">
+            <div
+              className={`flex items-center justify-between border-b pb-4 ${
+                isDark ? "border-[#3E3E3A]" : "border-[#E4E1D8]"
+              }`}
+            >
               <div className="flex items-center gap-2.5">
-                <Sparkles className="size-5 text-[var(--claude-accent)]" />
-                <h3 className="text-lg font-medium">
-                  {activeDocModal === "docs" && "Dokumentasi & Panduan Clint AI"}
-                  {activeDocModal === "privacy" && "Kebijakan Privasi (Privacy Policy)"}
-                  {activeDocModal === "terms" && "Ketentuan Layanan (Terms of Service)"}
-                  {activeDocModal === "blog" && "Catatan Pembaruan & Blog"}
+                {activeDocModal === "docs" ? (
+                  <Code2 className="size-5 text-[#D97757]" />
+                ) : (
+                  <FileText className="size-5 text-[#D97757]" />
+                )}
+                <h3 id="landing-doc-modal-title" className="text-lg font-medium">
+                  {activeDocModal === "docs" && "Dokumentasi Clint AI"}
+                  {activeDocModal === "privacy" && "Privacy Policy"}
+                  {activeDocModal === "terms" && "Terms of Service"}
+                  {activeDocModal === "blog" && "Blog & Catatan Rilis"}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveDocModal(null)}
                 aria-label="Tutup jendela"
-                className="flex size-8 items-center justify-center rounded-full border border-[var(--claude-border)] hover:bg-[var(--claude-hover)] transition-colors"
+                className={`flex size-8 cursor-pointer items-center justify-center rounded-full border transition-colors ${
+                  isDark
+                    ? "border-[#3E3E3A] hover:bg-[#30302E]"
+                    : "border-[#E4E1D8] hover:bg-[#EFECE6]"
+                }`}
               >
                 <X className="size-4" />
               </button>
             </div>
 
-            <div className="mt-5 space-y-4 text-[14px] font-light leading-[1.6]">
+            <div className="mt-5 space-y-4 text-[14px] font-normal leading-[1.65]">
               {activeDocModal === "docs" && (
                 <>
                   <p>
-                    Clint AI menyediakan ruang kerja ganda yang dirancang khusus untuk pengembang, peneliti, dan kreator profesional.
+                    Clint AI berfokus pada Mode Kerja otonom dan antarmuka panggilan suara untuk riset web bersitasi serta pengembangan aplikasi web maupun mobile.
                   </p>
-                  <h4 className="font-medium text-[var(--claude-text)] pt-2">Fitur Utama:</h4>
-                  <ul className="list-disc pl-5 space-y-1.5 text-[13.5px]">
-                    <li><strong>Mode Obrolan:</strong> Riset internet real-time dengan sitasi domain terverifikasi dan streaming respons instan.</li>
-                    <li><strong>Mode Tugas Otonom:</strong> Agen coding multi-file yang menulis skrip, memasang dependensi, menjalankan perintah, dan memverifikasi build di browser.</li>
-                    <li><strong>Panggilan Suara Realistis:</strong> Interaksi suara berlatensi rendah dengan ragam emosi, pemulihan koneksi otomatis, dan tanpa jeda galat.</li>
-                    <li><strong>Pengaturan Terstruktur:</strong> Pengelolaan riwayat, ekspor chat, dan pengaturan profil terorganisir per halaman.</li>
+                  <h4 className="pt-2 font-medium">Panduan Singkat</h4>
+                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
+                    <li>
+                      <strong>Mode Kerja (Web & Mobile):</strong> Agen menyusun rencana, menulis berkas proyek ke ruang kerja terisolasi, menjalankan verifikasi sintaks, build, serta uji emulator Android jika diminta, lalu membuka pratinjau langsung. Jika koneksi terputus sebelum laporan akhir, klik tombol Lanjutkan untuk menyambung dari berkas yang sudah tersimpan.
+                    </li>
+                    <li>
+                      <strong>Riset Web & Sitasi:</strong> Agen menelusuri sumber web langsung dan menyertakan tautan referensi yang dapat diverifikasi.
+                    </li>
+                    <li>
+                      <strong>Panggilan Suara:</strong> Komunikasi lisan dua arah melalui mikrofon dengan pilihan profil suara dan transkrip sesi.
+                    </li>
                   </ul>
                 </>
               )}
@@ -756,13 +975,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {activeDocModal === "privacy" && (
                 <>
                   <p>
-                    Privasi Anda adalah prioritas utama kami. Clint AI menjaga kerahasiaan data sesi dan riwayat obrolan Anda dengan standar keamanan tinggi.
+                    Riwayat sesi kerja Anda di peramban disimpan pada penyimpanan lokal perangkat (localStorage), sedangkan berkas proyek tugas disimpan di direktori ruang kerja server untuk keperluan pratinjau dan verifikasi build.
                   </p>
-                  <h4 className="font-medium text-[var(--claude-text)] pt-2">Komitmen Kami:</h4>
-                  <ul className="list-disc pl-5 space-y-1.5 text-[13.5px]">
-                    <li>Data riwayat obrolan disimpan secara lokal pada perangkat Anda atau sesi terenkripsi.</li>
-                    <li>Tidak ada penjualan data pribadi kepada pihak ketiga.</li>
-                    <li>Anda memiliki kendali penuh untuk menghapus atau mengekspor riwayat chat kapan saja.</li>
+                  <h4 className="pt-2 font-medium">Pengelolaan Data</h4>
+                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
+                    <li>Anda dapat menghapus, mengarsipkan, atau mengekspor riwayat sesi kerja kapan saja melalui menu Pengaturan dan Sidebar.</li>
+                    <li>Opsi memori lintas percakapan dapat diaktifkan atau dinonaktifkan langsung dari panel Pengaturan.</li>
+                    <li>Lampiran dan prompt hanya dikirimkan saat Anda memulai permintaan ke model atau alat pencarian web yang aktif pada sesi tersebut.</li>
                   </ul>
                 </>
               )}
@@ -770,13 +989,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {activeDocModal === "terms" && (
                 <>
                   <p>
-                    Dengan menggunakan layanan Clint AI, Anda menyetujui ketentuan penggunaan yang berlaku untuk mendukung produktivitas dan etika kecerdasan buatan.
+                    Clint AI disediakan sebagai alat bantu riset dan pemrograman. Sebelum menggunakan hasil kode atau ringkasan informasi untuk kebutuhan produksi, Anda tetap perlu meninjau kembali hasilnya.
                   </p>
-                  <h4 className="font-medium text-[var(--claude-text)] pt-2">Ketentuan Layanan:</h4>
-                  <ul className="list-disc pl-5 space-y-1.5 text-[13.5px]">
-                    <li>Layanan disediakan untuk penggunaan produktif, riset, dan pengembangan perangkat lunak.</li>
-                    <li>Pengguna bertanggung jawab penuh atas konten yang dihasilkan atau dijalankan melalui agen otonom.</li>
-                    <li>Kami berkomitmen menjaga ketersediaan layanan dan pembaruan berkala.</li>
+                  <h4 className="pt-2 font-medium">Ketentuan Penggunaan</h4>
+                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
+                    <li>Gunakan ruang kerja tugas dan fitur eksekusi perintah secara wajar untuk pengembangan perangkat lunak, pengujian, dan riset.</li>
+                    <li>Jangan memasukkan kredensial rahasia sensitif ke dalam prompt publik atau berkas proyek yang akan dibagikan melalui URL pratinjau.</li>
+                    <li>Verifikasi akhir terhadap logika bisnis, keamanan, dan kepatuhan hukum aplikasi tetap menjadi tanggung jawab pengguna.</li>
                   </ul>
                 </>
               )}
@@ -784,23 +1003,58 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {activeDocModal === "blog" && (
                 <>
                   <p>
-                    Ikuti perkembangan terbaru fitur, peningkatan performa, dan standar kualitas di Clint AI.
+                    Catatan pengembangan antarmuka, standar kualitas UI, dan perbaikan keandalan agen di Clint AI.
                   </p>
-                  <h4 className="font-medium text-[var(--claude-text)] pt-2">Pembaruan Terkini:</h4>
-                  <ul className="list-disc pl-5 space-y-1.5 text-[13.5px]">
-                    <li><strong>Desain Antarmuka Baru:</strong> Mengadopsi palet Terracotta & Milk/Dark dengan tata letak editorial yang bersih dan fokus.</li>
-                    <li><strong>Pemeriksaan Tampilan Mobile & Desktop:</strong> Peningkatan ketepatan audit responsif untuk memastikan tidak ada komponen yang keluar layar.</li>
-                    <li><strong>Optimasi Suara Live:</strong> Peningkatan stabilitas reconnect otomatis dan respons suara natural.</li>
+                  <h4 className="pt-2 font-medium">Pembaruan Terbaru</h4>
+                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
+                    <li>
+                      <strong>Pemulihan Tugas Berkelanjutan:</strong> Tombol Lanjutkan kini menyertakan daftar berkas tersimpan serta sisa langkah rencana agar agen langsung melanjutkan file berikutnya tanpa mengulang dari awal.
+                    </li>
+                    <li>
+                      <strong>Audit Kualitas Terpadu:</strong> Pemeriksaan otomatis pada proyek web mencakup larangan emoji Unicode, pemeriksaan kontras WCAG, atribut semantik HTML, serta kelayakan tampilan desktop dan mobile.
+                    </li>
+                    <li>
+                      <strong>Antarmuka Terracotta & Milk/Dark:</strong> Penataan ulang tipografi, kartu workbench asimetris, dan area input prompt yang bersih di tema terang maupun gelap.
+                    </li>
                   </ul>
                 </>
               )}
             </div>
 
-            <div className="mt-8 pt-4 border-t border-[var(--claude-border)] flex justify-end">
+            <div
+              className={`mt-8 flex items-center justify-between border-t pt-4 ${
+                isDark ? "border-[#3E3E3A]" : "border-[#E4E1D8]"
+              }`}
+            >
+              <div className="flex flex-wrap gap-2">
+                {(["docs", "blog", "privacy", "terms"] as DocModalKey[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setActiveDocModal(key)}
+                    className={`cursor-pointer rounded-full px-3 py-1 text-[12px] transition-colors ${
+                      activeDocModal === key
+                        ? "bg-[#C25A38] text-white"
+                        : isDark
+                          ? "bg-[#30302E] text-[#B6B4AC] hover:text-[#ECEAE4]"
+                          : "bg-[#EFECE6] text-[#5E5B54] hover:text-[#1F1E1C]"
+                    }`}
+                  >
+                    {key === "docs" && "Docs"}
+                    {key === "blog" && "Blog"}
+                    {key === "privacy" && "Privacy"}
+                    {key === "terms" && "Terms"}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveDocModal(null)}
-                className="rounded-full bg-[var(--claude-accent)] px-5 py-2 text-xs font-medium text-white hover:bg-[var(--claude-accent-hover)] transition-colors"
+                className={`cursor-pointer rounded-full border px-4 py-1.5 text-[12.5px] font-medium transition-colors ${
+                  isDark
+                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:bg-[#30302E]"
+                    : "border-[#D8D4C9] text-[#1F1E1C] hover:bg-[#EFECE6]"
+                }`}
               >
                 Tutup
               </button>

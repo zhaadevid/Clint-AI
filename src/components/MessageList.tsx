@@ -122,6 +122,8 @@ interface ThinkingBubbleProps {
   thought?: string;
   activities?: SearchActivity[];
   isTaskMode?: boolean;
+  taskPhase?: string;
+  hasContent?: boolean;
   createdAt: number;
   thinkingDurationMs?: number;
   isMessageStreaming: boolean;
@@ -129,6 +131,55 @@ interface ThinkingBubbleProps {
   onToggle: () => void;
   readingFont: ReadingFont;
   onOpenArtifact: (artifact: ArtifactItem) => void;
+}
+
+function deriveLiveActivityLabel(params: {
+  activities: SearchActivity[];
+  hasThought: boolean;
+  hasContent: boolean;
+  taskPhase?: string;
+}): string {
+  const { activities, hasContent, taskPhase } = params;
+  const active =
+    [...activities].reverse().find((a) => a.status === "running") ||
+    (!hasContent ? activities[activities.length - 1] : undefined);
+
+  if (active) {
+    const lbl = (active.label || "").toLowerCase();
+    switch (active.kind) {
+      case "file":
+        if (/hapus|delete|remove/.test(lbl)) return "Delete File";
+        if (/baca|read|daftar|list/.test(lbl)) return "Read File";
+        return "Create File";
+      case "plan":
+        return "Planning";
+      case "search":
+        return "Searching Web";
+      case "scrape":
+        return "Reading Page";
+      case "researcher":
+        return "Deep Research";
+      case "plugin":
+        if (/instal|paket|package|npm/.test(lbl)) return "Installing Packages";
+        if (/perintah|command|run/.test(lbl)) return "Running Command";
+        return "Analyzing Code";
+      case "verify":
+        if (/test|uji/.test(lbl)) return "Running Tests";
+        return "Verifying Build";
+      case "devtools":
+        if (/emulator|android|apk|mobile/.test(lbl)) return "Running Emulator";
+        return "Inspecting Page";
+      case "skill":
+        return "Applying Skill";
+      case "graphiti":
+        return "Recalling Memory";
+    }
+  }
+
+  if (taskPhase === "planning") return "Planning";
+  if (taskPhase === "verifying") return "Verifying Build";
+  if (hasContent) return "Writing Response";
+  return "Thinking";
 }
 
 function cleanThoughtNoise(raw: string): string {
@@ -178,8 +229,12 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
   thought,
   activities = [],
   isTaskMode = false,
+  taskPhase,
+  hasContent = false,
   thinkingDurationMs,
   isMessageStreaming,
+  isOpen,
+  onToggle,
   readingFont,
   onOpenArtifact,
 }) => {
@@ -225,11 +280,20 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
       ? Math.max(0.1, thinkingDurationMs / 1000)
       : undefined;
 
+  const liveActivityLabel = deriveLiveActivityLabel({
+    activities,
+    hasThought: hasThoughtText,
+    hasContent,
+    taskPhase,
+  });
+
   return (
     <AIReasoning
+      open={isOpen}
+      onOpenChange={() => onToggle()}
       isStreaming={isActivelyWorking}
+      activeLabel={liveActivityLabel}
       duration={durationSeconds}
-      collapseWhenDone={true}
       statusNote={liveSearchNote}
       sourceCount={totalSources}
     >
@@ -690,6 +754,8 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               thought={msg.thought}
               activities={msg.activities}
               isTaskMode={Boolean(msg.taskData)}
+              taskPhase={msg.taskData?.phase}
+              hasContent={Boolean(msg.content)}
               createdAt={msg.createdAt}
               thinkingDurationMs={msg.thinkingDurationMs}
               isMessageStreaming={isThinkingPhase}
@@ -725,18 +791,16 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                 <p>{msg.content}</p>
                 {!isGenerating && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {msg.taskData &&
-                      onContinueTask &&
-                      (msg.taskData.workspaceFiles?.length ?? 0) > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onContinueTask(msg.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
-                        >
-                          <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
-                          <span>Lanjutkan</span>
-                        </button>
-                      )}
+                    {msg.taskData && onContinueTask && (
+                      <button
+                        type="button"
+                        onClick={() => onContinueTask(msg.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
+                      >
+                        <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
+                        <span>Lanjutkan</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onRegenerate(msg.id)}
@@ -786,18 +850,16 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                     <p className="break-words">{msg.streamError}</p>
                     {!isGenerating && (
                       <div className="flex flex-wrap items-center gap-2">
-                        {msg.taskData &&
-                          onContinueTask &&
-                          (msg.taskData.workspaceFiles?.length ?? 0) > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => onContinueTask(msg.id)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
-                            >
-                              <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
-                              <span>Lanjutkan</span>
-                            </button>
-                          )}
+                        {msg.taskData && onContinueTask && (
+                          <button
+                            type="button"
+                            onClick={() => onContinueTask(msg.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
+                          >
+                            <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
+                            <span>Lanjutkan</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onRegenerate(msg.id)}
@@ -817,6 +879,41 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
               )}
             </StreamingResponse>
           ) : null}
+
+          {!isGenerating &&
+            !msg.isStreaming &&
+            !msg.isError &&
+            !msg.streamError &&
+            isLast &&
+            msg.taskData &&
+            onContinueTask &&
+            !msg.taskData.finalReport &&
+            msg.taskData.phase !== "completed" &&
+            msg.taskData.clarification?.status !== "waiting" && (
+              <div className="mt-3 p-3.5 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] flex flex-wrap items-center justify-between gap-3 text-sm">
+                <span className="text-xs text-[var(--claude-text-muted)]">
+                  Proses tugas terhenti sebelum laporan akhir selesai.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onContinueTask(msg.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] text-white hover:opacity-90 transition-opacity"
+                  >
+                    <FontAwesomeIcon icon={faPlay} className="text-[10px]" />
+                    <span>Lanjutkan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRegenerate(msg.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--claude-border)] text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
+                  >
+                    <FontAwesomeIcon icon={faRotateRight} className="text-[11px]" />
+                    <span>Ulangi</span>
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
       </div>
     );
@@ -839,7 +936,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [expandedThoughts, setExpandedThoughts] = useState<
-    Record<string, { open: boolean; wasActive: boolean }>
+    Record<string, boolean>
   >({});
 
   const copyText = async (id: string, text: string) => {
@@ -852,10 +949,10 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
   };
 
-  const toggleThought = (id: string, currentOpen: boolean, activeNow: boolean) => {
+  const toggleThought = (id: string) => {
     setExpandedThoughts((prev) => ({
       ...prev,
-      [id]: { open: !currentOpen, wasActive: activeNow },
+      [id]: !(prev[id] ?? false),
     }));
   };
 
@@ -874,27 +971,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   return (
     <div className="w-full max-w-[740px] min-w-0 mx-auto px-4 sm:px-6 pt-4 pb-12 space-y-3.5 overflow-x-hidden">
       {messages.map((msg, idx) => {
-        const runningAct = (msg.activities || []).some(
-          (a) => a.kind !== "plan" && a.status === "running"
-        );
-        const taskPausedOrReported = Boolean(
-          msg.taskData?.clarification?.status === "waiting" ||
-            msg.taskData?.finalReport
-        );
-        const isTaskInProgress =
-          Boolean(msg.taskData) &&
-          Boolean(msg.isStreaming) &&
-          !taskPausedOrReported;
-        const isActivelyThinking =
-          Boolean(msg.isStreaming) &&
-          (runningAct || !Boolean(msg.content) || isTaskInProgress);
-        const override = expandedThoughts[msg.id];
-
-        // Auto-collapse once thinking finishes unless the user manually toggled AFTER it stopped
-        const resolvedOpen =
-          override && override.wasActive === isActivelyThinking
-            ? override.open
-            : isActivelyThinking;
+        const resolvedOpen = expandedThoughts[msg.id] ?? false;
 
         return (
           <MessageRow
@@ -912,9 +989,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             onEditDraftChange={setEditDraft}
             onCancelEdit={() => setEditingId(null)}
             onSubmitEdit={submitEdit}
-            onToggleThought={(id) =>
-              toggleThought(id, resolvedOpen, isActivelyThinking)
-            }
+            onToggleThought={(id) => toggleThought(id)}
             onRegenerate={onRegenerate}
             onContinueTask={onContinueTask}
             onFeedback={onFeedback}

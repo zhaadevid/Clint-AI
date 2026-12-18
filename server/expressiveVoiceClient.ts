@@ -27,11 +27,24 @@ export interface ExpressiveEngineInfo {
 const DEFAULT_INDEXTTS_SPACE = "https://indexteam-indextts-2-demo.hf.space";
 const DEFAULT_CHATTERBOX_SPACE = "https://resembleai-chatterbox.hf.space";
 
+const MAX_GRADIO_AUDIO_BYTES = 10 * 1024 * 1024;
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1";
+}
+
 function normalizeUrl(raw: string | undefined, fallback = ""): string {
   const trimmed = (raw || "").trim() || fallback;
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
+    const isAllowed =
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname));
+    if (!isAllowed) {
+      return fallback ? normalizeUrl(fallback) : "";
+    }
     let clean = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
     if (parsed.hostname === "huggingface.co" || parsed.hostname === "www.huggingface.co") {
       const m = parsed.pathname.match(/^\/spaces\/([a-zA-Z0-9._-]+)\/([a-zA-Z0-9._-]+)/);
@@ -43,7 +56,7 @@ function normalizeUrl(raw: string | undefined, fallback = ""): string {
     }
     return clean;
   } catch {
-    return trimmed.replace(/\/+$/, "");
+    return fallback ? normalizeUrl(fallback) : "";
   }
 }
 
@@ -257,8 +270,30 @@ async function callGradioSseAudio(params: {
         ? audioUrl
         : `${params.baseUrl}${audioUrl.startsWith("/") ? "" : "/"}${audioUrl}`;
 
-      const audioResp = await fetch(resolvedAudioUrl, {
-        headers: headers.Authorization ? { Authorization: headers.Authorization } : undefined,
+      let parsedAudio: URL;
+      let parsedBase: URL;
+      try {
+        parsedAudio = new URL(resolvedAudioUrl);
+        parsedBase = new URL(params.baseUrl);
+      } catch {
+        lastError = "Invalid audio URL";
+        continue;
+      }
+
+      if (
+        parsedAudio.protocol !== "https:" &&
+        !(parsedAudio.protocol === "http:" && isLoopbackHost(parsedAudio.hostname))
+      ) {
+        lastError = "Unsupported audio protocol";
+        continue;
+      }
+
+      const sendAuth =
+        Boolean(headers.Authorization) && parsedAudio.origin === parsedBase.origin;
+
+      const audioResp = await fetch(parsedAudio.toString(), {
+        headers: sendAuth ? { Authorization: headers.Authorization } : undefined,
+        redirect: "error",
         signal: combinedSignal,
       });
 
@@ -267,7 +302,17 @@ async function callGradioSseAudio(params: {
         continue;
       }
 
+      const contentLength = Number(audioResp.headers.get("content-length") || "0");
+      if (Number.isFinite(contentLength) && contentLength > MAX_GRADIO_AUDIO_BYTES) {
+        lastError = "Audio payload exceeds size limit";
+        continue;
+      }
+
       const arrBuf = await audioResp.arrayBuffer();
+      if (arrBuf.byteLength > MAX_GRADIO_AUDIO_BYTES) {
+        lastError = "Audio payload exceeds size limit";
+        continue;
+      }
       const buf = Buffer.from(arrBuf);
       if (buf.length < 256) {
         lastError = "Empty audio buffer";

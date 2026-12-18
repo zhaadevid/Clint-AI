@@ -1,5 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowUp,
@@ -12,10 +14,7 @@ import {
   faFileLines,
   faMicrophone,
   faSpinner,
-  faChevronUp,
   faVideo,
-  faComments,
-  faLayerGroup,
 } from "@fortawesome/free-solid-svg-icons";
 import {
   AttachmentItem,
@@ -23,6 +22,12 @@ import {
   ModelOption,
   WorkspaceMode,
 } from "../types/chat";
+import {
+  AnimatedText,
+  getAgentByModelId,
+  PROMPT_AGENTS,
+  PromptAppType,
+} from "./PromptAgentTextarea";
 
 interface ComposerProps {
   mode: WorkspaceMode;
@@ -36,7 +41,7 @@ interface ComposerProps {
   onRemoveAttachment: (id: string) => void;
   deepResearch: boolean;
   onToggleDeepResearch: () => void;
-  models: ModelOption[];
+  models?: ModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
   onSend: (overrideText?: string) => void;
@@ -153,7 +158,6 @@ export const Composer: React.FC<ComposerProps> = ({
   onRemoveAttachment,
   deepResearch,
   onToggleDeepResearch,
-  models,
   selectedModel,
   onSelectModel,
   onSend,
@@ -167,7 +171,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const [appType, setAppType] = useState<PromptAppType>("Web App");
   const [isListening, setIsListening] = useState(false);
   const [isPreparingAudio, setIsPreparingAudio] = useState(false);
   const [interimVoiceText, setInterimVoiceText] = useState("");
@@ -246,17 +251,31 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [resizeTextarea]);
 
   useEffect(() => {
+    setAppType((prev) => (prev === "Mobile App" ? "Mobile App" : "Web App"));
+  }, [mode]);
+
+  useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (
         menuContainerRef.current &&
         !menuContainerRef.current.contains(e.target as Node)
       ) {
         setMenuOpen(false);
-        setModelMenuOpen(false);
+        setAgentMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        setAgentMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
   }, []);
 
   useEffect(() => {
@@ -267,15 +286,7 @@ export const Composer: React.FC<ComposerProps> = ({
     return () => window.clearTimeout(id);
   }, [voiceError]);
 
-  const currentModelObj = useMemo(
-    () => models.find((m) => m.id === selectedModel) || models[0],
-    [models, selectedModel]
-  );
-
-  const hasBuiltInGemini = useMemo(
-    () => models.some((m) => m.provider === "built-in" && m.available),
-    [models]
-  );
+  const hasBuiltInGemini = true;
   const hasBuiltInGeminiRef = useRef(hasBuiltInGemini);
   useEffect(() => {
     hasBuiltInGeminiRef.current = hasBuiltInGemini;
@@ -992,17 +1003,40 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const activeAgent = useMemo(
+    () => getAgentByModelId(selectedModel),
+    [selectedModel]
+  );
+
+  const cycleComposerAppType = () => {
+    if (isGenerating) return;
+    const order: PromptAppType[] = ["Web App", "Mobile App"];
+    const next = order[(order.indexOf(appType) + 1) % order.length];
+    setAppType(next);
+    if (mode !== "task") {
+      onChangeMode("task");
+    }
+  };
+
   const canSend =
     !isGenerating &&
     !isPreparingAudio &&
     (value.trim().length > 0 || attachments.length > 0);
+
+  const buildEffectiveOverride = (rawText?: string): string | undefined => {
+    if (appType !== "Mobile App") return rawText;
+    const base = (rawText !== undefined ? rawText : value).trim();
+    if (!base) return rawText;
+    if (/\b(flutter|android|mobile|apk|dart)\b/i.test(base)) return rawText;
+    return `${base} (Bangun sebagai aplikasi mobile Flutter & Android lengkap beserta uji coba emulator)`;
+  };
 
   const handleSendClick = () => {
     if (isListening) {
       void stopVoice("send");
       return;
     }
-    onSend();
+    onSend(buildEffectiveOverride());
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1023,7 +1057,10 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const resolvedPlaceholder =
-    placeholder || (mode === "task" ? "Mode Tugas" : "Mode Obrolan");
+    placeholder ||
+    (appType === "Mobile App"
+      ? "Mulai proyek aplikasi mobile Flutter..."
+      : "Mulai proyek baru atau tulis tugas...");
 
   const activePlaceholder = isListening
     ? "Mendengarkan suara..."
@@ -1031,397 +1068,351 @@ export const Composer: React.FC<ComposerProps> = ({
       ? "Memproses suara..."
       : resolvedPlaceholder;
 
-  const renderModelOptionButton = (m: ModelOption) => {
-    const isSelected = m.id === selectedModel;
-    return (
-      <button
-        key={m.id}
-        type="button"
-        role="option"
-        aria-selected={isSelected}
-        onClick={() => {
-          onSelectModel(m.id);
-          setModelMenuOpen(false);
-        }}
-        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
-          isSelected
-            ? "bg-[var(--claude-hover)]"
-            : "hover:bg-[var(--claude-hover)]/70"
-        }`}
-      >
-        <div className="min-w-0 flex-1">
-          <div
-            className={`text-[12.5px] font-medium truncate ${
-              isSelected ? "text-[var(--claude-accent)]" : "text-[var(--claude-text)]"
-            }`}
-          >
-            {m.label}
-          </div>
-          <p className="text-[10.5px] text-[var(--claude-text-muted)] truncate leading-tight mt-0.5">
-            {m.description}
-          </p>
-        </div>
-
-        {isSelected && (
-          <FontAwesomeIcon
-            icon={faCheck}
-            className="text-[11px] text-[var(--claude-accent)] shrink-0"
-          />
-        )}
-      </button>
-    );
-  };
-
   return (
     <div ref={menuContainerRef} className="relative w-full min-w-0 max-w-full">
-      {/* Centered Rounded Sliding-Pill Mode Tabs (shown before chat starts) */}
-      {showModeTabs && (
-        <div className="flex justify-center mb-3 sm:mb-3.5 max-w-full">
-          <div
-            role="tablist"
-            aria-label="Pilih mode obrolan atau tugas"
-            className="relative grid grid-cols-2 max-w-full p-1 rounded-full bg-[var(--claude-sidebar)] border border-[var(--claude-border)] shadow-[0_1px_4px_rgba(0,0,0,0.04)]"
-          >
-            <span
-              aria-hidden="true"
-              className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-[var(--claude-surface)] border border-[var(--claude-border)]/80 shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                mode === "task" ? "translate-x-full" : "translate-x-0"
-              }`}
-            />
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "chat"}
-              disabled={isGenerating}
-              onClick={() => onChangeMode("chat")}
-              className={`relative z-10 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-1.5 sm:py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                mode === "chat"
-                  ? "text-[var(--claude-text)]"
-                  : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-              } disabled:opacity-60`}
+      <LayoutGroup>
+        <AnimatePresence>
+          {agentMenuOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: 10, filter: "blur(8px)" }}
+              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+              exit={{ opacity: 0, y: 16, filter: "blur(8px)" }}
+              transition={{
+                type: "spring",
+                stiffness: 400,
+                damping: 30,
+                mass: 0.8,
+              }}
+              role="listbox"
+              aria-label="Pilih model AI"
+              className="absolute -top-16 left-0 z-40 flex w-fit origin-bottom-left items-center gap-1.5 rounded-full border border-[var(--claude-border)] bg-[var(--claude-surface)]/95 p-1.5 backdrop-blur-xl shadow-lg"
             >
-              <FontAwesomeIcon
-                icon={faComments}
-                className={`text-[12px] transition-colors duration-200 ${
-                  mode === "chat"
-                    ? "text-[var(--claude-accent)]"
-                    : "text-[var(--claude-text-muted)]"
-                }`}
-              />
-              <span>Obrolan</span>
-            </button>
+              {PROMPT_AGENTS.map((agent) => {
+                const isSelected = activeAgent.id === agent.id;
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    aria-label={agent.name}
+                    title={agent.name}
+                    onClick={() => {
+                      onSelectModel(agent.modelId);
+                      setAgentMenuOpen(false);
+                    }}
+                    className={`flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3 transition-all active:scale-95 ${
+                      isSelected
+                        ? "border border-[var(--claude-accent)]/45 bg-[var(--claude-bg)] text-[var(--claude-accent)] shadow-xs"
+                        : "text-[var(--claude-text-muted)] hover:bg-[var(--claude-hover)] hover:text-[var(--claude-text)]"
+                    }`}
+                  >
+                    <span className="shrink-0">{agent.icon}</span>
+                    <span className="text-[12.5px] font-medium whitespace-nowrap">
+                      {agent.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-            <button
+        <motion.div
+          layout
+          className="composer-card relative w-full min-w-0 max-w-full rounded-[28px] sm:rounded-[34px] bg-[var(--claude-surface)] border border-[var(--claude-border)] focus-within:border-[var(--claude-accent)]/55 shadow-[0_12px_36px_rgba(31,30,28,0.08)] dark:shadow-[0_18px_44px_rgba(0,0,0,0.36)] p-3.5 sm:p-4 transition-colors"
+        >
+          {/* Attachment Previews */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 pb-3 min-w-0">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="relative group flex items-center gap-2 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-sidebar)] p-1.5 pr-7 max-w-full sm:max-w-[220px] min-w-0"
+                >
+                  {att.mimeType.startsWith("image/") ? (
+                    <img
+                      src={`data:${att.mimeType};base64,${att.data}`}
+                      alt={att.name}
+                      className="w-10 h-10 rounded-lg object-cover shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-lg bg-[var(--claude-surface)] border border-[var(--claude-border)] flex items-center justify-center shrink-0">
+                      <FontAwesomeIcon
+                        icon={
+                          att.mimeType.startsWith("audio/")
+                            ? faMicrophone
+                            : att.mimeType.startsWith("video/")
+                              ? faVideo
+                              : faFileLines
+                        }
+                        className="text-[13.5px] text-[var(--claude-accent)]"
+                      />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--claude-text)] truncate">
+                      {att.name}
+                    </div>
+                    <div className="text-[11px] text-[var(--claude-text-muted)] tabular-nums">
+                      {att.size < 1024
+                        ? `${att.size} B`
+                        : `${(att.size / 1024).toFixed(1)} KB`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(att.id)}
+                    className="absolute top-1.5 right-1.5 p-0.5 rounded-md text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
+                    aria-label={`Hapus lampiran ${att.name}`}
+                  >
+                    <FontAwesomeIcon icon={faXmark} className="text-[11px]" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Top Row: Floating Agent Switcher Icon + Auto-resizing Textarea */}
+          <div className="flex items-start gap-3 min-w-0">
+            <motion.button
               type="button"
-              role="tab"
-              aria-selected={mode === "task"}
-              disabled={isGenerating}
-              onClick={() => onChangeMode("task")}
-              className={`relative z-10 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-1.5 sm:py-2 rounded-full text-[13px] font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                mode === "task"
-                  ? "text-[var(--claude-text)]"
-                  : "text-[var(--claude-text-muted)] hover:text-[var(--claude-text)]"
-              } disabled:opacity-60`}
+              layoutId={`composer-agent-${activeAgent.id}`}
+              onClick={() => {
+                setMenuOpen(false);
+                setAgentMenuOpen((prev) => !prev);
+              }}
+              aria-expanded={agentMenuOpen}
+              aria-label={`Penyedia AI aktif: ${activeAgent.name}. Klik untuk mengganti`}
+              title={`Penyedia AI: ${activeAgent.name}`}
+              className="mt-0.5 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--claude-border)] bg-[var(--claude-bg)] transition-colors hover:border-[var(--claude-accent)] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
             >
-              <FontAwesomeIcon
-                icon={faLayerGroup}
-                className={`text-[12px] transition-colors duration-200 ${
-                  mode === "task"
-                    ? "text-[var(--claude-accent)]"
-                    : "text-[var(--claude-text-muted)]"
-                }`}
+              {activeAgent.icon}
+            </motion.button>
+
+            <div className="flex-1 min-w-0 pt-1">
+              <textarea
+                ref={textareaRef}
+                rows={showModeTabs ? 2 : 1}
+                value={value}
+                onChange={(e) => {
+                  if (voiceError) setVoiceError(null);
+                  onChange(e.target.value);
+                }}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                placeholder={activePlaceholder}
+                autoFocus={autoFocus}
+                aria-label="Kolom pesan"
+                className="block w-full min-w-0 max-w-full min-h-[28px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[17px] leading-[1.55] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
               />
-              <span>Tugas</span>
-            </button>
+            </div>
           </div>
-        </div>
-      )}
 
-      <div className="composer-card relative w-full min-w-0 max-w-full rounded-[22px] bg-[var(--claude-surface)] border border-[var(--claude-border)] focus-within:border-[#C7C2B6] dark:focus-within:border-[#595750] shadow-[0_2px_14px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)]">
-        {/* Attachment Previews */}
-      {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-3.5 sm:px-4 pt-3 sm:pt-3.5 pb-1 min-w-0">
-          {attachments.map((att) => (
-            <div
-              key={att.id}
-              className="relative group flex items-center gap-2 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-sidebar)] p-1.5 pr-7 max-w-full sm:max-w-[220px] min-w-0"
-            >
-              {att.mimeType.startsWith("image/") ? (
-                <img
-                  src={`data:${att.mimeType};base64,${att.data}`}
-                  alt={att.name}
-                  className="w-10 h-10 rounded-lg object-cover shrink-0"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-lg bg-[var(--claude-surface)] border border-[var(--claude-border)] flex items-center justify-center shrink-0">
+          {/* Bottom Toolbar */}
+          <div className="relative mt-4 flex items-center justify-between gap-2 min-w-0">
+            <div className="flex flex-1 items-center gap-1.5 sm:gap-2 min-w-0">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onAddAttachments(e.target.files);
+                    e.target.value = "";
+                  }
+                }}
+              />
+
+              {/* + Plus Button & Upward Dropdown (Attach & Deep Research) - Leftmost */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentMenuOpen(false);
+                    setMenuOpen((prev) => !prev);
+                  }}
+                  className={`size-9 flex items-center justify-center rounded-full border transition-all focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                    menuOpen
+                      ? "bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
+                      : "bg-[var(--claude-bg)] border-[var(--claude-border)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:border-[var(--claude-accent)]/60"
+                  }`}
+                  title="Tambah lampiran atau mode riset"
+                  aria-label="Tambah lampiran atau mode riset"
+                  aria-expanded={menuOpen}
+                >
                   <FontAwesomeIcon
-                    icon={
-                      att.mimeType.startsWith("audio/")
-                        ? faMicrophone
-                        : att.mimeType.startsWith("video/")
-                          ? faVideo
-                          : faFileLines
-                    }
-                    className="text-[13.5px] text-[var(--claude-accent)]"
+                    icon={faPlus}
+                    className={`text-[13px] transition-transform duration-200 ${
+                      menuOpen ? "rotate-45" : "rotate-0"
+                    }`}
+                  />
+                </button>
+
+                {menuOpen && (
+                  <div
+                    className="absolute bottom-full left-0 mb-2 w-52 rounded-2xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-lg p-1.5 z-40"
+                    role="menu"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors text-left"
+                    >
+                      <FontAwesomeIcon
+                        icon={faFileArrowUp}
+                        className="text-[13px] text-[var(--claude-text-muted)] w-4"
+                      />
+                      <span>File</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleDeepResearch();
+                        setMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors text-left ${
+                        deepResearch
+                          ? "bg-[var(--claude-hover)] text-[var(--claude-accent)]"
+                          : "text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <FontAwesomeIcon
+                          icon={faGlobe}
+                          className={`text-[13px] w-4 ${
+                            deepResearch
+                              ? "text-[var(--claude-accent)]"
+                              : "text-[var(--claude-text-muted)]"
+                          }`}
+                        />
+                        <span>Deep Research</span>
+                      </span>
+                      {deepResearch && (
+                        <FontAwesomeIcon
+                          icon={faCheck}
+                          className="text-[11px] text-[var(--claude-accent)]"
+                        />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Animated AppType Pill Switcher (Web App / Mobile App) */}
+              <motion.button
+                type="button"
+                onClick={cycleComposerAppType}
+                disabled={isGenerating}
+                aria-label={`Jenis proyek: ${appType}. Klik untuk mengganti`}
+                className="inline-flex h-9 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-full border border-[var(--claude-border)] bg-[var(--claude-bg)] px-3.5 transition-all hover:border-[var(--claude-accent)] active:scale-95 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] shrink-0"
+              >
+                <div className="relative flex h-5 items-center overflow-hidden">
+                  <AnimatedText
+                    text={appType}
+                    className="text-[13px] sm:text-[13.5px] font-medium leading-none whitespace-nowrap text-[var(--claude-text)]"
                   />
                 </div>
+                <motion.div
+                  layout
+                  transition={{
+                    type: "spring",
+                    stiffness: 260,
+                    damping: 26,
+                  }}
+                  className="flex flex-col -space-y-1 text-[var(--claude-text-muted)]"
+                >
+                  <ChevronUp size={12} strokeWidth={2.75} aria-hidden="true" />
+                  <ChevronDown size={12} strokeWidth={2.75} aria-hidden="true" />
+                </motion.div>
+              </motion.button>
+
+              {/* Deep Research Active Badge */}
+              {deepResearch && (
+                <button
+                  type="button"
+                  onClick={onToggleDeepResearch}
+                  className="size-9 flex items-center justify-center rounded-full bg-[var(--claude-accent)]/12 border border-[var(--claude-accent)]/35 text-[var(--claude-accent)] hover:bg-[var(--claude-accent)]/20 transition-colors shrink-0"
+                  title="Deep Research aktif (klik untuk matikan)"
+                  aria-label="Matikan Deep Research"
+                >
+                  <FontAwesomeIcon icon={faGlobe} className="text-[13px]" />
+                </button>
               )}
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--claude-text)] truncate">
-                  {att.name}
-                </div>
-                <div className="text-[11px] text-[var(--claude-text-muted)] tabular-nums">
-                  {att.size < 1024
-                    ? `${att.size} B`
-                    : `${(att.size / 1024).toFixed(1)} KB`}
-                </div>
-              </div>
+            </div>
+
+            {/* Right Controls: Voice + Circular Send / Stop */}
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => onRemoveAttachment(att.id)}
-                className="absolute top-1.5 right-1.5 p-0.5 rounded-md text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
-                aria-label={`Hapus lampiran ${att.name}`}
-              >
-                <FontAwesomeIcon icon={faXmark} className="text-[11px]" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Textarea */}
-      <div className="px-3.5 sm:px-4 pt-3 sm:pt-3.5 pb-1.5 sm:pb-2 min-w-0">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={value}
-          onChange={(e) => {
-            if (voiceError) setVoiceError(null);
-            onChange(e.target.value);
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          placeholder={activePlaceholder}
-          autoFocus={autoFocus}
-          aria-label="Kolom pesan"
-          className="block w-full min-w-0 max-w-full min-h-[26px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[15px] leading-[1.55] sm:leading-[1.6] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
-        />
-      </div>
-
-      {/* Bottom Toolbar */}
-      <div className="relative flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 pb-2.5 sm:pb-3 pt-0.5 min-w-0">
-        <div className="flex flex-1 items-center gap-1 sm:gap-1.5 min-w-0">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
-                onAddAttachments(e.target.files);
-                e.target.value = "";
-              }
-            }}
-          />
-
-          {/* + Plus Button & Upward Dropdown */}
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setModelMenuOpen(false);
-                setMenuOpen((prev) => !prev);
-              }}
-              className={`w-8 h-8 flex items-center justify-center rounded-full border transition-all focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                menuOpen
-                  ? "bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
-                  : "bg-transparent border-[var(--claude-border)]/70 text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
-              }`}
-              title="Tambah lampiran atau mode riset"
-              aria-label="Tambah lampiran atau mode riset"
-              aria-expanded={menuOpen}
-            >
-              <FontAwesomeIcon
-                icon={faPlus}
-                className={`text-[13.5px] transition-transform duration-200 ${
-                  menuOpen ? "rotate-45" : "rotate-0"
-                }`}
-              />
-            </button>
-
-            {menuOpen && (
-              <div
-                className="absolute bottom-full left-0 mb-2 w-52 rounded-2xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-lg p-1.5 z-30"
-                role="menu"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors text-left"
-                >
-                  <FontAwesomeIcon
-                    icon={faFileArrowUp}
-                    className="text-[13px] text-[var(--claude-text-muted)] w-4"
-                  />
-                  <span>File</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onToggleDeepResearch();
-                    setMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors text-left ${
-                    deepResearch
+                onClick={toggleVoice}
+                disabled={isGenerating || isPreparingAudio}
+                className={`size-9 rounded-full flex items-center justify-center transition-all shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                  isListening
+                    ? "bg-[var(--claude-accent)] text-white shadow-xs ring-2 ring-[var(--claude-accent)]/30"
+                    : isPreparingAudio
                       ? "bg-[var(--claude-hover)] text-[var(--claude-accent)]"
-                      : "text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
-                  }`}
+                      : "bg-[var(--claude-bg)] border border-[var(--claude-border)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:border-[var(--claude-accent)]/60"
+                }`}
+                title={
+                  isListening
+                    ? "Selesai bicara dan masukkan ke kolom teks"
+                    : isPreparingAudio
+                      ? "Memproses suara..."
+                      : "Rekam pesan suara"
+                }
+                aria-label={isListening ? "Selesai rekam suara" : "Mulai rekam suara"}
+                aria-pressed={isListening}
+              >
+                <FontAwesomeIcon
+                  icon={
+                    isPreparingAudio
+                      ? faSpinner
+                      : isListening
+                        ? faStop
+                        : faMicrophone
+                  }
+                  className={`text-[13px] ${isPreparingAudio ? "animate-spin" : ""}`}
+                />
+              </button>
+
+              {isGenerating ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  className="size-10 rounded-full bg-[var(--claude-text)] text-[var(--claude-bg)] flex items-center justify-center hover:opacity-85 transition-opacity shrink-0"
+                  title="Hentikan respons"
+                  aria-label="Hentikan respons"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <FontAwesomeIcon
-                      icon={faGlobe}
-                      className={`text-[13px] w-4 ${
-                        deepResearch
-                          ? "text-[var(--claude-accent)]"
-                          : "text-[var(--claude-text-muted)]"
-                      }`}
-                    />
-                    <span>Deep Research</span>
-                  </span>
-                  {deepResearch && (
-                    <FontAwesomeIcon
-                      icon={faCheck}
-                      className="text-[11px] text-[var(--claude-accent)]"
-                    />
-                  )}
+                  <FontAwesomeIcon icon={faStop} className="text-[12px]" />
                 </button>
-              </div>
-            )}
-          </div>
-
-          {/* Deep Research: Logo only */}
-          {deepResearch && (
-            <button
-              type="button"
-              onClick={onToggleDeepResearch}
-              className="w-8 h-8 flex items-center justify-center rounded-full bg-[var(--claude-accent)]/12 border border-[var(--claude-accent)]/35 text-[var(--claude-accent)] hover:bg-[var(--claude-accent)]/20 transition-colors shrink-0"
-              title="Deep Research aktif (klik untuk matikan)"
-              aria-label="Matikan Deep Research"
-            >
-              <FontAwesomeIcon icon={faGlobe} className="text-[13.5px]" />
-            </button>
-          )}
-
-          {/* Upward Model Selection Trigger (compact & transparent) */}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              setModelMenuOpen((prev) => !prev);
-            }}
-            className="h-7 px-1 sm:px-1.5 flex items-center gap-1 rounded-md bg-transparent text-[12px] font-medium text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] transition-colors whitespace-nowrap min-w-0 max-w-full sm:max-w-[230px] overflow-hidden focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
-            title="Pilih model AI"
-            aria-label="Pilih model AI"
-            aria-expanded={modelMenuOpen}
-            aria-haspopup="listbox"
-          >
-            <span className="truncate">
-              {currentModelObj?.label || "Clint 3.8 Max"}
-            </span>
-            <FontAwesomeIcon
-              icon={faChevronUp}
-              className={`text-[9.5px] shrink-0 transition-transform duration-200 ${
-                modelMenuOpen ? "rotate-180" : "rotate-0"
-              }`}
-            />
-          </button>
-        </div>
-
-        {/* Upward Model Selection Popover anchored just above the bottom toolbar */}
-        {modelMenuOpen && (
-          <div
-            className="absolute bottom-full left-2.5 w-60 sm:w-64 max-w-[calc(100%-1.25rem)] mb-1.5 rounded-xl bg-[var(--claude-surface)] border border-[var(--claude-border)] shadow-xl z-40 overflow-hidden flex flex-col max-h-[min(34dvh,210px)]"
-            role="listbox"
-            aria-label="Daftar model AI"
-          >
-            <div className="overflow-y-auto p-1 space-y-0.5">
-              {models.map(renderModelOptionButton)}
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSendClick}
+                  disabled={!canSend && !isListening}
+                  className={`size-10 rounded-full flex items-center justify-center transition-all shrink-0 ${
+                    canSend || isListening
+                      ? "bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white shadow-sm hover:scale-105 active:scale-95"
+                      : "bg-[var(--claude-bubble)] text-[var(--claude-text-muted)] opacity-60 cursor-not-allowed"
+                  }`}
+                  title="Kirim pesan"
+                  aria-label="Kirim pesan"
+                >
+                  <ArrowRight size={18} strokeWidth={2.4} aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
-        )}
-
-        {/* Right Controls: Voice + Circular Send / Stop */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={toggleVoice}
-            disabled={isGenerating || isPreparingAudio}
-            className={`w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-              isListening
-                ? "bg-[var(--claude-accent)] text-white shadow-xs ring-2 ring-[var(--claude-accent)]/30"
-                : isPreparingAudio
-                  ? "bg-[var(--claude-hover)] text-[var(--claude-accent)]"
-                  : "bg-transparent border border-[var(--claude-border)]/70 text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)]"
-            }`}
-            title={
-              isListening
-                ? "Selesai bicara dan masukkan ke kolom teks"
-                : isPreparingAudio
-                  ? "Memproses suara..."
-                  : "Rekam pesan suara"
-            }
-            aria-label={isListening ? "Selesai rekam suara" : "Mulai rekam suara"}
-            aria-pressed={isListening}
-          >
-            <FontAwesomeIcon
-              icon={
-                isPreparingAudio
-                  ? faSpinner
-                  : isListening
-                    ? faStop
-                    : faMicrophone
-              }
-              className={`text-[12.5px] ${isPreparingAudio ? "animate-spin" : ""}`}
-            />
-          </button>
-
-          {isGenerating ? (
-            <button
-              type="button"
-              onClick={onStop}
-              className="w-8 h-8 rounded-full bg-[var(--claude-text)] text-[var(--claude-bg)] flex items-center justify-center hover:opacity-85 transition-opacity shrink-0"
-              title="Hentikan respons"
-              aria-label="Hentikan respons"
-            >
-              <FontAwesomeIcon icon={faStop} className="text-[11px]" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleSendClick}
-              disabled={!canSend && !isListening}
-              className={`w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 ${
-                canSend || isListening
-                  ? "bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white shadow-xs"
-                  : "bg-[var(--claude-bubble)] text-[var(--claude-text-muted)] opacity-60 cursor-not-allowed"
-              }`}
-              title="Kirim pesan"
-              aria-label="Kirim pesan"
-            >
-              <FontAwesomeIcon icon={faArrowUp} className="text-[13px]" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      </div>
+        </motion.div>
+      </LayoutGroup>
 
       {voiceError && (
         <div className="mt-2 px-2 text-center text-[11.5px] text-red-600 dark:text-red-400 break-words">
