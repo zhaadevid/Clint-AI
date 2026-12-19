@@ -10,7 +10,7 @@ export type AgentWorkflowPhase =
   | "completed"
   | "error";
 
-export type IdeSurfaceMode = "editor" | "diff" | "preview";
+export type IdeSurfaceMode = "files" | "editor" | "diff" | "preview";
 export type ViewportPreset = "desktop" | "tablet" | "mobile";
 export type PreviewEngine = "workspace" | "sandpack";
 export type BottomDrawerTab = "terminal" | "console";
@@ -43,6 +43,7 @@ export type IdeMachineEvent =
   | { type: "TOGGLE_TERMINAL"; open?: boolean }
   | { type: "SET_BOTTOM_TAB"; tab: BottomDrawerTab }
   | { type: "TOGGLE_EXPLORER"; open?: boolean }
+  | { type: "SYNC_MOBILE_MODE"; isMobile: boolean }
   | { type: "START_INLINE_AI" }
   | { type: "INLINE_AI_READY" }
   | { type: "INLINE_AI_FAIL" }
@@ -55,9 +56,10 @@ const INITIAL_CONTEXT: IdeMachineContext = {
   viewportPreset: "desktop",
   previewEngine: "workspace",
   previewRefreshKey: 0,
-  terminalOpen: true,
-  bottomTab: "terminal",
-  explorerOpen: true,
+  terminalOpen: false,
+  bottomTab: "console",
+  explorerOpen:
+    typeof window !== "undefined" ? window.innerWidth >= 640 : true,
   openTabs: [],
   activeFilePath: null,
   inlineAiStatus: "idle",
@@ -95,7 +97,7 @@ export const ideMachine = setup({
           activeView:
             event.focusEditor === false
               ? context.activeView
-              : context.activeView === "preview"
+              : context.activeView === "preview" || context.activeView === "files"
                 ? "editor"
                 : context.activeView,
         };
@@ -172,6 +174,11 @@ export const ideMachine = setup({
       actions: assign({
         explorerOpen: ({ context, event }) =>
           typeof event.open === "boolean" ? event.open : !context.explorerOpen,
+      }),
+    },
+    SYNC_MOBILE_MODE: {
+      actions: assign({
+        viewportPreset: ({ event }) => (event.isMobile ? "mobile" : "desktop"),
       }),
     },
     START_INLINE_AI: {

@@ -1,6 +1,4 @@
 export const DEFAULT_APP_URL = "https://clintai.biz.id";
-export const DEFAULT_PREVIEW_URL = "https://em.clintai.biz.id";
-export const DEFAULT_PREVIEW_HOST = "em.clintai.biz.id";
 
 const SLUG_RE = /^[a-z0-9_-]{8,64}$/i;
 
@@ -50,18 +48,10 @@ function extractSlugFromPath(rawPath: string | undefined | null): string | null 
   return null;
 }
 
-function isDedicatedClintDomainHost(): boolean {
-  if (typeof window === "undefined") return false;
-  const host = window.location.hostname.toLowerCase();
-  return host === "clintai.biz.id" || host.endsWith(".clintai.biz.id");
-}
-
 export function buildProjectLiveUrl(slug: string, entryPath = ""): string {
   const cleanSlug = encodeURIComponent(slug.trim().toLowerCase());
   const cleanRel = entryPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
-  const basePrefix = isDedicatedClintDomainHost()
-    ? `${DEFAULT_PREVIEW_URL}/${cleanSlug}`
-    : `/p/${cleanSlug}`;
+  const basePrefix = `/p/${cleanSlug}`;
 
   if (!cleanRel || cleanRel.toLowerCase() === "index.html") {
     return `${basePrefix}/`;
@@ -90,23 +80,14 @@ export function resolveProjectLiveUrl(params: {
     try {
       const parsed = new URL(params.projectUrl.trim());
       const host = parsed.hostname.toLowerCase();
-      if (host === DEFAULT_PREVIEW_HOST || host.endsWith(".clintai.biz.id")) {
+      if (host === "clintai.biz.id" || host.endsWith(".clintai.biz.id")) {
         const slug = extractSlugFromPath(parsed.pathname);
         if (slug) return buildProjectLiveUrl(slug, entry);
       }
-      const normalized = params.projectUrl.trim();
-      if (!entry || entry.toLowerCase() === "index.html") {
-        return normalized.endsWith("/") ? normalized : `${normalized}/`;
+      const slugFromUrl = extractSlugFromPath(parsed.pathname);
+      if (slugFromUrl && parsed.pathname.startsWith("/p/")) {
+        return buildProjectLiveUrl(slugFromUrl, entry);
       }
-      const base = normalized.endsWith("/") ? normalized : `${normalized}/`;
-      const encodedRel = entry
-        .replace(/\\/g, "/")
-        .replace(/^\/+/, "")
-        .split("/")
-        .filter(Boolean)
-        .map(encodeURIComponent)
-        .join("/");
-      return `${base}${encodedRel}`;
     } catch {
       // Fall through to slug extraction
     }

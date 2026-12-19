@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { apiFetch } from "../lib/firebaseAuth";
 import {
   ArrowLeft,
   Brain,
@@ -250,7 +251,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!preferences.memoryGroupId) return;
     setIsLoadingMemory(true);
     try {
-      const res = await fetch("/api/memory", {
+      const res = await apiFetch("/api/memory", {
         headers: { "X-Memory-Group": preferences.memoryGroupId },
       });
       if (res.ok) {
@@ -272,7 +273,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleDeleteFact = async (factId: string) => {
     try {
-      const res = await fetch(`/api/memory/fact/${encodeURIComponent(factId)}`, {
+      const res = await apiFetch(`/api/memory/fact/${encodeURIComponent(factId)}`, {
         method: "DELETE",
         headers: { "X-Memory-Group": preferences.memoryGroupId },
       });
@@ -297,7 +298,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleDeleteEpisode = async (episodeId: string) => {
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/memory/episode/${encodeURIComponent(episodeId)}`,
         {
           method: "DELETE",
@@ -319,7 +320,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     setIsClearingMemory(true);
     try {
-      const res = await fetch("/api/memory", {
+      const res = await apiFetch("/api/memory", {
         method: "DELETE",
         headers: { "X-Memory-Group": preferences.memoryGroupId },
       });

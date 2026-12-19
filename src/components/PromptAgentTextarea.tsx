@@ -79,6 +79,10 @@ const APP_TYPE_ORDER: PromptAppType[] = ["Web App", "Mobile App"];
 export interface PromptAgentTextareaProps {
   value: string;
   onChange: (next: string) => void;
+  appType?: PromptAppType;
+  onChangeAppType?: (next: PromptAppType) => void;
+  selectedModel?: string;
+  onSelectModel?: (modelId: string) => void;
   onSubmit: (payload: {
     message: string;
     agent: PromptAgentOption;
@@ -92,17 +96,26 @@ export interface PromptAgentTextareaProps {
 export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
   value,
   onChange,
+  appType: controlledAppType,
+  onChangeAppType,
+  selectedModel: controlledModel,
+  onSelectModel,
   onSubmit,
   isDark = false,
   placeholder = "Bangun web app, aplikasi mobile Flutter, atau tulis tugas...",
   className = "",
 }) => {
-  const [selectedAgent, setSelectedAgent] = useState<PromptAgentOption>(
-    PROMPT_AGENTS[0]
+  const [internalAgent, setInternalAgent] = useState<PromptAgentOption>(
+    () => (controlledModel ? getAgentByModelId(controlledModel) : PROMPT_AGENTS[0])
   );
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [appType, setAppType] = useState<PromptAppType>("Web App");
+  const [internalAppType, setInternalAppType] = useState<PromptAppType>("Web App");
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const selectedAgent = controlledModel
+    ? getAgentByModelId(controlledModel)
+    : internalAgent;
+  const appType = controlledAppType ?? internalAppType;
 
   useEffect(() => {
     const onOutsideClick = (event: MouseEvent) => {
@@ -125,10 +138,22 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
   }, []);
 
   const cycleAppType = () => {
-    setAppType((current) => {
-      const idx = APP_TYPE_ORDER.indexOf(current);
-      return APP_TYPE_ORDER[(idx + 1) % APP_TYPE_ORDER.length];
-    });
+    const idx = APP_TYPE_ORDER.indexOf(appType);
+    const next = APP_TYPE_ORDER[(idx + 1) % APP_TYPE_ORDER.length];
+    if (onChangeAppType) {
+      onChangeAppType(next);
+    } else {
+      setInternalAppType(next);
+    }
+  };
+
+  const handleChooseAgent = (agent: PromptAgentOption) => {
+    if (onSelectModel) {
+      onSelectModel(agent.modelId);
+    } else {
+      setInternalAgent(agent);
+    }
+    setIsMenuOpen(false);
   };
 
   const triggerSubmit = () => {
@@ -176,10 +201,7 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
                       aria-selected={active}
                       aria-label={agent.name}
                       title={agent.name}
-                      onClick={() => {
-                        setSelectedAgent(agent);
-                        setIsMenuOpen(false);
-                      }}
+                      onClick={() => handleChooseAgent(agent)}
                       className={`flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3 transition-all active:scale-95 sm:h-11 ${
                         active
                           ? isDark

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
+import { apiFetch } from "../../lib/firebaseAuth";
 import type * as monacoType from "monaco-editor";
 import {
   Check,
@@ -17,6 +18,7 @@ import { Input } from "../ui/input";
 import { Badge } from "../ui/badge";
 import { IdeFileDocument } from "./types";
 import { InlineAiStatus } from "../../machines/ideMachine";
+import { LanguageFileIcon } from "./LanguageFileIcon";
 
 interface CodeEditorPaneProps {
   theme: "light" | "dark";
@@ -117,7 +119,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     try {
       setInlineError(null);
       onStartInlineAi();
-      const res = await fetch("/api/ide/inline-edit", {
+      const res = await apiFetch("/api/ide/inline-edit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -136,8 +138,13 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       if (!res.ok || !data.editedCode) {
         throw new Error(data.error || "Gagal memproses edit AI.");
       }
+      const cleanModelUsed = (data.modelUsed || "")
+        .replace(/:free$/i, "")
+        .replace(/\b(free|gratis)\b/gi, "")
+        .replace(/\s{2,}/g, " ")
+        .trim();
       setProposedCode(data.editedCode);
-      setProposedModelUsed(data.modelUsed || null);
+      setProposedModelUsed(cleanModelUsed || null);
       onInlineAiSuccess();
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : "Gagal menjalankan edit AI.");
@@ -199,6 +206,10 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                     className="inline-flex items-center gap-1.5 cursor-pointer font-mono whitespace-nowrap"
                     title={tabPath}
                   >
+                    <LanguageFileIcon
+                      fileName={fileName}
+                      language={doc?.language}
+                    />
                     <span>{fileName}</span>
                     {doc?.dirty && (
                       <span
@@ -410,6 +421,12 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
               scrollBeyondLastLine: false,
               smoothScrolling: true,
               automaticLayout: true,
+              renderLineHighlight: "all",
+              bracketPairColorization: { enabled: true },
+              guides: { bracketPairs: true, indentation: true },
+              folding: true,
+              showFoldingControls: "mouseover",
+              lineNumbersMinChars: 3,
               padding: { top: 10, bottom: 10 },
             }}
           />

@@ -340,7 +340,6 @@ export function getOrderedCandidatePlan(
 
 export function buildMergedModelCatalog(): {
   defaultModelId: string;
-  hasXkiroKey: boolean;
   models: ModelCatalogItem[];
 } {
   const hasXkiroKey = Boolean(getXkiroApiKey());
@@ -360,7 +359,7 @@ export function buildMergedModelCatalog(): {
       featured: true,
       requiresKey: false,
       available: anyAvailable,
-      description: "Qwen melalui xKiro dengan rotasi otomatis saat limit",
+      description: "Model Qwen serbaguna dengan dukungan alat dan penalaran",
     },
     {
       id: "gemini",
@@ -374,7 +373,7 @@ export function buildMergedModelCatalog(): {
       featured: true,
       requiresKey: false,
       available: anyAvailable,
-      description: "Gemini 4 Hydrogen via Gemini API dengan failover otomatis",
+      description: "Model Gemini cepat untuk riset, kode, dan tugas multimodal",
     },
     {
       id: "meta",
@@ -388,13 +387,12 @@ export function buildMergedModelCatalog(): {
       featured: true,
       requiresKey: false,
       available: anyAvailable,
-      description: "Model Meta melalui xKiro dengan failover otomatis",
+      description: "Model Meta untuk analisis dan pembuatan kode terarah",
     },
   ];
 
   return {
     defaultModelId: hasGeminiKey ? "gemini" : "qwen",
-    hasXkiroKey,
     models,
   };
 }

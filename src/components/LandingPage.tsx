@@ -1,16 +1,19 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
-  AudioLines,
+  AnimatePresence,
+  motion,
+  useReducedMotion,
+  useScroll,
+  useTransform,
+} from "motion/react";
+import {
   Bot,
   CheckCircle2,
   Code2,
-  FileText,
   Globe,
   Menu,
   Moon,
   ShieldCheck,
-  SlidersHorizontal,
   Sun,
   Terminal,
   X,
@@ -22,13 +25,22 @@ import {
   PromptAgentTextarea,
   PromptAppType,
 } from "./PromptAgentTextarea";
+import { VantaCloudsBackground } from "./VantaCloudsBackground";
 
 export interface LandingPageProps {
   savedConversationsCount: number;
   theme?: "light" | "dark";
+  appType?: PromptAppType;
+  onChangeAppType?: (appType: PromptAppType) => void;
+  selectedModel?: string;
+  onSelectModel?: (modelId: string) => void;
   onToggleTheme?: () => void;
+  onOpenAuth?: () => void;
+  authUserEmail?: string | null;
+  onNavigate?: (path: string) => void;
   onEnterWorkspace: (options?: {
     mode?: WorkspaceMode;
+    appType?: PromptAppType;
     initialPrompt?: string;
     selectedModel?: string;
     openCall?: boolean;
@@ -36,8 +48,8 @@ export interface LandingPageProps {
   }) => void;
 }
 
-type DocModalKey = "docs" | "privacy" | "terms" | "blog";
-type CapabilityKey = "search" | "agent" | "voice";
+type DocModalKey = "docs";
+type CapabilityKey = "search" | "agent";
 
 const CAPABILITY_PANELS: Record<
   CapabilityKey,
@@ -76,41 +88,21 @@ const CAPABILITY_PANELS: Record<
   agent: {
     index: "02",
     label: "Mode Kerja Otonom",
-    title: "Menulis file proyek, memasang paket, dan memverifikasi build",
+    title: "Merencanakan, menulis, mengedit, dan membangun aplikasi",
     summary:
-      "Dalam Mode Kerja, agen bekerja di ruang kerja proyek terisolasi: menulis berkas HTML, TypeScript, React, atau Flutter Android, memasang dependensi, dan memeriksa hasil build sebelum laporan akhir dikirim.",
+      "Dalam Mode Kerja, agen merencanakan arsitektur, menulis dan menyunting file proyek web maupun mobile, menjalankan perintah terminal untuk debugging, serta memverifikasi build langsung di panel editor kanan.",
     modeOption: { mode: "task" },
     ctaLabel: "Buka Mode Kerja",
     highlights: [
-      "Klarifikasi kebutuhan singkat sebelum mulai menulis kode",
-      "Penyimpanan file bertahap agar progres tetap aman jika koneksi terputus",
-      "Audit kualitas kode, kontras WCAG, dan inspeksi layar 1440px serta 375px",
+      "Menulis dan menyunting file multi-bahasa (React, TypeScript, Flutter, Kotlin)",
+      "Menjalankan perintah terminal, pemeriksaan sintaks, dan debugging otomatis",
+      "Pratinjau Web langsung dan simulasi Frame Smartphone untuk aplikasi Mobile",
     ],
     previewTitle: "Ruang Kerja Tugas Terisolasi",
     previewRows: [
-      { tag: "Berkas", text: "Menulis kode lengkap ke workspace tanpa potongan placeholder" },
-      { tag: "Uji", text: "Menjalankan pemeriksaan sintaks, tsc --noEmit, dan npm run build" },
-      { tag: "Pratinjau", text: "Menyediakan tautan preview langsung yang dapat dibuka di tab baru" },
-    ],
-  },
-  voice: {
-    index: "03",
-    label: "Panggilan Suara",
-    title: "Percakapan suara dua arah dengan pemulihan koneksi",
-    summary:
-      "Terhubung melalui antarmuka panggilan suara langsung untuk berdiskusi secara lisan, lengkap dengan kontrol mikrofon, pemilihan karakter suara, serta penyambungan ulang otomatis saat koneksi diam.",
-    modeOption: { openCall: true },
-    ctaLabel: "Mulai Panggilan Suara",
-    highlights: [
-      "Mendukung pengiriman suara ekspresif dan jeda percakapan alami",
-      "Kontrol bisu mikrofon dan penyesuaian profil suara di modal panggilan",
-      "Rekap percakapan tetap tersimpan rapi di riwayat ruang kerja",
-    ],
-    previewTitle: "Sesi Suara Real-Time",
-    previewRows: [
-      { tag: "Audio", text: "Menangkap input mikrofon dengan transkripsi dan respons lisan" },
-      { tag: "Koneksi", text: "Menjaga sesi tetap hidup dan menyambung ulang jika terputus" },
-      { tag: "Kontrol", text: "Pengaturan suara, teks transkrip, dan akhir sesi dalam satu modal" },
+      { tag: "Kode", text: "Menyusun proyek dengan animasi scroll, transisi halus, dan tata letak adaptif" },
+      { tag: "Terminal", text: "Memasang dependensi, menjalankan pengujian, dan memperbaiki galat" },
+      { tag: "Pratinjau", text: "Menampilkan aplikasi Web atau Frame HP Mobile sesuai target proyek" },
     ],
   },
 };
@@ -118,13 +110,65 @@ const CAPABILITY_PANELS: Record<
 export const LandingPage: React.FC<LandingPageProps> = ({
   savedConversationsCount,
   theme = "dark",
+  appType,
+  onChangeAppType,
+  selectedModel,
+  onSelectModel,
   onToggleTheme,
+  onOpenAuth,
+  authUserEmail,
+  onNavigate,
   onEnterWorkspace,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [promptValue, setPromptValue] = useState("");
   const [activeCapability, setActiveCapability] = useState<CapabilityKey>("agent");
   const [activeDocModal, setActiveDocModal] = useState<DocModalKey | null>(null);
+
+  const handleInfoLinkClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    path: string
+  ) => {
+    if (!onNavigate) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    setActiveDocModal(null);
+    onNavigate(path);
+  };
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const capabilitiesRef = useRef<HTMLElement>(null);
+  const workflowsRef = useRef<HTMLElement>(null);
+  const reduceMotion = useReducedMotion() ?? false;
+
+  const { scrollY } = useScroll({
+    container: scrollContainerRef,
+  });
+
+  const { scrollYProgress: capabilitiesProgress } = useScroll({
+    container: scrollContainerRef,
+    target: capabilitiesRef,
+    offset: ["start end", "end start"],
+  });
+
+  const { scrollYProgress: workflowsProgress } = useScroll({
+    container: scrollContainerRef,
+    target: workflowsRef,
+    offset: ["start end", "end start"],
+  });
+
+  // Layered Hero Parallax
+  const heroCloudsY = useTransform(scrollY, [0, 760], [0, 118]);
+  const heroCloudsScale = useTransform(scrollY, [0, 760], [1, 1.08]);
+  const heroCopyY = useTransform(scrollY, [0, 560], [0, -44]);
+  const heroCopyOpacity = useTransform(scrollY, [0, 460], [1, 0.28]);
+  const heroPromptY = useTransform(scrollY, [0, 620], [0, -22]);
+
+  // Mid & Lower Section Parallax
+  const capHeaderY = useTransform(capabilitiesProgress, [0, 1], [34, -26]);
+  const capGridY = useTransform(capabilitiesProgress, [0, 1], [52, -30]);
+  const wfHeaderY = useTransform(workflowsProgress, [0, 1], [30, -22]);
+  const wfLedgerY = useTransform(workflowsProgress, [0, 1], [46, -24]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -140,7 +184,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const handleSubmitHeroPrompt = ({
     message,
     agent,
-    appType,
+    appType: submittedAppType,
   }: {
     message: string;
     agent: PromptAgentOption;
@@ -150,20 +194,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     const targetMode: WorkspaceMode = "task";
 
     let finalPrompt: string | undefined = clean || undefined;
-    if (appType === "Mobile App") {
+    if (submittedAppType === "Mobile App") {
       if (!clean) {
         finalPrompt =
-          "Buat aplikasi mobile Flutter dengan arsitektur Riverpod, Material 3, dan verifikasi emulator Android.";
+          "Buat aplikasi mobile Flutter dengan arsitektur Riverpod, Material 3, transisi halaman halus, dan file proyek lengkap.";
       } else if (!/\b(flutter|android|mobile|apk|dart)\b/i.test(clean)) {
-        finalPrompt = `${clean} (Bangun sebagai aplikasi mobile Flutter & Android lengkap beserta uji coba emulator)`;
+        finalPrompt = `${clean} (Bangun sebagai aplikasi mobile Flutter & Android lengkap beserta struktur file proyeknya)`;
       }
     }
 
     onEnterWorkspace({
       mode: targetMode,
+      appType: submittedAppType,
       selectedModel: agent.modelId,
       initialPrompt: finalPrompt,
     });
+  };
+
+  const scrollToTop = () => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const scrollToSection = (id: string) => {
@@ -177,7 +226,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   return (
     <div
-      className={`h-full w-full overflow-y-auto overflow-x-hidden font-sans transition-colors duration-200 ${
+      ref={scrollContainerRef}
+      className={`relative h-full w-full overflow-y-auto overflow-x-hidden font-sans transition-colors duration-200 ${
         isDark
           ? "bg-[#151515] text-[#ECEAE4] selection:bg-[#D97757]/30 selection:text-white"
           : "bg-[#FAF9F5] text-[#1F1E1C] selection:bg-[#D97757]/20 selection:text-[#1F1E1C]"
@@ -186,19 +236,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <header
         className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${
           isDark
-            ? "border-[#2D2C29] bg-[#151515]/92 text-[#ECEAE4]"
-            : "border-[#E4E1D8] bg-[#FAF9F5]/92 text-[#1F1E1C]"
+            ? "border-[#2D2C29] bg-[#151515]/88 text-[#ECEAE4]"
+            : "border-[#E4E1D8] bg-[#FAF9F5]/88 text-[#1F1E1C]"
         }`}
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-8 min-w-0">
             <button
               type="button"
-              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+              onClick={scrollToTop}
               className="inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-[#D97757]"
             >
               <ClaudeLogo className="size-6 text-[#D97757]" />
-              <span className="text-[17px] font-medium tracking-[-0.02em] whitespace-nowrap">
+              <span className="font-[var(--font-display)] text-[18px] font-medium tracking-[-0.02em] whitespace-nowrap">
                 Clint AI
               </span>
             </button>
@@ -237,12 +287,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </nav>
           </div>
 
-          {savedConversationsCount > 0 && (
-            <div className="hidden items-center sm:flex shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {onToggleTheme && (
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={isDark ? "Ganti ke tema terang" : "Ganti ke tema gelap"}
+                className={`hidden sm:inline-flex size-9 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark
+                    ? "border-[#3E3E3A] bg-[#1F1E1C] text-[#ECEAE4] hover:border-[#D97757]"
+                    : "border-[#D8D4C9] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[#C25A38]"
+                }`}
+              >
+                {isDark ? <Sun className="size-4 text-[#D97757]" /> : <Moon className="size-4 text-[#C25A38]" />}
+              </button>
+            )}
+
+            {savedConversationsCount > 0 && (
               <button
                 type="button"
                 onClick={() => onEnterWorkspace()}
-                className={`cursor-pointer whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                className={`hidden sm:inline-flex cursor-pointer whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
                   isDark
                     ? "text-[#B6B4AC] hover:text-[#ECEAE4]"
                     : "text-[#5E5B54] hover:text-[#1F1E1C]"
@@ -250,24 +315,38 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 Riwayat ({savedConversationsCount})
               </button>
-            </div>
-          )}
+            )}
 
-          <div className="flex items-center gap-2 sm:hidden shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-expanded={mobileMenuOpen}
-              aria-label={mobileMenuOpen ? "Tutup menu" : "Buka menu"}
-              className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] ${
-                isDark
-                  ? "border-[#3E3E3A] text-[#ECEAE4]"
-                  : "border-[#D8D4C9] text-[#1F1E1C]"
-              }`}
-            >
-              {mobileMenuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
-              <span>Menu</span>
-            </button>
+            {onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className={`hidden sm:inline-flex min-h-[36px] cursor-pointer items-center whitespace-nowrap rounded-full border px-4 py-1.5 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark
+                    ? "border-[#3E3E3A] bg-[#1F1E1C] text-[#ECEAE4] hover:border-[#D97757]"
+                    : "border-[#E4E1D8] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[#C25A38]"
+                }`}
+              >
+                {authUserEmail ? "Akun" : "Masuk"}
+              </button>
+            )}
+
+            <div className="flex items-center gap-2 sm:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                aria-expanded={mobileMenuOpen}
+                aria-label={mobileMenuOpen ? "Tutup menu" : "Buka menu"}
+                className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] ${
+                  isDark
+                    ? "border-[#3E3E3A] text-[#ECEAE4]"
+                    : "border-[#D8D4C9] text-[#1F1E1C]"
+                }`}
+              >
+                {mobileMenuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
+                <span>Menu</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -316,104 +395,222 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Riwayat ({savedConversationsCount})
                 </button>
               )}
+              {onOpenAuth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAuth();
+                  }}
+                  className={`min-h-[42px] rounded-md px-3 text-left text-[14px] font-medium ${
+                    isDark ? "text-[#D97757] hover:text-[#ECEAE4]" : "text-[#C25A38] hover:text-[#1F1E1C]"
+                  }`}
+                >
+                  {authUserEmail ? `Akun (${authUserEmail})` : "Masuk / Daftar"}
+                </button>
+              )}
             </div>
           </div>
         )}
       </header>
 
-      <main>
-        {/* Hero: Retool-inspired thin weight 300 display + two-tone split + contrasting Milk prompt card */}
-        <section className="mx-auto max-w-5xl px-4 pt-12 pb-16 sm:px-6 sm:pt-20 sm:pb-24">
-          <div className="mx-auto max-w-3xl text-center">
-            <h1
-              className={`text-[clamp(2.25rem,5.2vw,4.3rem)] font-light leading-[1.06] tracking-[-0.025em] ${
-                isDark ? "text-[#ECEAE4]" : "text-[#151515]"
-              }`}
-            >
-              <span className="block">Riset, tulis kode, dan uji.</span>
-              <span className="mt-1.5 block">
-                Dalam satu ruang kerja terarah.
-              </span>
-            </h1>
+      <main className="relative">
+        {/* Hero Section: Vanta.js CLOUDS background with layered parallax and smooth bottom blur transition */}
+        <section className="relative w-full overflow-hidden">
+          {/* Parallax Vanta CLOUDS Background */}
+          <motion.div
+            style={
+              reduceMotion
+                ? undefined
+                : { y: heroCloudsY, scale: heroCloudsScale }
+            }
+            className="pointer-events-none absolute -inset-x-6 -top-12 -bottom-16 origin-center will-change-transform"
+          >
+            <VantaCloudsBackground isDark={isDark} />
+          </motion.div>
 
-            <p
-              className={`mx-auto mt-6 max-w-xl text-[15px] font-normal leading-[1.6] ${
-                isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
-              }`}
-            >
-              Clint AI menyatukan riset web bersitasi, agen kerja untuk membangun serta memverifikasi proyek multi-file web dan mobile, serta panggilan suara dua arah.
-            </p>
+          {/* Clean, neutral contrast veil keeping text crisp over moving Vanta clouds */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: isDark
+                ? "linear-gradient(to bottom, rgba(21,21,21,0.52) 0%, rgba(21,21,21,0.34) 48%, rgba(21,21,21,0.68) 100%)"
+                : "linear-gradient(to bottom, rgba(250,249,245,0.66) 0%, rgba(250,249,245,0.44) 48%, rgba(250,249,245,0.72) 100%)",
+            }}
+          />
 
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace({ mode: "task" })}
-                className="min-h-[44px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-6 py-2.5 text-[14.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97757]"
-              >
-                Buka Ruang Kerja
-              </button>
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace({ openCall: true })}
-                className={`min-h-[44px] cursor-pointer whitespace-nowrap rounded-full border px-6 py-2.5 text-[14.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
-                  isDark
-                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[#D97757] hover:bg-white/[0.04]"
-                    : "border-[#D8D4C9] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[#C25A38]"
+          {/* Foreground Hero Content with independent parallax layers */}
+          <div className="relative z-20 mx-auto max-w-5xl px-4 pt-12 pb-24 sm:px-6 sm:pt-20 sm:pb-32">
+            <motion.div
+              style={
+                reduceMotion
+                  ? undefined
+                  : { y: heroCopyY, opacity: heroCopyOpacity }
+              }
+              initial={reduceMotion ? false : { opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              className="mx-auto max-w-3xl text-center will-change-transform"
+            >
+              <p
+                className={`mb-5 font-mono text-[11px] uppercase tracking-[0.22em] ${
+                  isDark ? "text-[#D97757]" : "text-[#C25A38]"
                 }`}
               >
-                Panggilan Suara
-              </button>
-            </div>
+                00 / Studio Agen Terintegrasi
+              </p>
+
+              <h1
+                className={`font-[var(--font-display)] text-[clamp(2.35rem,5.4vw,4.55rem)] font-light leading-[1.04] tracking-[-0.025em] ${
+                  isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                }`}
+              >
+                <span className="block">Riset, tulis kode, dan uji.</span>
+                <span
+                  className={`mt-1.5 block italic font-normal ${
+                    isDark ? "text-[#D97757]" : "text-[#C25A38]"
+                  }`}
+                >
+                  Dalam satu ruang kerja terarah.
+                </span>
+              </h1>
+
+              <p
+                className={`mx-auto mt-6 max-w-xl text-[15.5px] font-normal leading-[1.65] ${
+                  isDark ? "text-[#CFCBC2]" : "text-[#4A4741]"
+                }`}
+              >
+                Clint AI merencanakan, menulis serta menyunting file, menjalankan terminal dan debugging, hingga membangun aplikasi web dan mobile dengan pratinjau langsung.
+              </p>
+
+              <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenAuth && !authUserEmail
+                      ? onOpenAuth()
+                      : onEnterWorkspace({ mode: "task" })
+                  }
+                  className="min-h-[44px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-7 py-2.5 text-[14.5px] font-medium text-white shadow-[0_8px_24px_rgba(194,90,56,0.28)] transition-all hover:bg-[#AE4D2D] hover:shadow-[0_10px_28px_rgba(194,90,56,0.36)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97757]"
+                >
+                  Mulai Sekarang
+                </button>
+              </div>
+            </motion.div>
+
+            <motion.div
+              style={reduceMotion ? undefined : { y: heroPromptY }}
+              initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.72, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+              className="mx-auto mt-12 max-w-2xl sm:mt-16 will-change-transform"
+            >
+              <PromptAgentTextarea
+                value={promptValue}
+                onChange={setPromptValue}
+                appType={appType}
+                onChangeAppType={onChangeAppType}
+                selectedModel={selectedModel}
+                onSelectModel={onSelectModel}
+                onSubmit={handleSubmitHeroPrompt}
+                isDark={isDark}
+              />
+            </motion.div>
           </div>
 
-          <div className="mx-auto mt-12 max-w-2xl sm:mt-16">
-            <PromptAgentTextarea
-              value={promptValue}
-              onChange={setPromptValue}
-              onSubmit={handleSubmitHeroPrompt}
-              isDark={isDark}
+          {/* Smooth bottom-edge blur & fade transition matching page surface */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32 sm:h-44"
+          >
+            <div
+              className="absolute inset-0 backdrop-blur-xl"
+              style={{
+                WebkitBackdropFilter: "blur(20px)",
+                backdropFilter: "blur(20px)",
+                WebkitMaskImage:
+                  "linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 45%, rgba(0,0,0,0.92) 78%, black 100%)",
+                maskImage:
+                  "linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 45%, rgba(0,0,0,0.92) 78%, black 100%)",
+              }}
+            />
+            <div
+              className="absolute inset-0"
+              style={{
+                background: isDark
+                  ? "linear-gradient(to bottom, rgba(21,21,21,0) 0%, rgba(21,21,21,0.52) 55%, #151515 100%)"
+                  : "linear-gradient(to bottom, rgba(250,249,245,0) 0%, rgba(250,249,245,0.52) 55%, #FAF9F5 100%)",
+              }}
             />
           </div>
         </section>
 
-        {/* Non-classic interactive workbench section: Asymmetric 12-col split with crisp 4px structural radii */}
+        {/* Non-classic interactive workbench section with parallax depth */}
         <section
+          ref={capabilitiesRef}
           id="landing-capabilities"
-          className={`border-y py-16 sm:py-24 ${
-            isDark ? "border-[#2D2C29] bg-[#1B1A18]" : "border-[#E4E1D8] bg-[#F4F3EE]"
+          className={`relative border-b py-16 sm:py-24 overflow-hidden ${
+            isDark ? "border-[#2D2C29] bg-[#151515]" : "border-[#E4E1D8] bg-[#FAF9F5]"
           }`}
         >
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+            <motion.div
+              style={reduceMotion ? undefined : { y: capHeaderY }}
+              initial={reduceMotion ? false : { opacity: 0, y: 22 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.2 }}
+              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+              className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end will-change-transform"
+            >
               <div className="max-w-2xl">
+                <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-[#C25A38] dark:text-[#D97757]">
+                  01 / KEMAMPUAN TERINTEGRASI
+                </p>
                 <h2
-                  className={`text-[clamp(1.85rem,3.4vw,2.85rem)] font-light leading-[1.1] tracking-[-0.02em] ${
+                  className={`font-[var(--font-display)] text-[clamp(1.9rem,3.6vw,3rem)] font-light leading-[1.08] tracking-[-0.02em] ${
                     isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                   }`}
                 >
                   <span>Alur kerja utama.</span>
-                  <span className={`block mt-1 ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
+                  <span
+                    className={`block mt-1 italic font-normal ${
+                      isDark ? "text-[#B6B4AC]" : "text-[#6E6B63]"
+                    }`}
+                  >
                     Fokus penuh dari riset hingga verifikasi.
                   </span>
                 </h2>
               </div>
               <p
-                className={`max-w-sm text-[14px] font-normal leading-[1.55] ${
+                className={`max-w-sm text-[14px] font-normal leading-[1.6] ${
                   isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                 }`}
               >
                 Setiap langkah terhubung dalam satu riwayat kerja sehingga konteks proyek tidak perlu diulang dari awal.
               </p>
-            </div>
+            </motion.div>
 
-            <div className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <motion.div
+              style={reduceMotion ? undefined : { y: capGridY }}
+              initial={reduceMotion ? false : { opacity: 0, y: 26 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.12 }}
+              transition={{ duration: 0.6, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+              className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12 will-change-transform"
+            >
               {/* Left architectural index selector (5 cols) */}
-              <div className="flex flex-col divide-y rounded-2xl border lg:col-span-5 overflow-hidden self-start w-full min-w-0 border-[#3E3E3A]/60 dark:divide-[#2D2C29] divide-[#E4E1D8]">
-                {(["search", "agent", "voice"] as CapabilityKey[]).map((key) => {
+              <div
+                className={`flex flex-col divide-y rounded-2xl border lg:col-span-5 overflow-hidden self-start w-full min-w-0 ${
+                  isDark
+                    ? "border-[#2D2C29] divide-[#2D2C29]"
+                    : "border-[#E4E1D8] divide-[#E4E1D8]"
+                }`}
+              >
+                {(["search", "agent"] as CapabilityKey[]).map((key) => {
                   const item = CAPABILITY_PANELS[key];
                   const active = activeCapability === key;
-                  const Icon =
-                    key === "search" ? Globe : key === "agent" ? Bot : AudioLines;
+                  const Icon = key === "search" ? Globe : Bot;
 
                   return (
                     <button
@@ -445,14 +642,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <span
-                            className={`text-[15.5px] font-medium ${
+                            className={`font-[var(--font-display)] text-[17px] font-medium tracking-[-0.01em] ${
                               isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                             }`}
                           >
                             {item.label}
                           </span>
                           <Icon
-                            className={`size-4 shrink-0 ${
+                            className={`size-4 shrink-0 transition-transform duration-200 group-hover:scale-110 ${
                               active
                                 ? "text-[#D97757]"
                                 : isDark
@@ -484,164 +681,164 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     : "border-[#E4E1D8] bg-[#FFFFFF]"
                 }`}
               >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-4 border-[#3E3E3A]/40 dark:border-[#3E3E3A] border-[#E4E1D8]">
-                    <span className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
-                      {currentCap.index} / {currentCap.label}
-                    </span>
-                    <span
-                      className={`text-[12px] ${
-                        isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
-                      }`}
-                    >
-                      {currentCap.previewTitle}
-                    </span>
-                  </div>
-
-                  <h3
-                    className={`mt-5 text-[22px] font-normal leading-[1.25] tracking-[-0.015em] ${
-                      isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
-                    }`}
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={activeCapability}
+                    initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
+                    transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                    className="flex flex-col justify-between h-full"
                   >
-                    {currentCap.title}
-                  </h3>
+                    <div>
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2 border-b pb-4 ${
+                          isDark ? "border-[#3E3E3A]" : "border-[#E4E1D8]"
+                        }`}
+                      >
+                        <span className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
+                          {currentCap.index} / {currentCap.label}
+                        </span>
+                        <span
+                          className={`font-mono text-[11.5px] ${
+                            isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                          }`}
+                        >
+                          {currentCap.previewTitle}
+                        </span>
+                      </div>
 
-                  <p
-                    className={`mt-3 text-[14.5px] font-normal leading-[1.6] ${
-                      isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
-                    }`}
-                  >
-                    {currentCap.summary}
-                  </p>
-
-                  <ul className="mt-6 space-y-2.5">
-                    {currentCap.highlights.map((point) => (
-                      <li
-                        key={point}
-                        className={`flex items-start gap-2.5 text-[13.5px] ${
+                      <h3
+                        className={`mt-5 font-[var(--font-display)] text-[24px] font-normal leading-[1.2] tracking-[-0.015em] ${
                           isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                         }`}
                       >
-                        <CheckCircle2
-                          className="mt-0.5 size-4 shrink-0 text-[#C25A38] dark:text-[#D97757]"
-                          strokeWidth={1.8}
-                          aria-hidden="true"
-                        />
-                        <span>{point}</span>
-                      </li>
-                    ))}
-                  </ul>
+                        {currentCap.title}
+                      </h3>
 
-                  {/* Compact execution strip inside workbench */}
-                  <div
-                    className={`mt-7 divide-y rounded-xl border overflow-hidden ${
-                      isDark
-                        ? "divide-[#2E2E2B] border-[#3E3E3A] bg-[#1A1A18]"
-                        : "divide-[#E4E1D8] border-[#E4E1D8] bg-[#FAF9F5]"
-                    }`}
-                  >
-                    {currentCap.previewRows.map((row) => (
-                      <div
-                        key={row.tag}
-                        className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4"
+                      <p
+                        className={`mt-3 text-[14.5px] font-normal leading-[1.65] ${
+                          isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                        }`}
                       >
-                        <span className="w-20 shrink-0 font-mono text-[11.5px] uppercase tracking-[0.06em] text-[#C25A38] dark:text-[#D97757]">
-                          {row.tag}
-                        </span>
-                        <span
-                          className={`text-[13px] ${
-                            isDark ? "text-[#CBCCC4]" : "text-[#4E4B45]"
-                          }`}
-                        >
-                          {row.text}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                        {currentCap.summary}
+                      </p>
 
-                <div className="mt-7 flex items-center justify-between pt-4 border-t border-[#3E3E3A]/40 dark:border-[#3E3E3A] border-[#E4E1D8]">
-                  <button
-                    type="button"
-                    onClick={() => onEnterWorkspace(currentCap.modeOption)}
-                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-full bg-[#C25A38] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-[#D97757]"
-                  >
-                    <span>{currentCap.ctaLabel}</span>
-                    <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden="true" />
-                  </button>
-                </div>
+                      <ul className="mt-6 space-y-2.5">
+                        {currentCap.highlights.map((point) => (
+                          <li
+                            key={point}
+                            className={`flex items-start gap-2.5 text-[13.5px] ${
+                              isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                            }`}
+                          >
+                            <CheckCircle2
+                              className="mt-0.5 size-4 shrink-0 text-[#C25A38] dark:text-[#D97757]"
+                              strokeWidth={1.8}
+                              aria-hidden="true"
+                            />
+                            <span>{point}</span>
+                          </li>
+                        ))}
+                      </ul>
+
+                      {/* Compact execution strip inside workbench */}
+                      <div
+                        className={`mt-7 divide-y rounded-xl border overflow-hidden ${
+                          isDark
+                            ? "divide-[#2E2E2B] border-[#3E3E3A] bg-[#1A1A18]"
+                            : "divide-[#E4E1D8] border-[#E4E1D8] bg-[#FAF9F5]"
+                        }`}
+                      >
+                        {currentCap.previewRows.map((row) => (
+                          <div
+                            key={row.tag}
+                            className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4"
+                          >
+                            <span className="w-20 shrink-0 font-mono text-[11.5px] uppercase tracking-[0.06em] text-[#C25A38] dark:text-[#D97757]">
+                              {row.tag}
+                            </span>
+                            <span
+                              className={`text-[13px] ${
+                                isDark ? "text-[#CBCCC4]" : "text-[#4E4B45]"
+                              }`}
+                            >
+                              {row.text}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </motion.div>
+                </AnimatePresence>
               </div>
-            </div>
+            </motion.div>
           </div>
         </section>
 
-        {/* Architectural Ledger Section: Workflow & Standards without classic rounded cards */}
+        {/* Architectural Ledger Section with staggered parallax & scroll choreography */}
         <section
+          ref={workflowsRef}
           id="landing-workflows"
-          className="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24"
+          className="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24 overflow-hidden"
         >
-          <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-end">
+          <motion.div
+            style={reduceMotion ? undefined : { y: wfHeaderY }}
+            initial={reduceMotion ? false : { opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+            className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-end will-change-transform"
+          >
             <div className="lg:col-span-7">
+              <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-[#C25A38] dark:text-[#D97757]">
+                02 / STANDAR EKSEKUSI
+              </p>
               <h2
-                className={`text-[clamp(1.75rem,3.2vw,2.75rem)] font-light leading-[1.12] tracking-[-0.02em] ${
+                className={`font-[var(--font-display)] text-[clamp(1.8rem,3.4vw,2.85rem)] font-light leading-[1.1] tracking-[-0.02em] ${
                   isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                 }`}
               >
                 <span>Proses terlihat jelas.</span>
-                <span className={`block mt-1 ${isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"}`}>
+                <span
+                  className={`block mt-1 italic font-normal ${
+                    isDark ? "text-[#B6B4AC]" : "text-[#6E6B63]"
+                  }`}
+                >
                   Dari kueri pertama hingga hasil verifikasi.
                 </span>
               </h2>
             </div>
-
-            <div className="flex flex-wrap gap-3 lg:col-span-5 lg:justify-end">
-              <button
-                type="button"
-                onClick={() =>
-                  onEnterWorkspace({
-                    mode: "task",
-                    initialPrompt:
-                      "Buat halaman kalkulator estimasi biaya proyek sederhana dengan ringkasan rincian dan verifikasi build.",
-                  })
-                }
-                className="min-h-[42px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-[#D97757]"
-              >
-                Uji Tugas Baru
-              </button>
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace({ openSettings: true })}
-                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border px-5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
-                  isDark
-                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[#D97757]"
-                    : "border-[#D8D4C9] bg-[#FFFFFF] text-[#1F1E1C] hover:border-[#C25A38]"
-                }`}
-              >
-                <SlidersHorizontal className="size-3.5 text-[#D97757]" strokeWidth={1.8} />
-                <span>Pengaturan</span>
-              </button>
-            </div>
-          </div>
+          </motion.div>
 
           {/* Hairline-bordered architectural spec grid */}
-          <div
+          <motion.div
             id="landing-standards"
-            className={`mt-10 grid grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-3 md:divide-x md:divide-y-0 ${
+            style={reduceMotion ? undefined : { y: wfLedgerY }}
+            initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.12 }}
+            transition={{ duration: 0.6, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
+            className={`mt-10 grid grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-3 md:divide-x md:divide-y-0 will-change-transform ${
               isDark
                 ? "divide-[#2D2C29] border-[#2D2C29] bg-[#1C1B19]"
                 : "divide-[#E4E1D8] border-[#E4E1D8] bg-[#FFFFFF]"
             }`}
           >
-            <div className="flex flex-col justify-between p-6 sm:p-7">
+            <div className="group flex flex-col justify-between p-6 sm:p-7 transition-colors hover:bg-[#D97757]/[0.03]">
               <div>
                 <div className="flex items-center justify-between border-t-2 border-[#D97757] pt-4">
                   <span className="font-mono text-[12px] text-[#C25A38] dark:text-[#D97757]">
                     01 / RISET WEB
                   </span>
-                  <Globe className="size-4 text-[#D97757]" strokeWidth={1.8} aria-hidden="true" />
+                  <Globe
+                    className="size-4 text-[#D97757] transition-transform duration-200 group-hover:scale-110"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
                 </div>
                 <h3
-                  className={`mt-4 text-[18px] font-normal ${
+                  className={`mt-4 font-[var(--font-display)] text-[20px] font-normal leading-snug ${
                     isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                   }`}
                 >
@@ -660,27 +857,31 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-col justify-between p-6 sm:p-7">
+            <div className="group flex flex-col justify-between p-6 sm:p-7 transition-colors hover:bg-[#D97757]/[0.03]">
               <div>
                 <div className="flex items-center justify-between border-t-2 border-[#D97757] pt-4">
                   <span className="font-mono text-[12px] text-[#C25A38] dark:text-[#D97757]">
                     02 / AUDIT DESAIN & KODE
                   </span>
-                  <ShieldCheck className="size-4 text-[#D97757]" strokeWidth={1.8} aria-hidden="true" />
+                  <ShieldCheck
+                    className="size-4 text-[#D97757] transition-transform duration-200 group-hover:scale-110"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
                 </div>
                 <h3
-                  className={`mt-4 text-[18px] font-normal ${
+                  className={`mt-4 font-[var(--font-display)] text-[20px] font-normal leading-snug ${
                     isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                   }`}
                 >
-                  Pemeriksaan UI, aksesibilitas, dan teks
+                  Antarmuka hidup, bukan template kaku
                 </h3>
                 <p
                   className={`mt-2.5 text-[14px] font-normal leading-[1.6] ${
                     isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                   }`}
                 >
-                  Sistem memeriksa kepatuhan bebas emoji Unicode, keselarasan rasio kontras WCAG, atribut HTML semantik, serta tata letak pada ukuran 1440px dan 375px.
+                  Sistem memastikan aplikasi hadir dengan animasi scroll, transisi perpindahan halaman, keselarasan rasio kontras WCAG, serta bebas emoji Unicode.
                 </p>
               </div>
               <p className={`mt-6 font-mono text-[11.5px] ${isDark ? "text-[#8B867F]" : "text-[#6E6B63]"}`}>
@@ -688,34 +889,38 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-col justify-between p-6 sm:p-7">
+            <div className="group flex flex-col justify-between p-6 sm:p-7 transition-colors hover:bg-[#D97757]/[0.03]">
               <div>
                 <div className="flex items-center justify-between border-t-2 border-[#D97757] pt-4">
                   <span className="font-mono text-[12px] text-[#C25A38] dark:text-[#D97757]">
-                    03 / BUILD & LANJUTKAN
+                    03 / EDITOR & PRATINJAU
                   </span>
-                  <Terminal className="size-4 text-[#D97757]" strokeWidth={1.8} aria-hidden="true" />
+                  <Terminal
+                    className="size-4 text-[#D97757] transition-transform duration-200 group-hover:scale-110"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
                 </div>
                 <h3
-                  className={`mt-4 text-[18px] font-normal ${
+                  className={`mt-4 font-[var(--font-display)] text-[20px] font-normal leading-snug ${
                     isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
                   }`}
                 >
-                  Progres file tersimpan per langkah
+                  File Explorer & pratinjau smartphone langsung
                 </h3>
                 <p
                   className={`mt-2.5 text-[14px] font-normal leading-[1.6] ${
                     isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                   }`}
                 >
-                  Setiap file proyek langsung ditulis ke ruang kerja dan diuji lewat TypeScript/build. Jika koneksi terputus di tengah tugas, tombol Lanjutkan menyambung dari file terakhir.
+                  Panel Code Editor dan File Explorer muncul di kanan pada desktop maupun ponsel. Proyek Mobile langsung memutar pratinjau di dalam bingkai HP.
                 </p>
               </div>
               <p className={`mt-6 font-mono text-[11.5px] ${isDark ? "text-[#8B867F]" : "text-[#6E6B63]"}`}>
-                Workspace Multi-File & Preview
+                Workspace Multi-File & Simulasi HP
               </p>
             </div>
-          </div>
+          </motion.div>
         </section>
       </main>
 
@@ -738,30 +943,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <p className="font-mono text-[12px] uppercase tracking-[0.08em] text-[#C25A38] dark:text-[#D97757]">
                 Ruang Kerja Clint AI
               </p>
-              <h2 className="mt-2 text-[clamp(1.45rem,2.6vw,2.1rem)] font-light tracking-[-0.02em]">
+              <h2 className="mt-2 font-[var(--font-display)] text-[clamp(1.55rem,2.7vw,2.2rem)] font-light tracking-[-0.02em]">
                 Siap mengerjakan sesi berikutnya?
               </h2>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace({ mode: "task" })}
-                className="min-h-[42px] cursor-pointer whitespace-nowrap rounded-full bg-[#C25A38] px-5 py-2 text-[13.5px] font-medium text-white transition-colors hover:bg-[#AE4D2D] focus-visible:outline-2 focus-visible:outline-[#D97757]"
-              >
-                Buat Proyek di Mode Kerja
-              </button>
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace({ openCall: true })}
-                className={`min-h-[42px] cursor-pointer whitespace-nowrap rounded-full border px-5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
-                  isDark
-                    ? "border-[#3E3E3A] text-[#ECEAE4] hover:border-[#D97757]"
-                    : "border-[#D2CEC3] bg-[#FAF9F5] text-[#1F1E1C] hover:border-[#C25A38]"
-                }`}
-              >
-                Panggilan Suara
-              </button>
             </div>
           </div>
 
@@ -770,7 +954,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="lg:col-span-5 space-y-3">
               <div className="flex items-center gap-2.5">
                 <ClaudeLogo className="size-5 text-[#D97757]" />
-                <span className="text-[15.5px] font-medium tracking-[-0.01em]">Clint AI</span>
+                <span className="font-[var(--font-display)] text-[16.5px] font-medium tracking-[-0.01em]">
+                  Clint AI
+                </span>
               </div>
               <p
                 className={`max-w-sm text-[13.5px] font-normal leading-[1.6] ${
@@ -779,28 +965,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 Antarmuka kerja untuk riset web bersitasi, penulisan kode multi-file dengan verifikasi build, dan panggilan suara langsung.
               </p>
-              {onToggleTheme ? (
-                <button
-                  type="button"
-                  onClick={onToggleTheme}
-                  className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
-                    isDark
-                      ? "border-[#3E3E3A] bg-[#242424] text-[#ECEAE4] hover:border-[#D97757]"
-                      : "border-[#D8D4C9] bg-[#FAF9F5] text-[#1F1E1C] hover:border-[#C25A38]"
-                  }`}
-                >
-                  {isDark ? <Sun className="size-3.5 text-[#D97757]" /> : <Moon className="size-3.5 text-[#C25A38]" />}
-                  <span>Tema: {isDark ? "Dark Terracotta" : "Milk Terracotta"}</span>
-                </button>
-              ) : (
-                <p
-                  className={`font-mono text-[12px] ${
-                    isDark ? "text-[#8B867F]" : "text-[#6E6B63]"
-                  }`}
-                >
-                  Tema aktif: {isDark ? "Dark Terracotta" : "Milk Terracotta"}
-                </p>
-              )}
             </div>
 
             <div className="lg:col-span-2 space-y-2.5">
@@ -826,24 +990,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     Mode Kerja Otonom
                   </button>
                 </li>
-                <li>
-                  <button
-                    type="button"
-                    onClick={() => onEnterWorkspace({ openCall: true })}
-                    className="cursor-pointer transition-colors hover:text-[#D97757]"
-                  >
-                    Panggilan Suara
-                  </button>
-                </li>
-                <li>
-                  <button
-                    type="button"
-                    onClick={() => onEnterWorkspace({ openSettings: true })}
-                    className="cursor-pointer transition-colors hover:text-[#D97757]"
-                  >
-                    Pengaturan
-                  </button>
-                </li>
+                {onOpenAuth && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="cursor-pointer transition-colors hover:text-[#D97757]"
+                    >
+                      {authUserEmail ? "Akun Saya" : "Masuk / Daftar"}
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
 
@@ -862,13 +1019,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </button>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveDocModal("blog")}
+                  <a
+                    href="/blog"
+                    onClick={(e) => handleInfoLinkClick(e, "/blog")}
                     className="cursor-pointer transition-colors hover:text-[#D97757]"
                   >
                     Blog
-                  </button>
+                  </a>
                 </li>
               </ul>
             </div>
@@ -879,22 +1036,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </h3>
               <ul className="space-y-2 text-[13.5px]">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveDocModal("privacy")}
+                  <a
+                    href="/privacy-policy"
+                    onClick={(e) => handleInfoLinkClick(e, "/privacy-policy")}
                     className="cursor-pointer transition-colors hover:text-[#D97757]"
                   >
                     Privacy Policy
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveDocModal("terms")}
+                  <a
+                    href="/terms-of-service"
+                    onClick={(e) => handleInfoLinkClick(e, "/terms-of-service")}
                     className="cursor-pointer transition-colors hover:text-[#D97757]"
                   >
                     Terms of Service
-                  </button>
+                  </a>
                 </li>
               </ul>
             </div>
@@ -902,7 +1059,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </footer>
 
-      {/* Accessible Modal Reader for Docs / Privacy Policy / Terms of Service / Blog */}
+      {/* Accessible Modal Reader for Docs */}
       {activeDocModal && (
         <div
           role="dialog"
@@ -925,16 +1082,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               }`}
             >
               <div className="flex items-center gap-2.5">
-                {activeDocModal === "docs" ? (
-                  <Code2 className="size-5 text-[#D97757]" />
-                ) : (
-                  <FileText className="size-5 text-[#D97757]" />
-                )}
-                <h3 id="landing-doc-modal-title" className="text-lg font-medium">
-                  {activeDocModal === "docs" && "Dokumentasi Clint AI"}
-                  {activeDocModal === "privacy" && "Privacy Policy"}
-                  {activeDocModal === "terms" && "Terms of Service"}
-                  {activeDocModal === "blog" && "Blog & Catatan Rilis"}
+                <Code2 className="size-5 text-[#D97757]" />
+                <h3
+                  id="landing-doc-modal-title"
+                  className="font-[var(--font-display)] text-xl font-medium"
+                >
+                  Dokumentasi Clint AI
                 </h3>
               </div>
               <button
@@ -952,100 +1105,62 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
 
             <div className="mt-5 space-y-4 text-[14px] font-normal leading-[1.65]">
-              {activeDocModal === "docs" && (
-                <>
-                  <p>
-                    Clint AI berfokus pada Mode Kerja otonom dan antarmuka panggilan suara untuk riset web bersitasi serta pengembangan aplikasi web maupun mobile.
-                  </p>
-                  <h4 className="pt-2 font-medium">Panduan Singkat</h4>
-                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
-                    <li>
-                      <strong>Mode Kerja (Web & Mobile):</strong> Agen menyusun rencana, menulis berkas proyek ke ruang kerja terisolasi, menjalankan verifikasi sintaks, build, serta uji emulator Android jika diminta, lalu membuka pratinjau langsung. Jika koneksi terputus sebelum laporan akhir, klik tombol Lanjutkan untuk menyambung dari berkas yang sudah tersimpan.
-                    </li>
-                    <li>
-                      <strong>Riset Web & Sitasi:</strong> Agen menelusuri sumber web langsung dan menyertakan tautan referensi yang dapat diverifikasi.
-                    </li>
-                    <li>
-                      <strong>Panggilan Suara:</strong> Komunikasi lisan dua arah melalui mikrofon dengan pilihan profil suara dan transkrip sesi.
-                    </li>
-                  </ul>
-                </>
-              )}
-
-              {activeDocModal === "privacy" && (
-                <>
-                  <p>
-                    Riwayat sesi kerja Anda di peramban disimpan pada penyimpanan lokal perangkat (localStorage), sedangkan berkas proyek tugas disimpan di direktori ruang kerja server untuk keperluan pratinjau dan verifikasi build.
-                  </p>
-                  <h4 className="pt-2 font-medium">Pengelolaan Data</h4>
-                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
-                    <li>Anda dapat menghapus, mengarsipkan, atau mengekspor riwayat sesi kerja kapan saja melalui menu Pengaturan dan Sidebar.</li>
-                    <li>Opsi memori lintas percakapan dapat diaktifkan atau dinonaktifkan langsung dari panel Pengaturan.</li>
-                    <li>Lampiran dan prompt hanya dikirimkan saat Anda memulai permintaan ke model atau alat pencarian web yang aktif pada sesi tersebut.</li>
-                  </ul>
-                </>
-              )}
-
-              {activeDocModal === "terms" && (
-                <>
-                  <p>
-                    Clint AI disediakan sebagai alat bantu riset dan pemrograman. Sebelum menggunakan hasil kode atau ringkasan informasi untuk kebutuhan produksi, Anda tetap perlu meninjau kembali hasilnya.
-                  </p>
-                  <h4 className="pt-2 font-medium">Ketentuan Penggunaan</h4>
-                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
-                    <li>Gunakan ruang kerja tugas dan fitur eksekusi perintah secara wajar untuk pengembangan perangkat lunak, pengujian, dan riset.</li>
-                    <li>Jangan memasukkan kredensial rahasia sensitif ke dalam prompt publik atau berkas proyek yang akan dibagikan melalui URL pratinjau.</li>
-                    <li>Verifikasi akhir terhadap logika bisnis, keamanan, dan kepatuhan hukum aplikasi tetap menjadi tanggung jawab pengguna.</li>
-                  </ul>
-                </>
-              )}
-
-              {activeDocModal === "blog" && (
-                <>
-                  <p>
-                    Catatan pengembangan antarmuka, standar kualitas UI, dan perbaikan keandalan agen di Clint AI.
-                  </p>
-                  <h4 className="pt-2 font-medium">Pembaruan Terbaru</h4>
-                  <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
-                    <li>
-                      <strong>Pemulihan Tugas Berkelanjutan:</strong> Tombol Lanjutkan kini menyertakan daftar berkas tersimpan serta sisa langkah rencana agar agen langsung melanjutkan file berikutnya tanpa mengulang dari awal.
-                    </li>
-                    <li>
-                      <strong>Audit Kualitas Terpadu:</strong> Pemeriksaan otomatis pada proyek web mencakup larangan emoji Unicode, pemeriksaan kontras WCAG, atribut semantik HTML, serta kelayakan tampilan desktop dan mobile.
-                    </li>
-                    <li>
-                      <strong>Antarmuka Terracotta & Milk/Dark:</strong> Penataan ulang tipografi, kartu workbench asimetris, dan area input prompt yang bersih di tema terang maupun gelap.
-                    </li>
-                  </ul>
-                </>
-              )}
+              <p>
+                Clint AI berfokus pada Mode Kerja otonom untuk riset web bersitasi serta pengembangan aplikasi web maupun mobile dengan pratinjau langsung.
+              </p>
+              <h4 className="pt-2 font-medium">Panduan Singkat</h4>
+              <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
+                <li>
+                  <strong>Mode Kerja (Web & Mobile):</strong> Agen menyusun rencana, menulis dan menyunting berkas proyek ke ruang kerja terisolasi, menjalankan verifikasi terminal serta build, lalu menampilkan hasil di File Explorer serta pratinjau langsung (bingkai HP untuk aplikasi Mobile).
+                </li>
+                <li>
+                  <strong>Riset Web & Sitasi:</strong> Agen menelusuri sumber web langsung dan menyertakan tautan referensi yang dapat diverifikasi.
+                </li>
+                <li>
+                  <strong>Plugin & Konektor MCP:</strong> Hubungkan akun layanan pihak ketiga lalu panggil langsung menggunakan tanda <code>@</code> di kolom pesan.
+                </li>
+              </ul>
             </div>
 
             <div
-              className={`mt-8 flex items-center justify-between border-t pt-4 ${
+              className={`mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-4 ${
                 isDark ? "border-[#3E3E3A]" : "border-[#E4E1D8]"
               }`}
             >
               <div className="flex flex-wrap gap-2">
-                {(["docs", "blog", "privacy", "terms"] as DocModalKey[]).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setActiveDocModal(key)}
-                    className={`cursor-pointer rounded-full px-3 py-1 text-[12px] transition-colors ${
-                      activeDocModal === key
-                        ? "bg-[#C25A38] text-white"
-                        : isDark
-                          ? "bg-[#30302E] text-[#B6B4AC] hover:text-[#ECEAE4]"
-                          : "bg-[#EFECE6] text-[#5E5B54] hover:text-[#1F1E1C]"
-                    }`}
-                  >
-                    {key === "docs" && "Docs"}
-                    {key === "blog" && "Blog"}
-                    {key === "privacy" && "Privacy"}
-                    {key === "terms" && "Terms"}
-                  </button>
-                ))}
+                <a
+                  href="/blog"
+                  onClick={(e) => handleInfoLinkClick(e, "/blog")}
+                  className={`rounded-full px-3 py-1 text-[12px] transition-colors ${
+                    isDark
+                      ? "bg-[#30302E] text-[#B6B4AC] hover:text-[#ECEAE4]"
+                      : "bg-[#EFECE6] text-[#5E5B54] hover:text-[#1F1E1C]"
+                  }`}
+                >
+                  Blog
+                </a>
+                <a
+                  href="/privacy-policy"
+                  onClick={(e) => handleInfoLinkClick(e, "/privacy-policy")}
+                  className={`rounded-full px-3 py-1 text-[12px] transition-colors ${
+                    isDark
+                      ? "bg-[#30302E] text-[#B6B4AC] hover:text-[#ECEAE4]"
+                      : "bg-[#EFECE6] text-[#5E5B54] hover:text-[#1F1E1C]"
+                  }`}
+                >
+                  Privacy Policy
+                </a>
+                <a
+                  href="/terms-of-service"
+                  onClick={(e) => handleInfoLinkClick(e, "/terms-of-service")}
+                  className={`rounded-full px-3 py-1 text-[12px] transition-colors ${
+                    isDark
+                      ? "bg-[#30302E] text-[#B6B4AC] hover:text-[#ECEAE4]"
+                      : "bg-[#EFECE6] text-[#5E5B54] hover:text-[#1F1E1C]"
+                  }`}
+                >
+                  Terms of Service
+                </a>
               </div>
               <button
                 type="button"

@@ -6,6 +6,8 @@ export type ReadingFont = "serif" | "sans";
 
 export type WorkspaceMode = "chat" | "task";
 
+export type PromptAppType = "Web App" | "Mobile App";
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -164,6 +166,7 @@ export interface TaskExecutionData {
   projectSlug?: string;
   projectUrl?: string;
   previewPath?: string;
+  appType?: PromptAppType;
   verification?: VerificationResult;
   finalReport?: FinalTaskReport;
 }
@@ -190,6 +193,7 @@ export interface Conversation {
   id: string;
   title: string;
   mode?: WorkspaceMode;
+  appType?: PromptAppType;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
@@ -298,3 +302,51 @@ export interface MemorySummaryResponse {
   facts: MemoryFactItem[];
   episodes: MemoryEpisodeItem[];
 }
+
+export type PluginId =
+  | "google-drive"
+  | "google-calendar"
+  | "gmail"
+  | "supabase"
+  | "vercel"
+  | "canva"
+  | "figma";
+
+export type PluginCategory = "@Productify" | "@Developer Tools";
+
+export interface McpToolDescriptor {
+  name: string;
+  title: string;
+  description: string;
+  readOnly: boolean;
+}
+
+export interface McpPluginStatus {
+  id: PluginId;
+  name: string;
+  mention: string;
+  searchAliases: string[];
+  category: PluginCategory;
+  description: string;
+  authType: "google-workspace" | "oauth3p";
+  tokenHint: string;
+  tokenDocsUrl: string;
+  tools: McpToolDescriptor[];
+  oauthConfigured: boolean;
+  connected: boolean;
+  accountLabel?: string;
+  workspaceName?: string;
+  authMethod?: "oauth" | "token";
+  connectedAt?: string;
+}
+
+export interface McpConfirmationRequest {
+  id: string;
+  pluginId: PluginId;
+  pluginName: string;
+  toolName: string;
+  title: string;
+  description: string;
+  args: Record<string, unknown>;
+}
+

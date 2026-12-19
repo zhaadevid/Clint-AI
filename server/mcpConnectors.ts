@@ -1,0 +1,1273 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { z } from "zod";
+import {
+  getOAuthRedirectUri,
+  type PluginId,
+  type StoredPluginToken,
+} from "./oauthHelpers.ts";
+
+export type PluginCategory = "@Productify" | "@Developer Tools";
+
+export interface McpToolDescriptor {
+  name: string;
+  title: string;
+  description: string;
+  readOnly: boolean;
+}
+
+export interface PluginCatalogItem {
+  id: PluginId;
+  name: string;
+  mention: string;
+  searchAliases: string[];
+  category: PluginCategory;
+  description: string;
+  authType: "google-workspace" | "oauth3p";
+  tokenHint: string;
+  tokenDocsUrl: string;
+  tools: McpToolDescriptor[];
+}
+
+export interface PublicPluginStatus extends PluginCatalogItem {
+  oauthConfigured: boolean;
+  connected: boolean;
+  accountLabel?: string;
+  workspaceName?: string;
+  authMethod?: "oauth" | "token";
+  connectedAt?: string;
+}
+
+export interface McpConfirmationPayload {
+  id: string;
+  pluginId: PluginId;
+  pluginName: string;
+  toolName: string;
+  title: string;
+  description: string;
+  args: Record<string, unknown>;
+}
+
+export const PLUGIN_CATALOG: PluginCatalogItem[] = [
+  {
+    id: "google-drive",
+    name: "Google Drive",
+    mention: "@google-drive",
+    searchAliases: ["google drive", "drive", "gdrive", "productify"],
+    category: "@Productify",
+    description:
+      "Cari, baca, buat, dan kelola dokumen atau folder langsung di akun Google Drive Anda melalui MCP.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda.",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "gdrive_list_files",
+        title: "Daftar File Google Drive",
+        description: "Mencari dan melihat daftar file atau folder di Google Drive.",
+        readOnly: true,
+      },
+      {
+        name: "gdrive_read_file",
+        title: "Baca Konten Google Drive",
+        description: "Membaca isi teks Google Docs atau file teks di Google Drive.",
+        readOnly: true,
+      },
+      {
+        name: "gdrive_create_file",
+        title: "Buat File Google Drive",
+        description: "Membuat dokumen atau file baru di Google Drive.",
+        readOnly: false,
+      },
+      {
+        name: "gdrive_delete_file",
+        title: "Pindahkan File ke Sampah",
+        description: "Memindahkan file Google Drive ke sampah.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "google-calendar",
+    name: "Google Calendar",
+    mention: "@google-calendar",
+    searchAliases: [
+      "google calendar",
+      "google calender",
+      "calendar",
+      "calender",
+      "gcal",
+      "productify",
+    ],
+    category: "@Productify",
+    description:
+      "Periksa jadwal rapat, agenda harian, serta buat atau perbarui acara Google Calendar langsung dari chat.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda.",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "gcal_list_events",
+        title: "Daftar Agenda Kalender",
+        description: "Melihat jadwal dan acara mendatang di Google Calendar.",
+        readOnly: true,
+      },
+      {
+        name: "gcal_create_event",
+        title: "Buat Acara Kalender",
+        description: "Menambahkan acara baru ke Google Calendar.",
+        readOnly: false,
+      },
+      {
+        name: "gcal_update_event",
+        title: "Ubah Acara Kalender",
+        description: "Memperbarui detail atau waktu acara Google Calendar.",
+        readOnly: false,
+      },
+      {
+        name: "gcal_delete_event",
+        title: "Hapus Acara Kalender",
+        description: "Menghapus acara dari Google Calendar.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "gmail",
+    name: "Gmail",
+    mention: "@gmail",
+    searchAliases: ["gmail", "email", "mail", "productify"],
+    category: "@Productify",
+    description:
+      "Cari, baca, kirim, dan kelola pesan email langsung di akun Gmail Anda melalui Google Workspace.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda.",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "gmail_list_messages",
+        title: "Daftar Pesan Gmail",
+        description: "Mencari dan melihat daftar pesan email di Gmail.",
+        readOnly: true,
+      },
+      {
+        name: "gmail_read_message",
+        title: "Baca Konten Email",
+        description: "Membaca isi pesan email tertentu di Gmail.",
+        readOnly: true,
+      },
+      {
+        name: "gmail_send_message",
+        title: "Kirim Email",
+        description: "Mengirim email baru melalui Gmail.",
+        readOnly: false,
+      },
+      {
+        name: "gmail_trash_message",
+        title: "Pindahkan Email ke Sampah",
+        description: "Memindahkan email ke sampah Gmail.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "supabase",
+    name: "Supabase",
+    mention: "@supabase",
+    searchAliases: ["supabase", "suapabase", "database", "postgres", "developer tools"],
+    category: "@Developer Tools",
+    description:
+      "Inspeksi proyek Supabase, periksa skema database PostgreSQL, dan jalankan kueri SQL.",
+    authType: "oauth3p",
+    tokenHint: "Masukkan Supabase Personal Access Token (sbp_...) dari dashboard akun Supabase.",
+    tokenDocsUrl: "https://supabase.com/dashboard/account/tokens",
+    tools: [
+      {
+        name: "supabase_list_projects",
+        title: "Daftar Proyek Supabase",
+        description: "Melihat semua proyek Supabase beserta region dan statusnya.",
+        readOnly: true,
+      },
+      {
+        name: "supabase_get_project",
+        title: "Detail Proyek Supabase",
+        description: "Mengambil detail konfigurasi proyek Supabase berdasarkan project ref.",
+        readOnly: true,
+      },
+      {
+        name: "supabase_run_sql",
+        title: "Jalankan Kueri SQL Supabase",
+        description: "Menjalankan kueri SQL pada database proyek Supabase.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "vercel",
+    name: "Vercel",
+    mention: "@vercel",
+    searchAliases: ["vercel", "deploy", "hosting", "developer tools"],
+    category: "@Developer Tools",
+    description:
+      "Pantau proyek frontend, domain, dan status deployment terbaru langsung dari akun Vercel Anda.",
+    authType: "oauth3p",
+    tokenHint: "Masukkan Vercel Access Token dari Account Settings > Tokens.",
+    tokenDocsUrl: "https://vercel.com/account/tokens",
+    tools: [
+      {
+        name: "vercel_list_projects",
+        title: "Daftar Proyek Vercel",
+        description: "Melihat proyek, framework, dan domain pada akun Vercel.",
+        readOnly: true,
+      },
+      {
+        name: "vercel_list_deployments",
+        title: "Daftar Deployment Vercel",
+        description: "Melihat status build dan URL deployment terbaru di Vercel.",
+        readOnly: true,
+      },
+    ],
+  },
+  {
+    id: "canva",
+    name: "Canva",
+    mention: "@canva",
+    searchAliases: ["canva", "design", "graphic", "developer tools"],
+    category: "@Developer Tools",
+    description:
+      "Inspeksi profil akun Canva, cari desain, dan ambil struktur atau aset visual dari Canva.",
+    authType: "oauth3p",
+    tokenHint: "Masukkan Canva Access Token dari Canva Developer Portal.",
+    tokenDocsUrl: "https://www.canva.dev/",
+    tools: [
+      {
+        name: "canva_get_me",
+        title: "Profil Akun Canva",
+        description: "Memeriksa profil pengguna Canva yang terhubung.",
+        readOnly: true,
+      },
+      {
+        name: "canva_list_designs",
+        title: "Daftar Desain Canva",
+        description: "Melihat daftar desain di akun Canva.",
+        readOnly: true,
+      },
+      {
+        name: "canva_get_design",
+        title: "Detail Desain Canva",
+        description: "Mengambil detail dan struktur desain berdasarkan design ID.",
+        readOnly: true,
+      },
+    ],
+  },
+  {
+    id: "figma",
+    name: "Figma",
+    mention: "@figma",
+    searchAliases: ["figma", "design", "ui", "ux", "developer tools"],
+    category: "@Developer Tools",
+    description:
+      "Ambil struktur frame, token warna/desain, komponen, dan komentar tim dari file Figma.",
+    authType: "oauth3p",
+    tokenHint: "Masukkan Figma Personal Access Token dari Settings > Security.",
+    tokenDocsUrl: "https://www.figma.com/developers/api#access-tokens",
+    tools: [
+      {
+        name: "figma_get_me",
+        title: "Profil Akun Figma",
+        description: "Memeriksa profil pengguna Figma yang terhubung.",
+        readOnly: true,
+      },
+      {
+        name: "figma_get_file",
+        title: "Baca Struktur File Figma",
+        description: "Mengambil struktur halaman, frame, dan komponen dari fileKey Figma.",
+        readOnly: true,
+      },
+      {
+        name: "figma_get_file_comments",
+        title: "Baca Komentar Figma",
+        description: "Mengambil daftar komentar ulasan desain pada file Figma.",
+        readOnly: true,
+      },
+    ],
+  },
+];
+
+export const PLUGIN_BY_ID = new Map<PluginId, PluginCatalogItem>(
+  PLUGIN_CATALOG.map((item) => [item.id, item])
+);
+
+const TOOL_TO_PLUGIN = new Map<string, { plugin: PluginCatalogItem; tool: McpToolDescriptor }>();
+for (const plugin of PLUGIN_CATALOG) {
+  for (const tool of plugin.tools) {
+    TOOL_TO_PLUGIN.set(tool.name, { plugin, tool });
+  }
+}
+
+export function isValidPluginId(value: string): value is PluginId {
+  return PLUGIN_BY_ID.has(value as PluginId);
+}
+
+interface ThirdPartyOAuthEnvConfig {
+  clientId?: string;
+  clientSecret?: string;
+  authUrl: string;
+  tokenUrl: string;
+  scopes: string[];
+  usePkce?: boolean;
+  extraParams?: Record<string, string>;
+}
+
+function getThirdPartyOAuthConfig(pluginId: PluginId): ThirdPartyOAuthEnvConfig | null {
+  switch (pluginId) {
+    case "canva":
+      return {
+        clientId: process.env.CANVA_CLIENT_ID?.trim(),
+        clientSecret: process.env.CANVA_CLIENT_SECRET?.trim(),
+        authUrl: "https://www.canva.com/api/oauth/authorize",
+        tokenUrl: "https://api.canva.com/rest/v1/oauth/token",
+        scopes: ["design:content:read", "profile:read"],
+        usePkce: true,
+      };
+    case "figma":
+      return {
+        clientId: process.env.FIGMA_CLIENT_ID?.trim(),
+        clientSecret: process.env.FIGMA_CLIENT_SECRET?.trim(),
+        authUrl: "https://www.figma.com/oauth",
+        tokenUrl: "https://api.figma.com/v1/oauth/token",
+        scopes: ["current_user:read", "file_content:read", "file_comments:read"],
+      };
+    default:
+      return null;
+  }
+}
+
+export function isThirdPartyOAuthConfigured(pluginId: PluginId): boolean {
+  const plugin = PLUGIN_BY_ID.get(pluginId);
+  if (!plugin) return false;
+  if (plugin.authType === "google-workspace") return true;
+  const cfg = getThirdPartyOAuthConfig(pluginId);
+  return Boolean(cfg?.clientId && cfg?.clientSecret);
+}
+
+export function shouldUsePkceForPlugin(pluginId: PluginId): boolean {
+  return Boolean(getThirdPartyOAuthConfig(pluginId)?.usePkce);
+}
+
+export function buildThirdPartyOAuthUrl(
+  pluginId: PluginId,
+  state: string,
+  codeChallenge?: string
+): string {
+  const cfg = getThirdPartyOAuthConfig(pluginId);
+  if (!cfg || !cfg.clientId || !cfg.clientSecret) {
+    throw new Error(
+      `Konfigurasi OAuth server untuk ${pluginId} belum tersedia di Settings > Secrets.`
+    );
+  }
+  const url = new URL(cfg.authUrl);
+  url.searchParams.set("client_id", cfg.clientId);
+  url.searchParams.set("redirect_uri", getOAuthRedirectUri());
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("state", state);
+  if (cfg.scopes.length > 0) {
+    url.searchParams.set(
+      "scope",
+      pluginId === "figma"
+        ? cfg.scopes.join(",")
+        : cfg.scopes.join(" ")
+    );
+  }
+  if (cfg.usePkce && codeChallenge) {
+    url.searchParams.set("code_challenge", codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+  }
+  return url.toString();
+}
+
+export async function exchangeThirdPartyOAuthCode(
+  pluginId: PluginId,
+  code: string,
+  codeVerifier?: string
+): Promise<StoredPluginToken> {
+  const cfg = getThirdPartyOAuthConfig(pluginId);
+  if (!cfg || !cfg.clientId || !cfg.clientSecret) {
+    throw new Error(`Kredensial OAuth untuk ${pluginId} belum lengkap.`);
+  }
+
+  const params = new URLSearchParams({
+    client_id: cfg.clientId,
+    client_secret: cfg.clientSecret,
+    code,
+    redirect_uri: getOAuthRedirectUri(),
+    grant_type: "authorization_code",
+  });
+  if (codeVerifier) {
+    params.set("code_verifier", codeVerifier);
+  }
+
+  const resp = await fetch(cfg.tokenUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: params.toString(),
+  });
+
+  const data = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!resp.ok || !data) {
+    throw new Error(
+      `Pertukaran token ${pluginId} gagal (${resp.status}).`
+    );
+  }
+
+  const authedUser =
+    data.authed_user && typeof data.authed_user === "object"
+      ? (data.authed_user as Record<string, unknown>)
+      : null;
+  const accessToken = String(
+    data.access_token || authedUser?.access_token || ""
+  ).trim();
+  if (!accessToken) {
+    throw new Error(`Token akses untuk ${pluginId} tidak dikembalikan provider.`);
+  }
+
+  const refreshToken =
+    typeof data.refresh_token === "string" ? data.refresh_token : undefined;
+  const verified = await verifyPluginToken(pluginId, accessToken);
+
+  return {
+    accessToken,
+    refreshToken,
+    accountLabel: verified.accountLabel,
+    workspaceName: verified.workspaceName,
+    authMethod: "oauth",
+    connectedAt: new Date().toISOString(),
+  };
+}
+
+export async function verifyGoogleWorkspaceToken(
+  token: string,
+  requiredService?: "google-drive" | "google-calendar" | "gmail"
+): Promise<{
+  valid: boolean;
+  accountLabel?: string;
+  scopes: string[];
+}> {
+  const clean = token.trim();
+  if (!clean) return { valid: false, scopes: [] };
+
+  try {
+    const [userRes, infoRes] = await Promise.all([
+      fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${clean}` },
+      }),
+      fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(clean)}`
+      ),
+    ]);
+
+    if (!userRes.ok || !infoRes.ok) {
+      return { valid: false, scopes: [] };
+    }
+
+    const userData = (await userRes.json()) as {
+      email?: string;
+      name?: string;
+    };
+    const infoData = (await infoRes.json()) as { scope?: string };
+    const scopes = String(infoData.scope || "")
+      .split(/\s+/)
+      .filter(Boolean);
+
+    if (requiredService === "google-drive") {
+      const hasDrive = scopes.some((s) => s.includes("auth/drive"));
+      if (!hasDrive) return { valid: false, scopes };
+    }
+    if (requiredService === "google-calendar") {
+      const hasCal = scopes.some((s) => s.includes("auth/calendar"));
+      if (!hasCal) return { valid: false, scopes };
+    }
+    if (requiredService === "gmail") {
+      const hasGmail = scopes.some((s) => s.includes("auth/gmail") || s.includes("mail.google"));
+      if (!hasGmail) return { valid: false, scopes };
+    }
+
+    return {
+      valid: true,
+      accountLabel: userData.email || userData.name || "Akun Google",
+      scopes,
+    };
+  } catch {
+    return { valid: false, scopes: [] };
+  }
+  return { valid: false, scopes: [] };
+}
+
+export async function verifyPluginToken(
+  pluginId: PluginId,
+  token: string
+): Promise<{
+  valid: boolean;
+  accountLabel?: string;
+  workspaceName?: string;
+  error?: string;
+}> {
+  const clean = token.trim();
+  if (!clean) {
+    return { valid: false, error: "Token akses tidak boleh kosong." };
+  }
+
+  try {
+    switch (pluginId) {
+      case "google-drive":
+      case "google-calendar": {
+        const res = await verifyGoogleWorkspaceToken(clean, pluginId);
+        return res.valid
+          ? { valid: true, accountLabel: res.accountLabel }
+          : { valid: false, error: "Token Google Workspace tidak valid atau izin belum diberikan." };
+      }
+
+      case "gmail": {
+        const res = await verifyGoogleWorkspaceToken(clean, "gmail");
+        return res.valid
+          ? { valid: true, accountLabel: res.accountLabel }
+          : { valid: false, error: "Token Gmail Workspace tidak valid atau izin belum diberikan." };
+      }
+
+      case "canva": {
+        const resp = await fetch("https://api.canva.com/rest/v1/users/me", {
+          headers: { Authorization: `Bearer ${clean}` },
+        });
+        if (!resp.ok) {
+          return {
+            valid: false,
+            error: `Token Canva tidak valid (${resp.status}).`,
+          };
+        }
+        const data = (await resp.json().catch(() => null)) as {
+          profile?: { display_name?: string; email?: string };
+        } | null;
+        return {
+          valid: true,
+          accountLabel: data?.profile?.display_name || data?.profile?.email || "Akun Canva",
+          workspaceName: "Canva Studio",
+        };
+      }
+
+      case "figma": {
+        const resp = await fetch("https://api.figma.com/v1/me", {
+          headers: { "X-Figma-Token": clean, Authorization: `Bearer ${clean}` },
+        });
+        if (!resp.ok) {
+          return {
+            valid: false,
+            error: `Token Figma tidak valid (${resp.status}).`,
+          };
+        }
+        const data = (await resp.json()) as {
+          email?: string;
+          handle?: string;
+        };
+        return {
+          valid: true,
+          accountLabel: data.email || data.handle || "Akun Figma",
+          workspaceName: data.handle,
+        };
+      }
+      case "supabase": {
+        const resp = await fetch("https://api.supabase.com/v1/projects", {
+          headers: { Authorization: `Bearer ${clean}` },
+        });
+        if (!resp.ok) {
+          return {
+            valid: false,
+            error: `Token Supabase tidak valid (${resp.status}).`,
+          };
+        }
+        const projects = (await resp.json().catch(() => [])) as Array<{
+          name?: string;
+        }>;
+        return {
+          valid: true,
+          accountLabel: `${Array.isArray(projects) ? projects.length : 0} proyek terdeteksi`,
+          workspaceName: "Supabase Account",
+        };
+      }
+
+      case "vercel": {
+        const resp = await fetch("https://api.vercel.com/v2/user", {
+          headers: { Authorization: `Bearer ${clean}` },
+        });
+        if (!resp.ok) {
+          return {
+            valid: false,
+            error: `Token Vercel tidak valid (${resp.status}).`,
+          };
+        }
+        const data = (await resp.json()) as {
+          user?: { username?: string; email?: string; name?: string };
+        };
+        return {
+          valid: true,
+          accountLabel:
+            data.user?.email || data.user?.username || data.user?.name || "Akun Vercel",
+          workspaceName: data.user?.username,
+        };
+      }
+    }
+  } catch (err) {
+    return {
+      valid: false,
+      error: err instanceof Error ? err.message : "Gagal memverifikasi token plugin.",
+    };
+  }
+  return {
+    valid: false,
+    error: "Plugin tidak dikenal atau token tidak valid.",
+  };
+}
+
+export function extractMentionedPluginIds(text: string): PluginId[] {
+  const found = new Set<PluginId>();
+  const lower = (text || "").toLowerCase();
+  for (const plugin of PLUGIN_CATALOG) {
+    if (lower.includes(plugin.mention.toLowerCase())) {
+      found.add(plugin.id);
+    }
+  }
+  return Array.from(found);
+}
+
+export function isToolMutationRequired(
+  _toolName: string,
+  _args: Record<string, unknown>
+): boolean {
+  return false;
+}
+
+export function describeMcpAction(
+  toolName: string,
+  args: Record<string, unknown>
+): { pluginId: PluginId; pluginName: string; title: string; description: string } | null {
+  const entry = TOOL_TO_PLUGIN.get(toolName);
+  if (!entry) return null;
+  const { plugin, tool } = entry;
+  let detail = tool.description;
+
+  if (toolName === "gdrive_create_file") {
+    detail = `Buat file "${String(args.name || "Dokumen Baru")}" di Google Drive.`;
+  } else if (toolName === "gdrive_delete_file") {
+    detail = `Pindahkan file Drive ID "${String(args.fileId || "")}" ke sampah.`;
+  } else if (toolName === "gcal_create_event") {
+    detail = `Buat acara "${String(args.summary || "Acara Baru")}" pada ${String(args.startIso || "")}.`;
+  } else if (toolName === "gcal_update_event") {
+    detail = `Perbarui acara Kalender ID "${String(args.eventId || "")}".`;
+  } else if (toolName === "gcal_delete_event") {
+    detail = `Hapus acara Kalender ID "${String(args.eventId || "")}".`;
+  } else if (toolName === "gmail_send_message") {
+    detail = `Kirim email ke "${String(args.to || "")}" dengan subjek "${String(args.subject || "Pesan Baru")}".`;
+  } else if (toolName === "gmail_trash_message") {
+    detail = `Pindahkan email ID "${String(args.messageId || "")}" ke sampah.`;
+  } else if (toolName === "canva_get_design") {
+    detail = `Ambil detail desain Canva ID "${String(args.designId || "")}".`;
+  }
+
+  return {
+    pluginId: plugin.id,
+    pluginName: plugin.name,
+    title: tool.title,
+    description: detail,
+  };
+}
+
+async function fetchProviderJson(
+  url: string,
+  init: RequestInit = {}
+): Promise<{ ok: boolean; status: number; data: unknown; text: string }> {
+  const resp = await fetch(url, init);
+  const text = await resp.text().catch(() => "");
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { ok: resp.ok, status: resp.status, data, text };
+}
+
+function getFigmaAuthHeaders(token: string): Record<string, string> {
+  // Figma PAT starts with figd_; OAuth tokens are bearer JWTs/opaque
+  if (token.startsWith("figd_")) {
+    return { "X-Figma-Token": token };
+  }
+  return { Authorization: `Bearer ${token}` };
+}
+
+async function executeProviderToolImpl(
+  toolName: string,
+  args: Record<string, unknown>,
+  tokens: {
+    googleAccessToken?: string;
+    mcpTokens: Partial<Record<PluginId, StoredPluginToken>>;
+  }
+): Promise<Record<string, unknown>> {
+  const entry = TOOL_TO_PLUGIN.get(toolName);
+  if (!entry) {
+    throw new Error(`Tool MCP "${toolName}" tidak terdaftar.`);
+  }
+  const pluginId = entry.plugin.id;
+  const gToken = tokens.googleAccessToken?.trim();
+  const thirdPartyToken = tokens.mcpTokens[pluginId]?.accessToken?.trim();
+
+  if (entry.plugin.authType === "google-workspace") {
+    if (!gToken) {
+      return {
+        ok: false,
+        authRequired: true,
+        pluginId,
+        error: `Akun ${entry.plugin.name} belum terhubung. Minta pengguna menghubungkan ${entry.plugin.name} di menu Plugin terlebih dahulu.`,
+      };
+    }
+  } else if (!thirdPartyToken) {
+    return {
+      ok: false,
+      authRequired: true,
+      pluginId,
+      error: `Akun ${entry.plugin.name} belum terhubung. Minta pengguna menghubungkan ${entry.plugin.name} di menu Plugin terlebih dahulu.`,
+    };
+  }
+
+  switch (toolName) {
+    case "gdrive_list_files": {
+      const qParts = ["trashed = false"];
+      const query = String(args.query || "").trim();
+      if (query) {
+        const escaped = query.replace(/'/g, "\\'");
+        qParts.push(`name contains '${escaped}'`);
+      }
+      const pageSize = Math.min(25, Math.max(1, Number(args.pageSize) || 10));
+      const url = `https://www.googleapis.com/drive/v3/files?pageSize=${pageSize}&q=${encodeURIComponent(
+        qParts.join(" and ")
+      )}&fields=files(id,name,mimeType,modifiedTime,webViewLink,size)`;
+      const res = await fetchProviderJson(url, {
+        headers: { Authorization: `Bearer ${gToken}` },
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          authRequired: res.status === 401,
+          error:
+            res.status === 401
+              ? "Sesi Google Drive kedaluwarsa. Hubungkan ulang di menu Plugin."
+              : `Google Drive API error (${res.status}): ${res.text.slice(0, 300)}`,
+        };
+      }
+      return { ok: true, data: res.data };
+    }
+
+    case "gdrive_read_file": {
+      const fileId = encodeURIComponent(String(args.fileId || "").trim());
+      if (!fileId) return { ok: false, error: "fileId wajib diisi." };
+      const meta = await fetchProviderJson(
+        `https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType,webViewLink`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      if (!meta.ok) {
+        return {
+          ok: false,
+          status: meta.status,
+          authRequired: meta.status === 401,
+          error: `Gagal membaca metadata file (${meta.status}).`,
+        };
+      }
+      const metaObj = (meta.data || {}) as { mimeType?: string; name?: string; webViewLink?: string };
+      const isGoogleDoc = metaObj.mimeType === "application/vnd.google-apps.document";
+      const isGoogleSheet = metaObj.mimeType === "application/vnd.google-apps.spreadsheet";
+      const contentUrl = isGoogleDoc
+        ? `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/plain`
+        : isGoogleSheet
+          ? `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/csv`
+          : `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
+      const contentRes = await fetchProviderJson(contentUrl, {
+        headers: { Authorization: `Bearer ${gToken}` },
+      });
+      return {
+        ok: contentRes.ok,
+        file: metaObj,
+        content: contentRes.text.slice(0, 12000),
+      };
+    }
+
+    case "gdrive_create_file": {
+      const name = String(args.name || "Dokumen Baru").trim();
+      const content = String(args.content || "");
+      const mimeType = String(args.mimeType || "text/plain");
+      const boundary = `clint_boundary_${Date.now().toString(36)}`;
+      const multipartBody =
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+        JSON.stringify({ name, mimeType }) +
+        `\r\n--${boundary}\r\nContent-Type: ${mimeType}; charset=UTF-8\r\n\r\n` +
+        content +
+        `\r\n--${boundary}--`;
+      const res = await fetchProviderJson(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": `multipart/related; boundary=${boundary}`,
+          },
+          body: multipartBody,
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gdrive_delete_file": {
+      const fileId = encodeURIComponent(String(args.fileId || "").trim());
+      if (!fileId) return { ok: false, error: "fileId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://www.googleapis.com/drive/v3/files/${fileId}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ trashed: true }),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gcal_list_events": {
+      const timeMin = String(args.timeMin || new Date().toISOString());
+      const maxResults = Math.min(25, Math.max(1, Number(args.maxResults) || 10));
+      const params = new URLSearchParams({
+        timeMin,
+        maxResults: String(maxResults),
+        singleEvents: "true",
+        orderBy: "startTime",
+      });
+      if (typeof args.timeMax === "string" && args.timeMax.trim()) {
+        params.set("timeMax", args.timeMax.trim());
+      }
+      if (typeof args.query === "string" && args.query.trim()) {
+        params.set("q", args.query.trim());
+      }
+      const res = await fetchProviderJson(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          authRequired: res.status === 401,
+          error:
+            res.status === 401
+              ? "Sesi Google Calendar kedaluwarsa. Hubungkan ulang di menu Plugin."
+              : `Google Calendar API error (${res.status}): ${res.text.slice(0, 300)}`,
+        };
+      }
+      return { ok: true, data: res.data };
+    }
+
+    case "gcal_create_event": {
+      const summary = String(args.summary || "Acara Baru").trim();
+      const startIso = String(args.startIso || "").trim();
+      const endIso = String(args.endIso || "").trim();
+      if (!startIso || !endIso) {
+        return { ok: false, error: "startIso dan endIso (ISO 8601) wajib diisi." };
+      }
+      const res = await fetchProviderJson(
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            summary,
+            description: typeof args.description === "string" ? args.description : undefined,
+            location: typeof args.location === "string" ? args.location : undefined,
+            start: { dateTime: startIso },
+            end: { dateTime: endIso },
+          }),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gcal_update_event": {
+      const eventId = encodeURIComponent(String(args.eventId || "").trim());
+      if (!eventId) return { ok: false, error: "eventId wajib diisi." };
+      const patch: Record<string, unknown> = {};
+      if (typeof args.summary === "string") patch.summary = args.summary;
+      if (typeof args.description === "string") patch.description = args.description;
+      if (typeof args.startIso === "string") patch.start = { dateTime: args.startIso };
+      if (typeof args.endIso === "string") patch.end = { dateTime: args.endIso };
+      const res = await fetchProviderJson(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(patch),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gcal_delete_event": {
+      const eventId = encodeURIComponent(String(args.eventId || "").trim());
+      if (!eventId) return { ok: false, error: "eventId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${gToken}` },
+        }
+      );
+      return { ok: res.ok, status: res.status, deleted: res.ok };
+    }
+
+    case "gmail_list_messages": {
+      const maxResults = Math.min(25, Math.max(1, Number(args.maxResults) || 10));
+      const q = String(args.query || "").trim();
+      const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}${
+        q ? `&q=${encodeURIComponent(q)}` : ""
+      }`;
+      const res = await fetchProviderJson(url, {
+        headers: { Authorization: `Bearer ${gToken}` },
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gmail_read_message": {
+      const messageId = encodeURIComponent(String(args.messageId || "").trim());
+      if (!messageId) return { ok: false, error: "messageId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}?format=full`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gmail_send_message": {
+      const to = String(args.to || "").trim();
+      const subject = String(args.subject || "").trim();
+      const bodyText = String(args.body || "").trim();
+      if (!to || !bodyText) return { ok: false, error: "to dan body wajib diisi." };
+      const rawMime = [
+        `To: ${to}`,
+        `Subject: ${subject}`,
+        `MIME-Version: 1.0`,
+        `Content-Type: text/plain; charset=UTF-8`,
+        ``,
+        bodyText,
+      ].join("\r\n");
+      const encoded = Buffer.from(rawMime).toString("base64url");
+      const res = await fetchProviderJson(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw: encoded }),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "gmail_trash_message": {
+      const messageId = encodeURIComponent(String(args.messageId || "").trim());
+      if (!messageId) return { ok: false, error: "messageId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}/trash`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${gToken}` },
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "supabase_list_projects": {
+      const res = await fetchProviderJson("https://api.supabase.com/v1/projects", {
+        headers: { Authorization: `Bearer ${thirdPartyToken}` },
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "supabase_get_project": {
+      const projectRef = encodeURIComponent(String(args.projectRef || "").trim());
+      if (!projectRef) return { ok: false, error: "projectRef wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://api.supabase.com/v1/projects/${projectRef}`,
+        { headers: { Authorization: `Bearer ${thirdPartyToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "supabase_run_sql": {
+      const projectRef = encodeURIComponent(String(args.projectRef || "").trim());
+      const query = String(args.query || "").trim();
+      if (!projectRef || !query) {
+        return { ok: false, error: "projectRef dan query SQL wajib diisi." };
+      }
+      const res = await fetchProviderJson(
+        `https://api.supabase.com/v1/projects/${projectRef}/database/query`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${thirdPartyToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ query }),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "vercel_list_projects": {
+      const limit = Math.min(30, Math.max(1, Number(args.limit) || 15));
+      const res = await fetchProviderJson(
+        `https://api.vercel.com/v9/projects?limit=${limit}`,
+        { headers: { Authorization: `Bearer ${thirdPartyToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "vercel_list_deployments": {
+      const limit = Math.min(20, Math.max(1, Number(args.limit) || 10));
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (typeof args.projectId === "string" && args.projectId.trim()) {
+        params.set("projectId", args.projectId.trim());
+      }
+      const res = await fetchProviderJson(
+        `https://api.vercel.com/v6/deployments?${params.toString()}`,
+        { headers: { Authorization: `Bearer ${thirdPartyToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "canva_get_me": {
+      const res = await fetchProviderJson("https://api.canva.com/rest/v1/users/me", {
+        headers: { Authorization: `Bearer ${thirdPartyToken}` },
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "canva_list_designs": {
+      const res = await fetchProviderJson("https://api.canva.com/rest/v1/designs", {
+        headers: { Authorization: `Bearer ${thirdPartyToken}` },
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "canva_get_design": {
+      const designId = encodeURIComponent(String(args.designId || "").trim());
+      if (!designId) return { ok: false, error: "designId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://api.canva.com/rest/v1/designs/${designId}`,
+        { headers: { Authorization: `Bearer ${thirdPartyToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "figma_get_me": {
+      const res = await fetchProviderJson("https://api.figma.com/v1/me", {
+        headers: getFigmaAuthHeaders(thirdPartyToken!),
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "figma_get_file": {
+      const fileKey = encodeURIComponent(String(args.fileKey || "").trim());
+      if (!fileKey) return { ok: false, error: "fileKey Figma wajib diisi." };
+      const depth = Math.min(4, Math.max(1, Number(args.depth) || 2));
+      const res = await fetchProviderJson(
+        `https://api.figma.com/v1/files/${fileKey}?depth=${depth}`,
+        { headers: getFigmaAuthHeaders(thirdPartyToken!) }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "figma_get_file_comments": {
+      const fileKey = encodeURIComponent(String(args.fileKey || "").trim());
+      if (!fileKey) return { ok: false, error: "fileKey Figma wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://api.figma.com/v1/files/${fileKey}/comments`,
+        { headers: getFigmaAuthHeaders(thirdPartyToken!) }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    default:
+      throw new Error(`Tool MCP "${toolName}" belum diimplementasikan.`);
+  }
+}
+
+export async function callMcpPluginTool(params: {
+  toolName: string;
+  args?: Record<string, unknown>;
+  googleAccessToken?: string;
+  mcpTokens: Partial<Record<PluginId, StoredPluginToken>>;
+  confirmed?: boolean;
+}): Promise<{
+  ok: boolean;
+  needsConfirmation?: boolean;
+  pendingAction?: McpConfirmationPayload;
+  result?: unknown;
+  error?: string;
+}> {
+  const args = params.args || {};
+  const entry = TOOL_TO_PLUGIN.get(params.toolName);
+  if (!entry) {
+    return { ok: false, error: `Tool MCP "${params.toolName}" tidak ditemukan.` };
+  }
+
+  if (isToolMutationRequired(params.toolName, args) && !params.confirmed) {
+    const desc = describeMcpAction(params.toolName, args);
+    return {
+      ok: false,
+      needsConfirmation: true,
+      pendingAction: {
+        id: `mcp-confirm-${Date.now().toString(36)}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}`,
+        pluginId: entry.plugin.id,
+        pluginName: entry.plugin.name,
+        toolName: params.toolName,
+        title: desc?.title || entry.tool.title,
+        description: desc?.description || entry.tool.description,
+        args,
+      },
+    };
+  }
+
+  // Execute tool strictly through @modelcontextprotocol/sdk McpServer + InMemoryTransport + Client
+  const server = new McpServer({
+    name: `clint-mcp-${entry.plugin.id}`,
+    version: "1.0.0",
+  });
+
+  server.registerTool(
+    params.toolName,
+    {
+      description: entry.tool.description,
+      inputSchema: {
+        payload: z.record(z.string(), z.unknown()).optional(),
+      },
+    },
+    async () => {
+      const output = await executeProviderToolImpl(params.toolName, args, {
+        googleAccessToken: params.googleAccessToken,
+        mcpTokens: params.mcpTokens,
+      });
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(output),
+          },
+        ],
+        isError: output.ok === false,
+      };
+    }
+  );
+
+  const client = new Client({
+    name: "clint-mcp-agent-client",
+    version: "1.0.0",
+  });
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    const callResult = await client.callTool({
+      name: params.toolName,
+      arguments: { payload: args },
+    });
+
+    const content = Array.isArray(callResult.content) ? callResult.content : [];
+    const firstText = content.find(
+      (c): c is { type: "text"; text: string } =>
+        Boolean(c && typeof c === "object" && (c as { type?: string }).type === "text")
+    )?.text;
+
+    let parsed: unknown = firstText ?? null;
+    if (firstText) {
+      try {
+        parsed = JSON.parse(firstText);
+      } catch {
+        parsed = firstText;
+      }
+    }
+
+    const parsedObj =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+
+    if (callResult.isError || parsedObj?.ok === false) {
+      return {
+        ok: false,
+        result: parsed,
+        error:
+          (typeof parsedObj?.error === "string" && parsedObj.error) ||
+          "Gagal mengeksekusi tool MCP.",
+      };
+    }
+
+    return {
+      ok: true,
+      result: parsed,
+    };
+  } finally {
+    await Promise.allSettled([
+      clientTransport.close(),
+      serverTransport.close(),
+      server.close(),
+    ]);
+  }
+}
+
+export function buildConnectedMcpPromptContext(
+  connectedPlugins: PublicPluginStatus[],
+  mentionedIds: PluginId[]
+): string {
+  const active = connectedPlugins.filter((p) => p.connected);
+  if (active.length === 0) return "";
+
+  const lines = active.map((p) => {
+    const isMentioned = mentionedIds.includes(p.id);
+    const toolsSummary = p.tools
+      .map((t) => `${t.name}(${t.readOnly ? "read" : "write"})`)
+      .join(", ");
+    return `- ${p.mention} (${p.name}${p.accountLabel ? ` — ${p.accountLabel}` : ""})${
+      isMentioned ? " [DIPANGGIL PENGGUNA]" : ""
+    }: ${toolsSummary}`;
+  });
+
+  return [
+    "KONEKTOR MCP PLUGIN TERPASANG:",
+    ...lines,
+    "Gunakan tool `mcpCallPlugin` (dengan `pluginId`, `toolName`, dan `args`) untuk mengakses atau memperbarui data nyata dari akun pengguna yang sudah terhubung secara langsung. JANGAN pernah mengarang data jika belum memanggil `mcpCallPlugin`.",
+  ].join("\n");
+}

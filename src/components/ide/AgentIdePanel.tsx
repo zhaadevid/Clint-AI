@@ -1,17 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMachine } from "@xstate/react";
+import { apiFetch } from "../../lib/firebaseAuth";
 import {
   Code2,
   Eye,
+  FolderTree,
   PanelLeft,
-  PanelRightClose,
-  Terminal,
 } from "lucide-react";
-import { cn } from "../../lib/utils";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { TabsList, TabsTrigger } from "../ui/tabs";
 import { AgentWorkflowPhase, ideMachine } from "../../machines/ideMachine";
+import type { PromptAppType } from "../PromptAgentTextarea";
 import { FileExplorer } from "./FileExplorer";
 import { CodeEditorPane } from "./CodeEditorPane";
 import { LivePreviewPane } from "./LivePreviewPane";
@@ -22,27 +21,13 @@ interface AgentIdePanelProps {
   taskId: string;
   theme: "light" | "dark";
   selectedModel: string;
+  appType?: PromptAppType;
   workflowPhase: AgentWorkflowPhase;
   syncSignal: number;
   previewUrlHint?: string;
   requestedFileOpen?: { path: string; seq: number } | null;
   requestedPreviewOpen?: { entryPath?: string; seq: number } | null;
-  onClose?: () => void;
 }
-
-const PHASE_LABEL: Record<
-  AgentWorkflowPhase,
-  { label: string; variant: "default" | "accent" | "success" | "warning" | "destructive" }
-> = {
-  idle: { label: "Siap", variant: "default" },
-  analyzing: { label: "Analisis", variant: "accent" },
-  clarifying: { label: "Klarifikasi", variant: "warning" },
-  planning: { label: "Perencanaan", variant: "accent" },
-  executing: { label: "Menulis Kode", variant: "accent" },
-  verifying: { label: "Verifikasi", variant: "warning" },
-  completed: { label: "Selesai", variant: "success" },
-  error: { label: "Gangguan", variant: "destructive" },
-};
 
 function pickPreferredEntryFile(entries: IdeTreeEntry[]): string | null {
   const files = entries.filter((e) => e.type === "file");
@@ -68,12 +53,12 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
   taskId,
   theme,
   selectedModel,
+  appType,
   workflowPhase,
   syncSignal,
   previewUrlHint,
   requestedFileOpen,
   requestedPreviewOpen,
-  onClose,
 }) => {
   const [state, send] = useMachine(ideMachine);
   const [entries, setEntries] = useState<IdeTreeEntry[]>([]);
@@ -87,10 +72,11 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
   const prevTaskIdRef = useRef(taskId);
   const activeTabRef = useRef(state.context.activeFilePath);
   activeTabRef.current = state.context.activeFilePath;
+  const prevIsMobileRef = useRef(false);
 
   useEffect(() => {
-    setServerPreviewUrl(previewUrlHint);
-  }, [previewUrlHint]);
+    setServerPreviewUrl(appType === "Mobile App" ? undefined : previewUrlHint);
+  }, [previewUrlHint, appType]);
 
   useEffect(() => {
     send({ type: "SYNC_WORKFLOW_PHASE", phase: workflowPhase });
@@ -116,7 +102,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
       }));
 
       try {
-        const res = await fetch(
+        const res = await apiFetch(
           `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(filePath)}`
         );
         if (!res.ok) return;
@@ -172,17 +158,22 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
       if (!taskId) return;
       setTreeLoading(true);
       try {
-        const res = await fetch(
-          `/api/workspace/${encodeURIComponent(taskId)}/tree`
+        const res = await apiFetch(
+          `/api/workspace/${encodeURIComponent(taskId)}/tree${
+            appType === "Mobile App" ? "?appType=Mobile%20App" : ""
+          }`
         );
         if (!res.ok) return;
         const data = (await res.json()) as {
           entries?: IdeTreeEntry[];
           projectUrl?: string;
+          isMobileWorkspace?: boolean;
         };
         const nextEntries = Array.isArray(data.entries) ? data.entries : [];
         setEntries(nextEntries);
-        if (data.projectUrl) {
+        if (data.isMobileWorkspace || appType === "Mobile App") {
+          setServerPreviewUrl(undefined);
+        } else if (data.projectUrl) {
           setServerPreviewUrl(data.projectUrl);
         }
 
@@ -193,6 +184,21 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
         for (const loadedPath of Object.keys(docsRef.current)) {
           if (filePathsSet.has(loadedPath)) {
             void loadFileContent(loadedPath, true);
+          }
+        }
+
+        if (data.isMobileWorkspace || appType === "Mobile App") {
+          const preloadMobileTargets = nextEntries
+            .filter(
+              (e) =>
+                e.type === "file" &&
+                (e.path === "pubspec.yaml" || /\.(dart|kt|kts|java|swift)$/i.test(e.path))
+            )
+            .slice(0, 6);
+          for (const target of preloadMobileTargets) {
+            if (!docsRef.current[target.path]) {
+              void loadFileContent(target.path, false);
+            }
           }
         }
 
@@ -207,7 +213,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
         setTreeLoading(false);
       }
     },
-    [taskId, loadFileContent, send]
+    [taskId, appType, loadFileContent, send]
   );
 
   useEffect(() => {
@@ -245,6 +251,9 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
     (filePath: string) => {
       send({ type: "OPEN_FILE", path: filePath, focusEditor: true });
       void loadFileContent(filePath, false);
+      if (typeof window !== "undefined" && window.innerWidth < 640) {
+        send({ type: "TOGGLE_EXPLORER", open: false });
+      }
     },
     [send, loadFileContent]
   );
@@ -268,7 +277,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
     async (filePath: string) => {
       const doc = docsRef.current[filePath];
       if (!doc) return;
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/workspace/${encodeURIComponent(taskId)}/files`,
         {
           method: "POST",
@@ -302,7 +311,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
 
   const handleCreateEntry = useCallback(
     async (relPath: string, type: "file" | "folder") => {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/workspace/${encodeURIComponent(taskId)}/files`,
         {
           method: "POST",
@@ -330,7 +339,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
 
   const handleRenameEntry = useCallback(
     async (oldPath: string, newPath: string) => {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/workspace/${encodeURIComponent(taskId)}/files/rename`,
         {
           method: "PATCH",
@@ -365,7 +374,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
 
   const handleDeleteEntry = useCallback(
     async (relPath: string) => {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(relPath)}`,
         { method: "DELETE" }
       );
@@ -416,15 +425,40 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
     [entries]
   );
 
+  const isMobileApp = useMemo(
+    () =>
+      appType === "Mobile App" ||
+      allFilePaths.some(
+        (p) =>
+          /\.(dart|kt|kts|java|swift|gradle)$/i.test(p) ||
+          p === "pubspec.yaml" ||
+          p.startsWith("android/") ||
+          p.startsWith("ios/") ||
+          p.endsWith(".apk")
+      ),
+    [appType, allFilePaths]
+  );
+
+  useEffect(() => {
+    if (prevIsMobileRef.current !== isMobileApp) {
+      prevIsMobileRef.current = isMobileApp;
+      send({ type: "SYNC_MOBILE_MODE", isMobile: isMobileApp });
+      if (isMobileApp) {
+        setServerPreviewUrl(undefined);
+      }
+    }
+  }, [isMobileApp, send]);
+
   const activeFile = state.context.activeFilePath
     ? documentsByPath[state.context.activeFilePath] ?? null
     : null;
-  const phaseBadge = PHASE_LABEL[state.context.workflowPhase];
   const isPreviewMode = state.context.activeView === "preview";
+  const isFilesMode = state.context.activeView === "files";
 
   return (
-    <aside
-      className="hidden lg:flex flex-col h-full min-w-0 bg-[var(--claude-bg)] border-l border-[var(--claude-border)]"
+    <div
+      role="region"
+      className="flex flex-col h-full w-full min-w-0 bg-[var(--claude-bg)] border-l border-[var(--claude-border)]"
       aria-label="Agent AI IDE"
     >
       {/* Top IDE Control Bar */}
@@ -433,7 +467,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
           <Button
             size="icon"
             variant={state.context.explorerOpen ? "secondary" : "ghost"}
-            className="h-7 w-7"
+            className="hidden sm:inline-flex h-7 w-7 shrink-0"
             onClick={() => send({ type: "TOGGLE_EXPLORER" })}
             title={state.context.explorerOpen ? "Sembunyikan Explorer" : "Tampilkan Explorer"}
             aria-label="Toggle File Explorer"
@@ -443,9 +477,8 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
           <span className="text-xs font-semibold tracking-tight text-[var(--claude-text)] whitespace-nowrap">
             Agent IDE
           </span>
-          <Badge variant={phaseBadge.variant}>{phaseBadge.label}</Badge>
           {allFilePaths.length > 0 && (
-            <span className="text-[11px] text-[var(--claude-text-muted)] tabular-nums whitespace-nowrap">
+            <span className="text-[11px] text-[var(--claude-text-muted)] tabular-nums whitespace-nowrap hidden sm:inline">
               {allFilePaths.length} file
             </span>
           )}
@@ -454,12 +487,20 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <TabsList className="h-7">
             <TabsTrigger
-              active={!isPreviewMode}
+              active={isFilesMode}
+              onClick={() => send({ type: "SET_VIEW", view: "files" })}
+              className="sm:hidden py-0.5 text-[11.5px]"
+            >
+              <FolderTree className="w-3.5 h-3.5" />
+              <span>Files</span>
+            </TabsTrigger>
+            <TabsTrigger
+              active={!isPreviewMode && !isFilesMode}
               onClick={() => send({ type: "SET_VIEW", view: "editor" })}
               className="py-0.5 text-[11.5px]"
             >
               <Code2 className="w-3.5 h-3.5" />
-              <span>Code Editor</span>
+              <span>Editor</span>
             </TabsTrigger>
             <TabsTrigger
               active={isPreviewMode}
@@ -467,45 +508,22 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
               className="py-0.5 text-[11.5px]"
             >
               <Eye className="w-3.5 h-3.5" />
-              <span>Live Preview</span>
+              <span>Preview</span>
             </TabsTrigger>
           </TabsList>
-
-          <Button
-            size="icon"
-            variant={state.context.terminalOpen ? "secondary" : "ghost"}
-            className="h-7 w-7"
-            onClick={() => send({ type: "TOGGLE_TERMINAL" })}
-            title="Toggle Terminal & Console"
-            aria-label="Toggle Terminal"
-          >
-            <Terminal className="w-3.5 h-3.5" />
-          </Button>
-
-          {onClose && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-7 w-7"
-              onClick={onClose}
-              title="Tutup Panel IDE"
-              aria-label="Tutup Panel IDE"
-            >
-              <PanelRightClose className="w-3.5 h-3.5" />
-            </Button>
-          )}
         </div>
       </div>
 
       {/* Main IDE Split: File Explorer + Editor/Preview + Terminal */}
       <div className="flex-1 flex flex-col min-h-0">
-        <div className="flex-1 flex min-h-0">
-          {state.context.explorerOpen && (
+        <div className="flex-1 flex min-h-0 relative">
+          {state.context.explorerOpen && !isFilesMode && (
             <FileExplorer
               entries={entries}
               activePath={state.context.activeFilePath}
               dirtyPaths={dirtyPaths}
               loading={treeLoading}
+              className="hidden sm:flex w-[228px] shrink-0"
               onSelectFile={handleSelectFile}
               onCreateEntry={handleCreateEntry}
               onRenameEntry={handleRenameEntry}
@@ -514,11 +532,25 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
             />
           )}
 
-          {isPreviewMode ? (
+          {isFilesMode ? (
+            <FileExplorer
+              entries={entries}
+              activePath={state.context.activeFilePath}
+              dirtyPaths={dirtyPaths}
+              loading={treeLoading}
+              className="flex-1 w-full border-r-0"
+              onSelectFile={handleSelectFile}
+              onCreateEntry={handleCreateEntry}
+              onRenameEntry={handleRenameEntry}
+              onDeleteEntry={handleDeleteEntry}
+              onRefresh={() => void refreshTree(false)}
+            />
+          ) : isPreviewMode ? (
             <LivePreviewPane
               taskId={taskId}
-              previewUrl={serverPreviewUrl}
+              previewUrl={isMobileApp ? undefined : serverPreviewUrl}
               theme={theme}
+              isMobileApp={isMobileApp}
               viewportPreset={state.context.viewportPreset}
               previewEngine={state.context.previewEngine}
               refreshKey={state.context.previewRefreshKey}
@@ -535,6 +567,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
                 send({ type: "SET_BOTTOM_TAB", tab: "console" })
               }
               onAppendConsole={handleAppendConsole}
+              onSelectFile={handleSelectFile}
             />
           ) : (
             <CodeEditorPane
@@ -571,12 +604,13 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
           isOpen={state.context.terminalOpen}
           activeTab={state.context.bottomTab}
           consoleEntries={consoleEntries}
+          allFilePaths={allFilePaths}
           onToggleOpen={() => send({ type: "TOGGLE_TERMINAL" })}
           onChangeTab={(tab) => send({ type: "SET_BOTTOM_TAB", tab })}
           onClearConsole={() => setConsoleEntries([])}
           onWorkspaceMutated={() => void refreshTree(false)}
         />
       </div>
-    </aside>
+    </div>
   );
 };

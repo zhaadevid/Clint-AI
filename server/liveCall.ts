@@ -11,6 +11,11 @@ import {
 } from "./graphitiTools.ts";
 import { getXkiroApiKey, ThinkTagSplitter } from "./xkiroClient.ts";
 import {
+  createRateLimiter,
+  getOwnerScopedMemoryGroupId,
+  type AuthenticatedRequest,
+} from "./securityMiddleware.ts";
+import {
   deleteStoredClone,
   isVoxCpmEnabled,
   synthesizeWithVoxCpm,
@@ -1170,11 +1175,12 @@ function extractHeaderHostname(raw: string | string[] | undefined): string {
 }
 
 function getPreviewHostName(): string {
-  const raw = (process.env.PROJECT_PREVIEW_URL || "https://em.clintai.biz.id").trim();
+  const raw = (process.env.PROJECT_PREVIEW_URL || "").trim();
+  if (!raw) return "";
   try {
     return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase();
   } catch {
-    return "em.clintai.biz.id";
+    return "";
   }
 }
 
@@ -1182,7 +1188,7 @@ function isOriginAllowed(req: http.IncomingMessage): boolean {
   const previewHost = getPreviewHostName();
   const forwardedHostname = extractHeaderHostname(req.headers["x-forwarded-host"]);
   const reqHostname = forwardedHostname || extractHeaderHostname(req.headers.host);
-  if (reqHostname === previewHost || reqHostname === "em.clintai.biz.id") {
+  if (previewHost && reqHostname === previewHost) {
     return false;
   }
 
@@ -1192,7 +1198,7 @@ function isOriginAllowed(req: http.IncomingMessage): boolean {
     const parsedOrigin = new URL(origin);
     const originHost = parsedOrigin.host.toLowerCase();
     const originHostname = parsedOrigin.hostname.toLowerCase().replace(/\.+$/, "");
-    if (originHostname === previewHost || originHostname === "em.clintai.biz.id") {
+    if (previewHost && originHostname === previewHost) {
       return false;
     }
 
@@ -1222,12 +1228,18 @@ function isOriginAllowed(req: http.IncomingMessage): boolean {
 }
 
 export function registerLiveCallRoutes(app: Express) {
+  const voiceActionLimiter = createRateLimiter({
+    name: "voice_action",
+    windowMs: 60_000,
+    max: 30,
+    message: "Terlalu banyak permintaan suara. Tunggu sebentar lalu coba lagi.",
+  });
+
   app.get("/api/call/config", (_req: Request, res: Response) => {
     const geminiReady = hasGeminiKey();
     const xkiroReady = Boolean(getXkiroApiKey());
     const voxcpmReady = isVoxCpmEnabled();
     res.json({
-      engine: geminiReady ? "gemini-live" : "neural",
       available: geminiReady || xkiroReady,
       voxcpmEnabled: voxcpmReady,
       defaultVoiceProvider: voxcpmReady ? "voxcpm" : "fast",
@@ -1238,7 +1250,7 @@ export function registerLiveCallRoutes(app: Express) {
     });
   });
 
-  app.post("/api/call/clone", async (req: Request, res: Response) => {
+  app.post("/api/call/clone", voiceActionLimiter, async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       audioBase64?: unknown;
       mimeType?: unknown;
@@ -1363,7 +1375,7 @@ export function registerLiveCallRoutes(app: Express) {
     res.json({ voices: filterList(base) });
   });
 
-  app.post("/api/call/tts", async (req: Request, res: Response) => {
+  app.post("/api/call/tts", voiceActionLimiter, async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       text?: unknown;
       voiceId?: unknown;
@@ -1575,7 +1587,7 @@ export function registerLiveCallRoutes(app: Express) {
     }
   });
 
-  app.post("/api/call/turn", async (req: Request, res: Response) => {
+  app.post("/api/call/turn", voiceActionLimiter, async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       text?: unknown;
       history?: unknown;
@@ -1616,9 +1628,10 @@ export function registerLiveCallRoutes(app: Express) {
         ? body.customInstructions.trim().slice(0, 1200)
         : "";
     const memoryEnabled = body.memoryEnabled !== false;
-    const memoryGroupId = normalizeMemoryGroupId(
-      body.memoryGroupId ?? req.headers["x-memory-group"]
-    );
+    const authUid = (req as AuthenticatedRequest).authUser?.uid;
+    const memoryGroupId = authUid
+      ? getOwnerScopedMemoryGroupId(authUid)
+      : normalizeMemoryGroupId(body.memoryGroupId ?? req.headers["x-memory-group"]);
     const conversationId =
       typeof body.conversationId === "string" ? body.conversationId.trim().slice(0, 120) : "";
     const conversationTitle =

@@ -1,8 +1,15 @@
 import React, { useEffect, useRef } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
+import { apiFetch } from "../../lib/firebaseAuth";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { ChevronDown, ChevronUp, Terminal, Trash2, AlertCircle } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { TabsList, TabsTrigger } from "../ui/tabs";
@@ -15,6 +22,7 @@ interface TerminalConsolePaneProps {
   isOpen: boolean;
   activeTab: BottomDrawerTab;
   consoleEntries: PreviewConsoleEntry[];
+  allFilePaths?: string[];
   onToggleOpen: () => void;
   onChangeTab: (tab: BottomDrawerTab) => void;
   onClearConsole: () => void;
@@ -27,6 +35,7 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
   isOpen,
   activeTab,
   consoleEntries,
+  allFilePaths = [],
   onToggleOpen,
   onChangeTab,
   onClearConsole,
@@ -39,11 +48,21 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
   const historyRef = useRef<string[]>([]);
   const historyIndexRef = useRef(-1);
   const runningRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const cwdRef = useRef("");
   const taskIdRef = useRef(taskId);
+  const allFilePathsRef = useRef(allFilePaths);
   const onMutatedRef = useRef(onWorkspaceMutated);
 
   useEffect(() => {
-    taskIdRef.current = taskId;
+    allFilePathsRef.current = allFilePaths;
+  }, [allFilePaths]);
+
+  useEffect(() => {
+    if (taskIdRef.current !== taskId) {
+      taskIdRef.current = taskId;
+      cwdRef.current = "";
+    }
   }, [taskId]);
 
   useEffect(() => {
@@ -57,9 +76,10 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
     const term = new XTerm({
       cursorBlink: true,
       fontSize: 12,
-      lineHeight: 1.35,
+      lineHeight: 1.38,
       fontFamily: "JetBrains Mono, ui-monospace, monospace",
       convertEol: true,
+      scrollback: 2000,
       theme:
         theme === "dark"
           ? {
@@ -84,14 +104,26 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
     termRef.current = term;
     fitRef.current = fit;
 
-    const writePrompt = () => {
-      term.write("\r\n\x1b[38;2;217;119;87mworkspace\x1b[0m $ ");
+    const formatPrompt = () => {
+      const sub = cwdRef.current ? `/${cwdRef.current}` : "";
+      return `\x1b[38;2;217;119;87mworkspace${sub}\x1b[0m $ `;
+    };
+
+    const writePrompt = (newline = true) => {
+      term.write(`${newline ? "\r\n" : ""}${formatPrompt()}`);
     };
 
     term.writeln(
-      "Clint IDE Terminal (ketik `ls`, `npm run build`, `tsc --noEmit`, `help`, atau `clear`)"
+      "Clint IDE Terminal — mendukung shell & runtime penuh (npm, npx, node, tsx, tsc, python3, git, cd, ls, dll. | ketik `clear` untuk membersihkan)"
     );
-    term.write("\x1b[38;2;217;119;87mworkspace\x1b[0m $ ");
+    term.write(formatPrompt());
+
+    const clearCurrentInputLine = () => {
+      while (lineBufferRef.current.length > 0) {
+        lineBufferRef.current = lineBufferRef.current.slice(0, -1);
+        term.write("\b \b");
+      }
+    };
 
     const runCommand = async (rawCmd: string) => {
       const cmd = rawCmd.trim();
@@ -100,106 +132,150 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
         return;
       }
       historyRef.current.unshift(cmd);
-      historyRef.current = historyRef.current.slice(0, 50);
+      historyRef.current = historyRef.current.slice(0, 80);
       historyIndexRef.current = -1;
 
       if (cmd === "clear" || cmd === "cls") {
         term.clear();
-        term.write("\x1b[38;2;217;119;87mworkspace\x1b[0m $ ");
+        writePrompt(false);
         return;
       }
 
       if (cmd === "help") {
         term.writeln(
-          "\r\nPerintah yang didukung: npm, npx, node, tsc, vite, vitest, esbuild, eslint, flutter, dart, ls, mkdir, cp, mv, cat, grep, find, clear"
+          "\r\nTerminal ruang kerja mendukung penuh perintah shell, pipe (|), chaining (&&), navigasi folder (cd, pwd, ls), Node/npm/npx/tsx/tsc/vite, Python, Git, Flutter/Dart, serta utilitas file."
         );
         writePrompt();
         return;
       }
 
       runningRef.current = true;
+      const controller = new AbortController();
+      abortRef.current = controller;
       term.write("\r\n");
+
       try {
-        const res = await fetch(
+        const res = await apiFetch(
           `/api/workspace/${encodeURIComponent(taskIdRef.current)}/terminal`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ command: cmd }),
+            signal: controller.signal,
+            body: JSON.stringify({
+              command: cmd,
+              cwd: cwdRef.current,
+            }),
           }
         );
         const data = (await res.json()) as {
           passed?: boolean;
           exitCode?: number;
+          cwd?: string;
           stdout?: string;
           stderr?: string;
           error?: string;
         };
+        if (typeof data.cwd === "string") {
+          cwdRef.current = data.cwd;
+        }
         if (!res.ok) {
-          term.writeln(`\x1b[31mError: ${data.error || "Perintah ditolak."}\x1b[0m`);
+          term.writeln(
+            `\x1b[31mError: ${data.error || "Perintah gagal dijalankan."}\x1b[0m`
+          );
         } else {
           if (data.stdout) term.writeln(data.stdout.replace(/\n$/, ""));
-          if (data.stderr) term.writeln(`\x1b[33m${data.stderr.replace(/\n$/, "")}\x1b[0m`);
-          if (!data.stdout && !data.stderr) {
-            term.writeln(
-              data.passed
-                ? "Selesai (exit code 0)"
-                : `Keluar dengan kode ${data.exitCode ?? 1}`
-            );
+          if (data.stderr) {
+            term.writeln(`\x1b[33m${data.stderr.replace(/\n$/, "")}\x1b[0m`);
           }
-          if (/^(npm|mkdir|cp|mv|flutter|dart)\b/i.test(cmd)) {
-            onMutatedRef.current?.();
+          if (!data.stdout && !data.stderr && !data.passed) {
+            term.writeln(`Keluar dengan kode ${data.exitCode ?? 1}`);
           }
+          onMutatedRef.current?.();
         }
       } catch (err) {
-        term.writeln(
-          `\x1b[31m${err instanceof Error ? err.message : "Gagal menjalankan perintah."}\x1b[0m`
-        );
+        if (err instanceof DOMException && err.name === "AbortError") {
+          term.writeln("\x1b[33m^C Dibatalkan\x1b[0m");
+        } else {
+          term.writeln(
+            `\x1b[31m${err instanceof Error ? err.message : "Gagal menjalankan perintah."}\x1b[0m`
+          );
+        }
       } finally {
+        abortRef.current = null;
         runningRef.current = false;
         writePrompt();
       }
     };
 
     const dataDisposable = term.onData((data) => {
+      if (data === "\u0003") {
+        if (runningRef.current) {
+          abortRef.current?.abort();
+          return;
+        }
+        lineBufferRef.current = "";
+        term.write("^C");
+        writePrompt();
+        return;
+      }
+
       if (runningRef.current) return;
-      if (data === "\r") {
+
+      // Ctrl+L clears terminal
+      if (data === "\u000C") {
+        term.clear();
+        writePrompt(false);
+        term.write(lineBufferRef.current);
+        return;
+      }
+
+      // Tab autocomplete for workspace file paths
+      if (data === "\t") {
+        const parts = lineBufferRef.current.split(/\s+/);
+        const token = parts[parts.length - 1] || "";
+        if (token.length > 0) {
+          const match = allFilePathsRef.current.find((p) =>
+            p.toLowerCase().startsWith(token.toLowerCase())
+          );
+          if (match) {
+            const remainder = match.slice(token.length);
+            if (remainder) {
+              lineBufferRef.current += remainder;
+              term.write(remainder);
+            }
+          }
+        }
+        return;
+      }
+
+      if (data === "\r" || data === "\n") {
         const cmd = lineBufferRef.current;
         lineBufferRef.current = "";
         void runCommand(cmd);
         return;
       }
-      if (data === "\u007F") {
+
+      if (data === "\u007F" || data === "\b") {
         if (lineBufferRef.current.length > 0) {
           lineBufferRef.current = lineBufferRef.current.slice(0, -1);
           term.write("\b \b");
         }
         return;
       }
-      if (data === "\u0003") {
-        lineBufferRef.current = "";
-        term.write("^C");
-        writePrompt();
-        return;
-      }
+
       if (data === "\x1b[A") {
         if (historyIndexRef.current + 1 < historyRef.current.length) {
           historyIndexRef.current += 1;
           const prevCmd = historyRef.current[historyIndexRef.current];
-          while (lineBufferRef.current.length > 0) {
-            lineBufferRef.current = lineBufferRef.current.slice(0, -1);
-            term.write("\b \b");
-          }
+          clearCurrentInputLine();
           lineBufferRef.current = prevCmd;
           term.write(prevCmd);
         }
         return;
       }
+
       if (data === "\x1b[B") {
-        while (lineBufferRef.current.length > 0) {
-          lineBufferRef.current = lineBufferRef.current.slice(0, -1);
-          term.write("\b \b");
-        }
+        clearCurrentInputLine();
         if (historyIndexRef.current > 0) {
           historyIndexRef.current -= 1;
           const nextCmd = historyRef.current[historyIndexRef.current];
@@ -210,6 +286,24 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
         }
         return;
       }
+
+      // Handle multi-char paste (strip newlines -> execute if ends with newline)
+      if (data.length > 1 && !data.startsWith("\x1b")) {
+        const normalized = data.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        const segments = normalized.split("\n");
+        const firstPart = segments[0];
+        if (firstPart) {
+          lineBufferRef.current += firstPart;
+          term.write(firstPart);
+        }
+        if (segments.length > 1) {
+          const cmd = lineBufferRef.current;
+          lineBufferRef.current = "";
+          void runCommand(cmd);
+        }
+        return;
+      }
+
       if (data >= " ") {
         lineBufferRef.current += data;
         term.write(data);
@@ -226,6 +320,7 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
     ro.observe(host);
 
     return () => {
+      abortRef.current?.abort();
       ro.disconnect();
       dataDisposable.dispose();
       term.dispose();
@@ -257,6 +352,7 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
       requestAnimationFrame(() => {
         try {
           fitRef.current?.fit();
+          termRef.current?.focus();
         } catch {
           // Ignore
         }
@@ -270,7 +366,7 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
     <div
       className={cn(
         "border-t border-[var(--claude-border)] bg-[var(--claude-sidebar)] flex flex-col shrink-0 transition-[height] duration-150",
-        isOpen ? "h-[196px]" : "h-9"
+        isOpen ? "h-[208px]" : "h-9"
       )}
     >
       <div className="flex items-center justify-between gap-2 px-2.5 h-9 shrink-0 border-b border-[var(--claude-border)]">
@@ -324,7 +420,8 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
             variant="ghost"
             className="h-6 w-6"
             onClick={onToggleOpen}
-            title={isOpen ? "Sembunyikan Terminal" : "Buka Terminal"}
+            title={isOpen ? "Tutup Panel Bawah" : "Buka Panel Bawah"}
+            aria-label={isOpen ? "Tutup Panel Bawah" : "Buka Panel Bawah"}
           >
             {isOpen ? (
               <ChevronDown className="w-3.5 h-3.5" />
@@ -338,6 +435,7 @@ export const TerminalConsolePane: React.FC<TerminalConsolePaneProps> = ({
       <div className={cn("flex-1 min-h-0 relative", !isOpen && "hidden")}>
         <div
           ref={xtermHostRef}
+          onClick={() => termRef.current?.focus()}
           className={cn(
             "w-full h-full px-2 py-1.5",
             activeTab !== "terminal" && "hidden"

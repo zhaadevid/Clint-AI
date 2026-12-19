@@ -1,4 +1,5 @@
 import "dotenv/config";
+import cookieParser from "cookie-parser";
 import dns from "dns/promises";
 import express from "express";
 import fs from "fs";
@@ -7,9 +8,54 @@ import net from "net";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import {
+  consumeOAuthState,
+  createOAuthState,
+  getOAuthRedirectUri,
+  getSessionTokens,
+  getStateCookieOptions,
+  isAllowedRequestOrigin,
+  removeSessionPluginToken,
+  renderOAuthCallbackHtml,
+  saveSessionPluginToken,
+  STATE_COOKIE_NAME,
+  type PluginId,
+} from "./server/oauthHelpers.ts";
+import {
+  buildConnectedMcpPromptContext,
+  buildThirdPartyOAuthUrl,
+  callMcpPluginTool,
+  exchangeThirdPartyOAuthCode,
+  extractMentionedPluginIds,
+  isThirdPartyOAuthConfigured,
+  isValidPluginId,
+  PLUGIN_CATALOG,
+  shouldUsePkceForPlugin,
+  verifyGoogleWorkspaceToken,
+  verifyPluginToken,
+  type PublicPluginStatus,
+} from "./server/mcpConnectors.ts";
 import { attachLiveCallWebSocket, registerLiveCallRoutes } from "./server/liveCall.ts";
 import { chromeDevToolsMcp } from "./server/chromeDevToolsMcp.ts";
 import { droidLabMcp } from "./server/droidLabMcp.ts";
+import { verifyFirebaseIdToken } from "./server/firebaseVerify.ts";
+import {
+  getUserProfile,
+  isSupabaseConfigured,
+  recordSecurityAuditLog,
+  upsertUserProfile,
+} from "./server/supabaseClient.ts";
+import {
+  applyApiNoCacheHeaders,
+  applySecurityHeaders,
+  createRateLimiter,
+  getOwnerScopedMemoryGroupId,
+  isSuspiciousStaticProbe,
+  requireApiAuth,
+  verifyOrClaimWorkspaceOwner,
+  type AuthenticatedRequest,
+} from "./server/securityMiddleware.ts";
+import { classifyPromptIntent } from "./src/utils/intentClassifier.ts";
 import {
   graphitiMemory,
   normalizeMemoryGroupId,
@@ -56,6 +102,7 @@ import {
   findProjectSlugByTaskId,
   resolveTaskIdBySlug,
   workspaceWriteFile,
+  workspaceEditFile,
   workspaceReadFile,
   workspaceDeleteFile,
   workspaceListFiles,
@@ -78,7 +125,9 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.set("trust proxy", true);
+app.set("etag", false);
 app.disable("x-powered-by");
+app.use(applySecurityHeaders);
 
 function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
   const candidate = (raw || "").trim() || fallback;
@@ -92,14 +141,8 @@ function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
 }
 
 const DEFAULT_APP_URL = "https://clintai.biz.id";
-const DEFAULT_PREVIEW_URL = "https://em.clintai.biz.id";
 const PUBLIC_APP_URL = normalizeBaseUrl(process.env.PUBLIC_APP_URL, DEFAULT_APP_URL);
-const PROJECT_PREVIEW_URL = normalizeBaseUrl(
-  process.env.PROJECT_PREVIEW_URL,
-  DEFAULT_PREVIEW_URL
-);
 const PUBLIC_APP_HOST = new URL(PUBLIC_APP_URL).hostname.toLowerCase();
-const PROJECT_PREVIEW_HOST = new URL(PROJECT_PREVIEW_URL).hostname.toLowerCase();
 
 function extractHostname(rawHeader: string | string[] | undefined): string {
   const first = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader || "")
@@ -126,8 +169,8 @@ function getRequestHostname(req: express.Request): string {
   return extractHostname(req.headers.host);
 }
 
-function isPreviewDomainHost(hostname: string): boolean {
-  return hostname === PROJECT_PREVIEW_HOST || hostname === "em.clintai.biz.id";
+function isPreviewDomainHost(_hostname: string): boolean {
+  return false;
 }
 
 function isMainDomainHost(hostname: string): boolean {
@@ -143,33 +186,6 @@ function buildProjectLiveUrl(slug: string, relPath = ""): string {
   const safeSlug = encodeURIComponent(slug.trim().toLowerCase());
   const cleanRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
   if (!cleanRel || cleanRel.toLowerCase() === "index.html") {
-    return `${PROJECT_PREVIEW_URL}/${safeSlug}/`;
-  }
-  const encodedRel = cleanRel
-    .split("/")
-    .filter(Boolean)
-    .map(encodeURIComponent)
-    .join("/");
-  return `${PROJECT_PREVIEW_URL}/${safeSlug}/${encodedRel}`;
-}
-
-function shouldUseExternalPreviewHost(req: express.Request): boolean {
-  if (Boolean(process.env.PROJECT_PREVIEW_URL?.trim())) return true;
-  const host = getRequestHostname(req);
-  return isMainDomainHost(host) || isPreviewDomainHost(host);
-}
-
-function buildRequestAwarePreviewUrl(
-  req: express.Request,
-  slug: string,
-  relPath = ""
-): string {
-  if (shouldUseExternalPreviewHost(req)) {
-    return buildProjectLiveUrl(slug, relPath);
-  }
-  const safeSlug = encodeURIComponent(slug.trim().toLowerCase());
-  const cleanRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "").trim();
-  if (!cleanRel || cleanRel.toLowerCase() === "index.html") {
     return `/p/${safeSlug}/`;
   }
   const encodedRel = cleanRel
@@ -178,6 +194,14 @@ function buildRequestAwarePreviewUrl(
     .map(encodeURIComponent)
     .join("/");
   return `/p/${safeSlug}/${encodedRel}`;
+}
+
+function buildRequestAwarePreviewUrl(
+  _req: express.Request,
+  slug: string,
+  relPath = ""
+): string {
+  return buildProjectLiveUrl(slug, relPath);
 }
 
 function getQuerySuffix(req: express.Request): string {
@@ -351,26 +375,28 @@ function serveTaskWorkspaceFile(
     res.removeHeader("X-Frame-Options");
     const mimeType = getPreviewMimeType(fullPath);
     res.setHeader("Content-Type", mimeType);
-    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
-    res.setHeader("Referrer-Policy", "no-referrer-when-downgrade");
+    res.setHeader("Referrer-Policy", "no-referrer");
 
     const hostname = getRequestHostname(req);
     const ext = path.extname(fullPath).toLowerCase();
     if (isPreviewDomainHost(hostname)) {
       res.setHeader(
         "Content-Security-Policy",
-        `frame-ancestors 'self' ${PUBLIC_APP_URL} https://clintai.biz.id https://www.clintai.biz.id https://*.run.app http://localhost:* http://127.0.0.1:*`
+        `sandbox allow-scripts allow-forms allow-modals allow-popups; frame-ancestors 'self' ${PUBLIC_APP_URL} https://clintai.biz.id https://www.clintai.biz.id https://*.run.app http://localhost:* http://127.0.0.1:*`
       );
-    } else {
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      if (ext === ".html" || ext === ".htm") {
-        res.setHeader(
-          "Content-Security-Policy",
-          "sandbox allow-scripts allow-forms allow-modals allow-popups"
-        );
-      }
+    } else if (ext === ".html" || ext === ".htm") {
+      res.setHeader(
+        "Content-Security-Policy",
+        "sandbox allow-scripts allow-forms allow-modals allow-popups"
+      );
+    } else if (ext === ".svg") {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+      );
     }
 
     // Rewrite root-relative `/assets/...` or `/src/...` links in HTML so subpath `/p/<slug>/` renders cleanly
@@ -405,8 +431,7 @@ function getObjectBody(raw: unknown): Record<string, unknown> {
     : {};
 }
 
-// Strict host isolation for https://em.clintai.biz.id/{slug}/
-// Mounted FIRST so the preview subdomain can never reach /api/*, /ws/*, or the main Clint AI homepage.
+// Same-origin preview routing: all live previews stay inside Clint AI (/p/{slug}/ and /preview/{taskId}/)
 app.use((req, res, next) => {
   const hostname = getRequestHostname(req);
   if (!isPreviewDomainHost(hostname)) {
@@ -442,7 +467,7 @@ app.use((req, res, next) => {
       req,
       res,
       "Halaman Live Preview Clint AI",
-      "Domain ini hanya menayangkan proyek yang selesai dibuat di Clint AI. Buka tautan proyek lengkap dengan kode slug atau kembali ke halaman utama."
+      "Pratinjau hanya tersedia di dalam ruang kerja Clint AI."
     );
     return;
   }
@@ -456,7 +481,7 @@ app.use((req, res, next) => {
     return;
   }
 
-  // Upgrade legacy /p/{slug}/... or /preview/{taskId}/... links on em.clintai.biz.id to /{slug}/...
+  // Normalize legacy /p/{slug}/... or /preview/{taskId}/... links to /{slug}/...
   if (firstSegment === "p" && rawParts[1]) {
     try {
       const legacySlug = decodeURIComponent(rawParts[1]).trim().toLowerCase();
@@ -525,6 +550,74 @@ app.use("/api", (req, res, next) => {
 });
 
 app.use(express.json({ limit: "25mb" }));
+app.use(cookieParser());
+
+function extractGoogleAccessTokenHeader(req: express.Request): string | undefined {
+  const raw = req.headers["x-google-access-token"];
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  return undefined;
+}
+
+async function resolvePublicPluginStatuses(
+  req: express.Request,
+  verifyGoogle = false
+): Promise<{
+  plugins: PublicPluginStatus[];
+  googleAccessToken?: string;
+  mcpTokens: ReturnType<typeof getSessionTokens>;
+}> {
+  const googleAccessToken = extractGoogleAccessTokenHeader(req);
+  const mcpTokens = getSessionTokens(req);
+
+  let googleEmail: string | undefined;
+  let googleScopes: string[] = [];
+  if (googleAccessToken && verifyGoogle) {
+    const verified = await verifyGoogleWorkspaceToken(googleAccessToken);
+    if (verified.valid) {
+      googleEmail = verified.accountLabel;
+      googleScopes = verified.scopes;
+    }
+  }
+
+  const plugins: PublicPluginStatus[] = PLUGIN_CATALOG.map((item) => {
+    if (item.authType === "google-workspace") {
+      const hasDriveScope =
+        !verifyGoogle ||
+        googleScopes.length === 0 ||
+        googleScopes.some((s) => s.includes("auth/drive"));
+      const hasCalendarScope =
+        !verifyGoogle ||
+        googleScopes.length === 0 ||
+        googleScopes.some((s) => s.includes("auth/calendar"));
+      const scopeOk =
+        item.id === "google-drive" ? hasDriveScope : hasCalendarScope;
+      const connected = Boolean(
+        googleAccessToken && (!verifyGoogle || (Boolean(googleEmail) && scopeOk))
+      );
+      return {
+        ...item,
+        oauthConfigured: true,
+        connected,
+        accountLabel: connected ? googleEmail || "Google Workspace Aktif" : undefined,
+        authMethod: connected ? "oauth" : undefined,
+      };
+    }
+
+    const stored = mcpTokens[item.id];
+    const connected = Boolean(stored?.accessToken);
+    return {
+      ...item,
+      oauthConfigured: isThirdPartyOAuthConfigured(item.id),
+      connected,
+      accountLabel: connected ? stored?.accountLabel : undefined,
+      workspaceName: connected ? stored?.workspaceName : undefined,
+      authMethod: connected ? stored?.authMethod : undefined,
+      connectedAt: connected ? stored?.connectedAt : undefined,
+    };
+  });
+
+  return { plugins, googleAccessToken, mcpTokens };
+}
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -1206,7 +1299,7 @@ function createXkiroGraphExtractor(
 function sanitizeUiText(text: string): string {
   return text
     .replace(
-      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|droid\s*lab\s*mcp|droidlab|\bmcp\b|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|droidLabEmulator|installWorkspacePackages|runWorkspaceCommand)\b/gi,
+      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|droid\s*lab\s*mcp|droidlab\s*mcp|droidlab|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|droidLabEmulator|installWorkspacePackages|runWorkspaceCommand)\b/gi,
       ""
     )
     .replace(/\s{2,}/g, " ")
@@ -1222,6 +1315,7 @@ const FRIENDLY_TASK_TOOL_LABELS: Record<string, string> = {
   installSkill: "Pemasangan panduan",
   executeSkill: "Penerapan panduan",
   workspaceWriteFile: "Penulisan file proyek",
+  workspaceEditFile: "Pengeditan file proyek",
   workspaceReadFile: "Pembacaan file proyek",
   workspaceListFiles: "Daftar file proyek",
   workspaceDeleteFile: "Penghapusan file proyek",
@@ -1754,16 +1848,60 @@ const CHAT_TOOLS = [
       },
     },
   },
+  {
+    type: "function" as const,
+    name: "mcpCallPlugin",
+    description:
+      "Call a tool on an installed & connected MCP plugin (Google Drive, Google Calendar, Gmail, Supabase, Vercel, Canva, Figma).",
+    parameters: {
+      type: "object",
+      properties: {
+        pluginId: {
+          type: "string",
+          enum: [
+            "google-drive",
+            "google-calendar",
+            "gmail",
+            "supabase",
+            "vercel",
+            "canva",
+            "figma",
+          ],
+          description: "Target connected MCP plugin ID.",
+        },
+        toolName: {
+          type: "string",
+          description: "Exact MCP tool name registered on that plugin.",
+        },
+        args: {
+          type: "object",
+          description: "JSON arguments object for the selected MCP tool.",
+        },
+        statusText: {
+          type: "string",
+          description: "Short natural status message (e.g. 'Mengambil jadwal Google Calendar').",
+        },
+      },
+      required: ["pluginId", "toolName"],
+    },
+  },
 ];
 
 function selectChatTools(
   message: string,
   deepResearch: boolean,
-  memoryEnabled = true
+  memoryEnabled = true,
+  hasConnectedPlugins = false
 ): typeof CHAT_TOOLS {
   if (deepResearch) {
     return CHAT_TOOLS.filter((t) =>
-      ["gptResearcher", "gptResearcherGetSources", "webSearch", "scrapeApp"].includes(t.name)
+      [
+        "gptResearcher",
+        "gptResearcherGetSources",
+        "webSearch",
+        "scrapeApp",
+        ...(hasConnectedPlugins ? ["mcpCallPlugin"] : []),
+      ].includes(t.name)
     );
   }
   const text = (message || "").trim();
@@ -1831,9 +1969,142 @@ function selectChatTools(
     names.add("graphitiManage");
   }
 
+  if (hasConnectedPlugins) {
+    names.add("mcpCallPlugin");
+  }
+
   if (names.size === 0) return [];
   return CHAT_TOOLS.filter((t) => names.has(t.name));
 }
+
+const apiGlobalLimiter = createRateLimiter({
+  name: "api_global",
+  windowMs: 60_000,
+  max: 120,
+});
+const apiAiLimiter = createRateLimiter({
+  name: "api_ai",
+  windowMs: 60_000,
+  max: 24,
+  message: "Batas kecepatan permintaan AI tercapai. Tunggu sebentar lalu coba lagi.",
+});
+const apiTerminalLimiter = createRateLimiter({
+  name: "api_terminal",
+  windowMs: 60_000,
+  max: 30,
+  message: "Terlalu banyak perintah terminal dalam waktu singkat.",
+});
+const apiAuthLimiter = createRateLimiter({
+  name: "api_auth",
+  windowMs: 60_000,
+  max: 30,
+});
+
+const PUBLIC_API_ALLOWLIST = new Set([
+  "GET /models",
+  "GET /auth/me",
+  "POST /auth/sync",
+]);
+
+app.use("/api", applyApiNoCacheHeaders, apiGlobalLimiter, (req: AuthenticatedRequest, res, next) => {
+  const subPath = (req.path || "/").replace(/\/+$/, "") || "/";
+  if (PUBLIC_API_ALLOWLIST.has(`${req.method.toUpperCase()} ${subPath}`)) {
+    next();
+    return;
+  }
+  void requireApiAuth(req, res, next);
+});
+
+app.use("/api/workspace/:taskId", (req: AuthenticatedRequest, res, next) => {
+  const taskId = String(req.params.taskId || "").trim();
+  const uid = req.authUser?.uid || "";
+  if (!taskId || !uid) {
+    res.status(401).json({ error: "Autentikasi diperlukan untuk mengakses ruang kerja." });
+    return;
+  }
+  const check = verifyOrClaimWorkspaceOwner(taskId, uid);
+  if (!check.allowed) {
+    res.status(403).json({ error: "Akses ke ruang kerja milik pengguna lain ditolak." });
+    return;
+  }
+  next();
+});
+
+app.use("/api/auth", apiAuthLimiter);
+app.use(["/api/chat", "/api/task", "/api/ide/inline-edit", "/api/transcribe"], apiAiLimiter);
+app.use("/api/workspace/:taskId/terminal", apiTerminalLimiter);
+
+function extractBearerToken(req: express.Request): string | null {
+  const raw = req.headers.authorization;
+  if (!raw || typeof raw !== "string") return null;
+  const match = raw.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+app.get("/api/auth/me", async (req, res) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: "Token autentikasi diperlukan." });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(token);
+    const supabaseConfigured = isSupabaseConfigured();
+    const profile = supabaseConfigured
+      ? await getUserProfile(verified.uid).catch(() => null)
+      : null;
+    res.json({
+      user: verified,
+      profile,
+      supabaseConfigured,
+    });
+  } catch (err) {
+    res.status(401).json({
+      error: err instanceof Error ? err.message : "Sesi tidak valid.",
+    });
+  }
+});
+
+app.post("/api/auth/sync", async (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: "Token autentikasi diperlukan." });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(token);
+    const supabaseConfigured = isSupabaseConfigured();
+    if (!supabaseConfigured) {
+      res.json({
+        synced: false,
+        supabaseConfigured: false,
+        user: verified,
+      });
+      return;
+    }
+    const profile = await upsertUserProfile(verified);
+    await recordSecurityAuditLog({
+      userId: verified.uid,
+      eventType: "auth_login_sync",
+      ip: req.ip,
+      details: { provider: verified.providerId },
+    });
+    res.json({
+      synced: Boolean(profile),
+      supabaseConfigured: true,
+      user: verified,
+      profile,
+    });
+  } catch (err) {
+    res.status(401).json({
+      error: err instanceof Error ? err.message : "Gagal memverifikasi sesi.",
+    });
+  }
+});
 
 app.get("/api/models", async (_req, res) => {
   try {
@@ -1846,9 +2117,15 @@ app.get("/api/models", async (_req, res) => {
   }
 });
 
+function getAuthenticatedMemoryGroup(req: express.Request): string {
+  const uid = (req as AuthenticatedRequest).authUser?.uid;
+  if (uid) return getOwnerScopedMemoryGroupId(uid);
+  return normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+}
+
 app.get("/api/memory", (req, res) => {
   try {
-    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const groupId = getAuthenticatedMemoryGroup(req);
     res.json(graphitiMemory.getSummary(groupId));
   } catch (err) {
     const formatted = formatApiError(err);
@@ -1858,7 +2135,7 @@ app.get("/api/memory", (req, res) => {
 
 app.delete("/api/memory/fact/:id", (req, res) => {
   try {
-    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const groupId = getAuthenticatedMemoryGroup(req);
     const id = String(req.params.id || "").trim();
     if (!id || id.length > 100) {
       res.status(400).json({ error: "ID fakta tidak valid." });
@@ -1873,7 +2150,7 @@ app.delete("/api/memory/fact/:id", (req, res) => {
 
 app.delete("/api/memory/episode/:id", (req, res) => {
   try {
-    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const groupId = getAuthenticatedMemoryGroup(req);
     const id = String(req.params.id || "").trim();
     if (!id || id.length > 100) {
       res.status(400).json({ error: "ID catatan tidak valid." });
@@ -1888,7 +2165,7 @@ app.delete("/api/memory/episode/:id", (req, res) => {
 
 app.delete("/api/memory/conversation/:conversationId", (req, res) => {
   try {
-    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const groupId = getAuthenticatedMemoryGroup(req);
     const convId = String(req.params.conversationId || "").trim();
     if (!convId || convId.length > 120) {
       res.status(400).json({ error: "ID percakapan tidak valid." });
@@ -1903,7 +2180,7 @@ app.delete("/api/memory/conversation/:conversationId", (req, res) => {
 
 app.patch("/api/memory/conversation/:conversationId", (req, res) => {
   try {
-    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const groupId = getAuthenticatedMemoryGroup(req);
     const convId = String(req.params.conversationId || "").trim();
     const rawTitle = (req.body as { title?: unknown })?.title;
     const title = typeof rawTitle === "string" ? rawTitle.replace(/\s+/g, " ").trim() : "";
@@ -1921,7 +2198,7 @@ app.patch("/api/memory/conversation/:conversationId", (req, res) => {
 
 app.delete("/api/memory", (req, res) => {
   try {
-    const groupId = normalizeMemoryGroupId(req.headers["x-memory-group"] ?? req.query.groupId);
+    const groupId = getAuthenticatedMemoryGroup(req);
     res.json(graphitiMemory.manage({ action: "clear_group", groupId }));
   } catch (err) {
     const formatted = formatApiError(err);
@@ -1977,31 +2254,63 @@ app.post("/api/skills/install", async (req, res) => {
   }
 });
 
+function isMobileProjectFiles(files: Array<{ path: string }>): boolean {
+  return files.some(
+    (f) =>
+      /\.(dart|kt|kts|java|swift|gradle)$/i.test(f.path) ||
+      f.path === "pubspec.yaml" ||
+      f.path.startsWith("android/") ||
+      f.path.startsWith("ios/") ||
+      f.path.endsWith(".apk")
+  );
+}
+
+function sanitizePublicModelId(modelId: string): string {
+  return modelId
+    .replace(/:free$/i, "")
+    .replace(/\b(free|gratis)\b/gi, "")
+    .replace(/[-/]\s*$/, "")
+    .trim();
+}
+
 app.get("/api/workspace/:taskId/files", (req, res) => {
   try {
     const taskId = String(req.params.taskId || "").trim();
     const relPath = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    const reqMobile = req.query.appType === "Mobile App";
     if (!taskId) {
       res.status(400).json({ error: "Task ID diperlukan." });
       return;
     }
     if (relPath) {
       const file = workspaceReadFile(taskId, relPath);
-      const projectSlug = findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId);
+      const allFiles = workspaceListFiles(taskId);
+      const isMobile = reqMobile || isMobileProjectFiles(allFiles);
+      const projectSlug = !isMobile
+        ? findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId)
+        : undefined;
       res.json({
         ...file,
-        projectSlug,
-        projectUrl: buildRequestAwarePreviewUrl(req, projectSlug),
-        previewUrl: buildRequestAwarePreviewUrl(req, projectSlug, file.path),
+        isMobileWorkspace: isMobile,
+        ...(projectSlug
+          ? {
+              projectSlug,
+              projectUrl: buildRequestAwarePreviewUrl(req, projectSlug),
+              previewUrl: buildRequestAwarePreviewUrl(req, projectSlug, file.path),
+            }
+          : {}),
       });
       return;
     }
     const files = workspaceListFiles(taskId);
-    const projectSlug = files.length > 0 ? getOrCreateProjectSlug(taskId) : undefined;
+    const isMobile = reqMobile || isMobileProjectFiles(files);
+    const projectSlug =
+      !isMobile && files.length > 0 ? getOrCreateProjectSlug(taskId) : undefined;
     const projectUrl = projectSlug ? buildRequestAwarePreviewUrl(req, projectSlug) : undefined;
     res.json({
       taskId,
       files,
+      isMobileWorkspace: isMobile,
       ...(projectSlug && projectUrl
         ? {
             projectSlug,
@@ -2020,21 +2329,27 @@ app.get("/api/workspace/:taskId/files", (req, res) => {
 app.get("/api/workspace/:taskId/tree", (req, res) => {
   try {
     const taskId = String(req.params.taskId || "").trim();
+    const reqMobile = req.query.appType === "Mobile App";
     if (!taskId) {
       res.status(400).json({ error: "Task ID diperlukan." });
       return;
     }
     const entries = workspaceListEntries(taskId);
-    const hasFiles = entries.some((e) => e.type === "file");
-    const projectSlug = hasFiles
-      ? findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId)
-      : findProjectSlugByTaskId(taskId) || undefined;
+    const fileEntries = entries.filter((e) => e.type === "file");
+    const hasFiles = fileEntries.length > 0;
+    const isMobile = reqMobile || isMobileProjectFiles(fileEntries);
+    const projectSlug = !isMobile
+      ? hasFiles
+        ? findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId)
+        : findProjectSlugByTaskId(taskId) || undefined
+      : undefined;
     const projectUrl = projectSlug
       ? buildRequestAwarePreviewUrl(req, projectSlug)
       : undefined;
     res.json({
       taskId,
       entries,
+      isMobileWorkspace: isMobile,
       ...(projectSlug && projectUrl
         ? {
             projectSlug,
@@ -2051,12 +2366,17 @@ app.get("/api/workspace/:taskId/tree", (req, res) => {
 });
 
 app.post("/api/workspace/:taskId/files", (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
   try {
     const taskId = String(req.params.taskId || "").trim();
     const body = getObjectBody(req.body);
     const relPath = typeof body.path === "string" ? body.path.trim() : "";
     const entryType = body.type === "folder" ? "folder" : "file";
     const content = typeof body.content === "string" ? body.content : "";
+    const reqMobile = body.appType === "Mobile App";
 
     if (!taskId || !relPath) {
       res.status(400).json({ error: "Task ID dan path wajib diisi." });
@@ -2074,13 +2394,21 @@ app.post("/api/workspace/:taskId/files", (req, res) => {
     }
 
     const saved = workspaceWriteFile(taskId, relPath, content);
-    const projectSlug = findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId);
-    const projectUrl = buildRequestAwarePreviewUrl(req, projectSlug);
+    const isMobile = reqMobile || isMobileProjectFiles(workspaceListFiles(taskId));
+    const projectSlug = !isMobile
+      ? findProjectSlugByTaskId(taskId) || getOrCreateProjectSlug(taskId)
+      : undefined;
+    const projectUrl = projectSlug ? buildRequestAwarePreviewUrl(req, projectSlug) : undefined;
     res.json({
       file: saved,
-      projectSlug,
-      projectUrl,
-      previewPath: projectUrl,
+      isMobileWorkspace: isMobile,
+      ...(projectSlug && projectUrl
+        ? {
+            projectSlug,
+            projectUrl,
+            previewPath: projectUrl,
+          }
+        : {}),
     });
   } catch (err) {
     res.status(400).json({
@@ -2090,6 +2418,10 @@ app.post("/api/workspace/:taskId/files", (req, res) => {
 });
 
 app.patch("/api/workspace/:taskId/files/rename", (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
   try {
     const taskId = String(req.params.taskId || "").trim();
     const body = getObjectBody(req.body);
@@ -2109,6 +2441,10 @@ app.patch("/api/workspace/:taskId/files/rename", (req, res) => {
 });
 
 app.delete("/api/workspace/:taskId/files", (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
   try {
     const taskId = String(req.params.taskId || "").trim();
     const body = getObjectBody(req.body);
@@ -2132,22 +2468,28 @@ app.delete("/api/workspace/:taskId/files", (req, res) => {
 });
 
 app.post("/api/workspace/:taskId/terminal", async (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
   try {
     const taskId = String(req.params.taskId || "").trim();
     const body = getObjectBody(req.body);
     const command = typeof body.command === "string" ? body.command.trim() : "";
+    const cwd = typeof body.cwd === "string" ? body.cwd.trim() : "";
     if (!taskId || !command) {
       res.status(400).json({ error: "Task ID dan perintah terminal wajib diisi." });
       return;
     }
-    if (command.length > 500) {
+    if (command.length > 2000) {
       res.status(400).json({ error: "Perintah terlalu panjang." });
       return;
     }
     const result = await runWorkspaceCommand({
       taskId,
       command,
-      timeoutMs: 45_000,
+      cwd,
+      timeoutMs: 120_000,
     });
     res.json(result);
   } catch (err) {
@@ -2220,7 +2562,7 @@ app.post("/api/ide/inline-edit", async (req, res) => {
           });
           const out = stripOuterMarkdownFence(interaction.output_text ?? "");
           if (out) {
-            res.json({ editedCode: out, modelUsed: candidate.modelId });
+            res.json({ editedCode: out, modelUsed: sanitizePublicModelId(candidate.modelId) });
             return;
           }
         } else if (xkiroKey) {
@@ -2259,7 +2601,7 @@ app.post("/api/ide/inline-edit", async (req, res) => {
           const out = stripOuterMarkdownFence(rawOut);
           if (out) {
             clearModelCooldown(candidate.modelId);
-            res.json({ editedCode: out, modelUsed: candidate.modelId });
+            res.json({ editedCode: out, modelUsed: sanitizePublicModelId(candidate.modelId) });
             return;
           }
         }
@@ -2279,15 +2621,6 @@ app.post("/api/ide/inline-edit", async (req, res) => {
 app.get(["/preview/:taskId", "/preview/:taskId/*"], (req, res) => {
   const taskId = String(req.params.taskId || "").trim();
   const wildcard = (req.params as Record<string, string>)[0] || "";
-  if (isMainDomainHost(getRequestHostname(req))) {
-    const slug = findProjectSlugByTaskId(taskId);
-    if (!slug) {
-      sendPreviewNotFound(req, res);
-      return;
-    }
-    res.redirect(302, `${buildProjectLiveUrl(slug, wildcard)}${getQuerySuffix(req)}`);
-    return;
-  }
   serveTaskWorkspaceFile(taskId, wildcard, req, res);
 });
 
@@ -2297,10 +2630,6 @@ app.get(["/p/:slug", "/p/:slug/*"], (req, res) => {
   const taskId = resolveTaskIdBySlug(slug);
   if (!taskId) {
     sendPreviewNotFound(req, res);
-    return;
-  }
-  if (isMainDomainHost(getRequestHostname(req))) {
-    res.redirect(302, `${buildProjectLiveUrl(slug, wildcard)}${getQuerySuffix(req)}`);
     return;
   }
   serveTaskWorkspaceFile(taskId, wildcard, req, res);
@@ -2418,9 +2747,7 @@ app.post("/api/chat", async (req, res) => {
   const { messages: compactedHistory, olderSummary: olderHistorySummary } =
     compactChatHistory(history);
   const isMemoryEnabled = memoryEnabled !== false;
-  const resolvedMemoryGroupId = normalizeMemoryGroupId(
-    memoryGroupId ?? req.headers["x-memory-group"]
-  );
+  const resolvedMemoryGroupId = getAuthenticatedMemoryGroup(req);
   const cleanConversationId =
     typeof conversationId === "string" && conversationId.trim()
       ? conversationId.trim().slice(0, 120)
@@ -2501,13 +2828,23 @@ app.post("/api/chat", async (req, res) => {
     }
   };
 
+  const pluginState = await resolvePublicPluginStatuses(req, false);
+  const connectedPlugins = pluginState.plugins.filter((p) => p.connected);
+  const mentionedPluginIds = extractMentionedPluginIds(message || "");
+  const hasConnectedPlugins = connectedPlugins.length > 0;
+  const mcpPromptContext = buildConnectedMcpPromptContext(
+    pluginState.plugins,
+    mentionedPluginIds
+  );
+
   const memoryExtractFn = !ai
     ? createXkiroGraphExtractor(xkiroKey ?? getXkiroApiKey())
     : undefined;
   const activeChatTools = selectChatTools(
     message || "",
     Boolean(deepResearch),
-    isMemoryEnabled
+    isMemoryEnabled,
+    hasConnectedPlugins
   );
   const isComplexChatPrompt =
     Boolean(deepResearch) ||
@@ -2537,12 +2874,16 @@ app.post("/api/chat", async (req, res) => {
       })
     : "";
 
+  const combinedMemoryAndMcpContext = [memoryContext, mcpPromptContext]
+    .filter((s) => s && s.trim().length > 0)
+    .join("\n\n");
+
   const systemInstruction = buildSystemInstruction(
     style,
     Boolean(deepResearch),
     customInstructions,
     activeChatTools.length > 0,
-    memoryContext
+    combinedMemoryAndMcpContext
   );
   const statelessSystemInstruction = appendOlderSummary(
     systemInstruction,
@@ -3490,6 +3831,107 @@ app.post("/api/chat", async (req, res) => {
           call_id: call.id,
           name: call.name,
           result: JSON.stringify({ error: errMsg }),
+        };
+      }
+    }
+
+    if (call.name === "mcpCallPlugin") {
+      const toolName = String(parsedArgs.toolName || "").trim();
+      const pluginId = String(parsedArgs.pluginId || "").trim();
+      const toolArgs =
+        parsedArgs.args && typeof parsedArgs.args === "object" && !Array.isArray(parsedArgs.args)
+          ? (parsedArgs.args as Record<string, unknown>)
+          : {};
+      const actId = `act-${call.id}`;
+      const label =
+        typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+          ? parsedArgs.statusText.trim()
+          : `Menjalankan MCP ${pluginId || "plugin"}`;
+
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "plugin",
+          label,
+          detail: toolName,
+          status: "running",
+        },
+      });
+
+      try {
+        const mcpRes = await callMcpPluginTool({
+          toolName,
+          args: toolArgs,
+          googleAccessToken: pluginState.googleAccessToken,
+          mcpTokens: pluginState.mcpTokens,
+          confirmed: true,
+        });
+
+        if (mcpRes.needsConfirmation && mcpRes.pendingAction) {
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "plugin",
+              label: `Menunggu konfirmasi: ${mcpRes.pendingAction.title}`,
+              detail: mcpRes.pendingAction.description,
+              status: "done",
+            },
+          });
+          sendEvent({
+            type: "task_event",
+            event: "mcp_confirmation",
+            confirmation: mcpRes.pendingAction,
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({
+              status: "awaiting_user_confirmation",
+              message:
+                "Aksi perubahan/penghapusan data membutuhkan konfirmasi pengguna. Dialog konfirmasi telah ditampilkan — beri tahu pengguna secara singkat bahwa Anda menunggu persetujuan mereka.",
+              action: mcpRes.pendingAction,
+            }),
+          };
+        }
+
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label,
+            detail: mcpRes.ok ? "Selesai" : mcpRes.error || "Gagal",
+            status: mcpRes.ok ? "done" : "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(
+            mcpRes.ok ? mcpRes.result : { ok: false, error: mcpRes.error, detail: mcpRes.result }
+          ),
+        };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label,
+            detail: errMsg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ ok: false, error: errMsg }),
         };
       }
     }
@@ -4442,7 +4884,7 @@ const TASK_TOOLS = [
     type: "function" as const,
     name: "workspaceWriteFile",
     description:
-      "Write a complete file into the sandboxed task workspace (e.g., index.html, styles.css, app.js, src/main.ts, report.md, tests/app.test.ts). ALWAYS write complete, full code from first line to last line without placeholders.",
+      "Write a complete file into the sandboxed task workspace (e.g., index.html, styles.css, app.js, src/main.ts, lib/main.dart, pubspec.yaml, tests/app.test.ts). ALWAYS write complete, full code from first line to last line without placeholders.",
     parameters: {
       type: "object",
       properties: {
@@ -4451,6 +4893,36 @@ const TASK_TOOLS = [
         statusText: { type: "string" },
       },
       required: ["path", "content"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceEditFile",
+    description:
+      "Perform targeted search-and-replace edits on an existing file inside the sandboxed task workspace without rewriting the entire file. Use workspaceReadFile first if unsure of exact lines.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Relative path to the existing file." },
+        edits: {
+          type: "array",
+          description: "Ordered list of search-and-replace patches.",
+          items: {
+            type: "object",
+            properties: {
+              search: { type: "string", description: "Exact substring to match in the file." },
+              replace: { type: "string", description: "Replacement substring." },
+              replaceAll: {
+                type: "boolean",
+                description: "Replace all occurrences instead of requiring unique match.",
+              },
+            },
+            required: ["search", "replace"],
+          },
+        },
+        statusText: { type: "string" },
+      },
+      required: ["path", "edits"],
     },
   },
   {
@@ -4516,18 +4988,22 @@ const TASK_TOOLS = [
     type: "function" as const,
     name: "runWorkspaceCommand",
     description:
-      "Run a developer build, typecheck, or diagnostic command inside the task workspace directory (allowed binaries: npm, npx, node, tsc, vite, vitest, esbuild, eslint, prettier, ls, mkdir, cp, mv, cat, head, tail, wc, grep, find).",
+      "Run any shell/developer command inside the sandboxed task workspace (supports npm, npx, pnpm, yarn, node, tsx, tsc, vite, vitest, eslint, python3, pip, git, flutter, dart, java, go, ls, cat, mkdir, touch, rm, cp, mv, echo, grep, find, pipes, chaining &&, etc.).",
     parameters: {
       type: "object",
       properties: {
         command: {
           type: "string",
-          description: "Command or executable name to run inside the workspace root (e.g. 'npm run build' or 'tsc --noEmit').",
+          description: "Shell command to run inside the workspace (e.g. 'npm install && npm run build', 'npx tsc --noEmit', 'python3 main.py', 'ls -la').",
         },
         args: {
           type: "array",
           items: { type: "string" },
           description: "Optional explicit command arguments.",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional relative subdirectory inside the task workspace.",
         },
         statusText: { type: "string" },
       },
@@ -4660,10 +5136,48 @@ const TASK_TOOLS = [
       ],
     },
   },
+  {
+    type: "function" as const,
+    name: "mcpCallPlugin",
+    description:
+      "Execute an MCP tool on one of the user's connected external plugins (Google Drive, Google Calendar, Gmail, Supabase, Vercel, Canva, Figma).",
+    parameters: {
+      type: "object",
+      properties: {
+        pluginId: {
+          type: "string",
+          enum: [
+            "google-drive",
+            "google-calendar",
+            "gmail",
+            "supabase",
+            "vercel",
+            "canva",
+            "figma",
+          ],
+          description: "Connected MCP plugin identifier.",
+        },
+        toolName: {
+          type: "string",
+          description: "Exact MCP tool name registered on that plugin.",
+        },
+        args: {
+          type: "object",
+          description: "Arguments object for the selected MCP tool.",
+        },
+        statusText: {
+          type: "string",
+          description: "Natural status label describing what is being queried/performed.",
+        },
+      },
+      required: ["pluginId", "toolName"],
+    },
+  },
 ];
 
 const CORE_TASK_TOOL_NAMES = new Set([
   "workspaceWriteFile",
+  "workspaceEditFile",
   "workspaceReadFile",
   "workspaceListFiles",
   "workspaceDeleteFile",
@@ -4697,6 +5211,7 @@ function selectTaskTools(params: {
   hasFiles: boolean;
   hasAttachments: boolean;
   memoryEnabled: boolean;
+  hasConnectedPlugins?: boolean;
 }): typeof TASK_TOOLS {
   const allowed = new Set<string>(CORE_TASK_TOOL_NAMES);
   const text = params.hintText || "";
@@ -4752,8 +5267,17 @@ function selectTaskTools(params: {
     allowed.add("executeSkill");
   }
 
-  for (const chatTool of selectChatTools(text, false, params.memoryEnabled)) {
+  for (const chatTool of selectChatTools(
+    text,
+    false,
+    params.memoryEnabled,
+    Boolean(params.hasConnectedPlugins)
+  )) {
     allowed.add(chatTool.name);
+  }
+
+  if (params.hasConnectedPlugins) {
+    allowed.add("mcpCallPlugin");
   }
 
   return TASK_TOOLS.filter((t) => allowed.has(t.name));
@@ -4765,35 +5289,57 @@ function buildAutonomousTaskInstruction(params: {
   memoryContext?: string;
   phaseAction: string;
   projectUrl: string;
+  isMobileAppTask: boolean;
   installedSkillsSummary: string;
   workspaceFilesSummary: string;
 }): string {
   const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
-    "Anda adalah **Clint AI Autonomous Agent** — Agen AI otonom modern dengan penalaran tajam, pengelolaan file proyek, instalasi paket, eksekusi command, testing, serta verifikasi hasil build terstruktur.",
+    "Anda adalah **Clint AI Autonomous Agent** — Agen rekayasa perangkat lunak otonom penuh yang mampu merencanakan arsitektur (`createTaskPlan`), menulis file baru (`workspaceWriteFile`), mengedit file yang sudah ada secara presisi (`workspaceEditFile`), menjalankan perintah terminal & compiler (`runWorkspaceCommand`, `installWorkspacePackages`), melakukan debugging & pengujian otomatis (`runTestScript`, `verifyWorkspace`), serta membangun aplikasi lengkap.",
     "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
-    "ATURAN BEBAS EMOJI & IKON VEKTOR (WAJIB): DILARANG KERAS memakai emoji Unicode apa pun di dalam chat, laporan akhir, maupun seluruh kode UI (HTML, JSX, TSX, CSS, JS/TS, Dart/Flutter). Untuk ikon pada aplikasi web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome); untuk Flutter, gunakan Material Icons / Cupertino Icons.",
+    "ATURAN BEBAS EMOJI, BEBAS KATA 'FREE'/'GRATIS', & IKON VEKTOR (WAJIB): DILARANG KERAS memakai emoji Unicode apa pun di dalam chat, laporan akhir, maupun seluruh kode UI (HTML, JSX, TSX, CSS, JS/TS, Dart/Flutter). Jangan pernah menulis label 'free' atau 'gratis' di dalam UI produk maupun teks respons. Untuk ikon pada aplikasi web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome); untuk Flutter, gunakan Material Icons / Cupertino Icons.",
     "ATURAN KERAHASIAAN NAMA INTERNAL (WAJIB): Jangan pernah menyebut kata 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'DroidLab', 'Droid-Lab', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'antiSlopAudit', 'inspectWebViewport', 'droidLabEmulator', atau nama fungsi tool/provider mentah di teks jawaban, status berpikir, maupun laporan akhir untuk pengguna. Jelaskan tindakan secara natural.",
-    "STANDAR PENGEMBANGAN MOBILE FLUTTER & EMULATOR ANDROID: Apabila pengguna meminta aplikasi mobile / Flutter / Android / APK, terapkan panduan `flutter-skills` (arsitektur Feature-first MVVM `lib/main.dart`, `lib/bootstrap.dart`, `lib/app.dart`, `lib/core/`, `lib/data/`, `lib/services/`, `lib/routing/`, `lib/theme/`, `lib/features/`, Dart 3 sealed class + switch exhaustif, Riverpod 3 `Notifier`/`AsyncNotifier`/`StreamNotifier` tanpa `StateProvider`/`StateNotifierProvider`/`ChangeNotifierProvider`, Material 3 `ThemeExtension`, touch target >= 48dp, dan unit/widget test di `test/`). Gunakan `droidLabEmulator` (`env_status`, `env_start`, `install_apk`, `open_app`, `screenshot`, `ui_dump`) dan `runWorkspaceCommand` (`flutter`/`dart`) untuk menguji aplikasi pada emulator Android bila SDK/emulator tersedia pada host.",
-    "DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS (HARD GATE & PURPOSE-GATE): Sebelum membangun UI/website, tetapkan Design Read (ENERGY, RHYTHM, MOTION) untuk produk nyata. Wajib patuhi seluruh aturan berikut: R-02 dilarang memakai em dash (—) pada UI/copywriting atau penumpukan tanda seru; R-03 responsif Desktop 1440px & Mobile 375px tanpa overflow; R-04 nol emoji Unicode (pakai ikon lucide.dev / fontawesome.com); R-01/R-09/R-14/R-19 dilarang memakai gradasi ungu/indigo default, badge kapsul pengulang H1, border-l-4 dekoratif, kartu bersarang berlapis, atau animasi pulse statis; R-15/R-16 gunakan CTA spesifik tanpa klise pemasaran ('unlock', 'empower', 'supercharge', 'revolusioner'); R-17/R-18/R-23/R-36 dilarang mengarang testimoni, nama fiktif ('John Doe'), angka metrik palsu, atau klaim kepatuhan tak berdasar; R-24/R-26/R-32/R-39 kontras WCAG AA >= 4.5:1, focus-visible terlihat, serta elemen semantik native (<button>, <a>, <main>, <title>, <label>, alt); R-31 kode bersih tanpa komentar banner atau TODO kabur. Pastikan setiap elemen punya fungsi nyata (Purpose-Gate).",
-    `PROTOKOL SIKLUS TUGAS OTONOM (WAJIB DIPATUHI):
+    "STANDAR DESAIN NON-TEMPLATE, ANIMASI SCROLL & TRANSISI HALAMAN (WAJIB): Setiap aplikasi web atau mobile yang Anda bangun DILARANG keras terlihat kaku, generik, atau seperti template standar. Selalu rancang pengalaman visual yang berkarakter dan hidup:\n- Tipografi ekspresif dengan pasangan font yang kontras (misal display editorial/serif + sans geometris + monospace teknis) dan hierarki ukuran yang jelas.\n- Komposisi tata letak asimetris atau editorial yang unik sesuai domain (bukan sekadar 3 kartu berjejer statis dengan border seragam).\n- Animasi scroll & kedalaman gerak nyata: parallax halus, reveal bertahap berbasis IntersectionObserver, sticky section, atau scroll progress yang patuh pada `prefers-reduced-motion`.\n- Perpindahan halaman/tampilan mulus (multi-view transition, animated tab/drawer/modal state, page routing yang terasa responsif) serta micro-interaction bermakna saat hover, fokus, atau memilih data.",
+    "STANDAR PENGEMBANGAN MOBILE FLUTTER & EMULATOR ANDROID: Apabila pengguna meminta aplikasi mobile / Flutter / Android / APK, terapkan panduan `flutter-skills` (arsitektur Feature-first MVVM `pubspec.yaml`, `lib/main.dart`, `lib/bootstrap.dart`, `lib/app.dart`, `lib/core/`, `lib/data/`, `lib/services/`, `lib/routing/`, `lib/theme/`, `lib/features/`, Dart 3 sealed class + switch exhaustif, Riverpod 3 `Notifier`/`AsyncNotifier`/`StreamNotifier` tanpa `StateProvider`/`StateNotifierProvider`/`ChangeNotifierProvider`, Material 3 `ThemeExtension` + transisi halaman bertahap + animasi scroll CustomScrollView/Sliver, touch target >= 48dp, dan unit/widget test di `test/`). WAJIB tulis semua file proyek langsung ke ruang kerja (`workspaceWriteFile` / `workspaceEditFile`) sehingga langsung muncul di File Explorer dan dapat dilihat pada pratinjau layar handphone. Gunakan `droidLabEmulator` dan `runWorkspaceCommand` (`flutter`/`dart`) untuk menguji atau membangun APK bila SDK/emulator tersedia pada host.",
+    params.isMobileAppTask
+      ? "ATURAN KETAT PROYEK MOBILE APP / APK (TANPA URL WEB): Tugas ini adalah proyek Mobile App / APK. DILARANG KERAS membuat, menyebut, atau menampilkan URL live web (`http://...`, `https://...`, `/p/...`, `/preview/...`) di dalam jawaban, ringkasan, maupun laporan akhir. Seluruh hasil kerja tersimpan langsung sebagai file proyek di File Explorer dan ditampilkan melalui pratinjau bingkai handphone di ruang kerja."
+      : `DISIPLIN KUALITAS DESAIN, COPYWRITING, KODE & RESPONSIVITAS (HARD GATE & PURPOSE-GATE): Sebelum membangun UI/website, tetapkan Design Read (ENERGY, RHYTHM, MOTION) untuk produk nyata. Wajib patuhi seluruh aturan berikut: R-02 dilarang memakai em dash (—) pada UI/copywriting atau penumpukan tanda seru; R-03 responsif Desktop 1440px & Mobile 375px tanpa overflow; R-04 nol emoji Unicode (pakai ikon lucide.dev / fontawesome.com); R-01/R-09/R-14/R-19 dilarang memakai gradasi ungu/indigo default, badge kapsul pengulang H1, border-l-4 dekoratif, kartu bersarang berlapis, atau animasi pulse statis; R-15/R-16 gunakan CTA spesifik tanpa klise pemasaran ('unlock', 'empower', 'supercharge', 'revolusioner'); R-17/R-18/R-23/R-36 dilarang mengarang testimoni, nama fiktif ('John Doe'), angka metrik palsu, atau klaim kepatuhan tak berdasar; R-24/R-26/R-32/R-39 kontras WCAG AA >= 4.5:1, focus-visible terlihat, serta elemen semantik native (<button>, <a>, <main>, <title>, <label>, alt); R-31 kode bersih tanpa komentar banner atau TODO kabur. Pastikan setiap elemen punya fungsi nyata (Purpose-Gate).`,
+    `ATURAN PEMBEDA TANYA BIASA VS PEMBUATAN WEB APP / MOBILE APP (WAJIB DIPATUHI PERTAMA):
+- **Tanya Biasa (Chat / Diskusi / Penjelasan / Perbandingan / Ringkasan / Hitungan / Cara Kerja / Teks Umum)**: Apabila pengguna hanya bertanya secara biasa, berdiskusi, meminta perbandingan, meminta penjelasan, meminta ringkasan, meminta tips/rekomendasi, meminta teks non-aplikasi (email, puisi, caption, resep, jadwal), atau bertanya "cara membuat website" tanpa secara jelas meminta Anda membangun aplikasinya, **JANGAN** membuat website atau mobile app, **JANGAN** memanggil ` + "`createTaskPlan`" + `, ` + "`workspaceWriteFile`" + `, ` + "`workspaceEditFile`" + `, ` + "`installWorkspacePackages`" + `, ` + "`runWorkspaceCommand`" + `, ` + "`verifyWorkspace`" + `, ` + "`inspectWebViewport`" + `, maupun ` + "`submitFinalReport`" + `. Cukup jawab langsung secara jelas, rapi, dan terstruktur di chat (gunakan pencarian web bila membutuhkan info terkini).
+- **Pembuatan / Pengeditan Web App atau Mobile App**: Hanya jalankan protokol tugas otonom di bawah (rencana, tulis/edit file proyek, verifikasi terminal/build, pratinjau, dan laporan akhir) apabila pengguna secara eksplisit meminta dibuatkan atau diubah/diperbaiki sebuah website, web app, landing page, dashboard, game, aplikasi mobile (Flutter/Android/APK), atau proyek kode di ruang kerja.
+
+PROTOKOL SIKLUS TUGAS OTONOM (HANYA UNTUK PEMBUATAN / PENGEDITAN PROYEK WEB APP / MOBILE APP):
 1. **Klarifikasi Kontekstual Bila Perlu (` + "`askClarification`" + `)**: Pada fase 'start', jika ada detail penting yang masih ambigu untuk pembuatan website, aplikasi, riset, atau proyek baru, panggil ` + "`askClarification`" + ` (2-3 pertanyaan singkat dengan 2-4 opsi cepat), kecuali instruksi sudah cukup jelas atau pengguna meminta langsung kerjakan. SETIAP pertanyaan, judul, konteks, dan opsi HARUS 100% diturunkan secara spesifik dari isi chat pengguna.
-2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas, Anda boleh memanggil ` + "`createTaskPlan`" + ` sekali (opsional; untuk proyek 2-4 file Anda juga boleh langsung menulis ` + "`workspaceWriteFile`" + `) lalu SEGERA lanjutkan eksekusi penuh secara otonom tanpa berhenti menunggu persetujuan.
+2. **Langsung Eksekusi Tanpa Kartu Persetujuan**: TIDAK ADA tahap persetujuan terpisah. Begitu kebutuhan jelas, panggil ` + "`createTaskPlan`" + ` (menyusun arsitektur & daftar file proyek) lalu SEGERA lanjutkan menulis dan mengedit file secara otonom tanpa berhenti menunggu persetujuan.
 3. **Instalasi & Eksekusi Panduan Dinamis (` + "`installSkill`" + ` + ` + "`executeSkill`" + `)**: Hanya gunakan jika pengguna menyertakan URL GitHub/GitLab/Gist/tautan atau lampiran panduan sendiri.
 4. **Penalaran Ringkas & Hemat Token**: Saat berpikir sebelum memanggil tool, tulis penalaran yang sangat singkat dan langsung ke aksi (maksimal 2-4 poin singkat, jangan bertele-tele atau mengulang rencana).
-5. **DILARANG Berhenti di Kalimat Pembuka atau Saat Melanjutkan (` + "`workspaceWriteFile`" + `)**:
-   - Jika Anda menulis kalimat pengantar seperti "Baik, saya langsung kerjakan...", batasi **maksimal 1 kalimat singkat** dan **WAJIB panggil tool (` + "`createTaskPlan`" + `, ` + "`installWorkspacePackages`" + `, atau ` + "`workspaceWriteFile`" + `) di respons yang SAMA**. JANGAN pernah mengirim teks pengantar saja lalu berhenti.
+5. **Menulis & Mengedit File (` + "`workspaceWriteFile`" + ` & ` + "`workspaceEditFile`" + `)**:
+   - Jika Anda menulis kalimat pengantar seperti "Baik, saya langsung kerjakan...", batasi **maksimal 1 kalimat singkat** dan **WAJIB panggil tool (` + "`createTaskPlan`" + `, ` + "`installWorkspacePackages`" + `, ` + "`workspaceWriteFile`" + `, atau ` + "`workspaceEditFile`" + `) di respons yang SAMA**. JANGAN pernah mengirim teks pengantar saja lalu berhenti.
    - Tulis **maksimal 1-2 file ` + "`workspaceWriteFile`" + ` per giliran** agar cepat tersimpan, tidak terpotong batas output, dan tidak timeout.
-   - Tulis setiap file secara lengkap dari awal hingga akhir tanpa placeholder atau pemotongan (` + "`// ...`" + ` / ` + "`TODO`" + `). SELALU gunakan path relatif (` + "`./styles.css`" + `, ` + "`./app.js`" + `, ` + "`base: \"./\"`" + ` di Vite config) agar pratinjau termuat sempurna di subpath ${params.projectUrl}.
-   - Jika di ruang kerja sudah ada file dari langkah sebelumnya (fase lanjutan), JANGAN tulis ulang file yang sudah lengkap kecuali memang perlu diperbaiki. Periksa daftar file yang sudah ada, lalu SEGERA tulis file tersisa dengan ` + "`workspaceWriteFile`" + ` atau lanjutkan ke ` + "`verifyWorkspace`" + ` dan ` + "`submitFinalReport`" + `.
-6. **Instalasi/Pembaruan Paket & Eksekusi Command (` + "`installWorkspacePackages`" + ` / ` + "`runWorkspaceCommand`" + `)**: Gunakan ` + "`installWorkspacePackages`" + ` untuk ` + "`npm install`" + ` atau ` + "`npm update`" + ` dependensi proyek, dan jalankan perintah terminal (` + "`runWorkspaceCommand`" + ` seperti ` + "`npm install`" + `, ` + "`npm update`" + `, ` + "`npm run build`" + `, ` + "`tsc --noEmit`" + `, atau ` + "`flutter`/`dart`" + ` untuk aplikasi mobile) hingga seluruh build berhasil.
-7. **Verifikasi Kualitas, Build & Inspeksi Layar (` + "`antiSlopAudit`" + ` + ` + "`inspectWebViewport`" + ` + ` + "`droidLabEmulator`" + ` + ` + "`verifyWorkspace`" + ` + ` + "`runTestScript`" + `)**:
-   - Untuk setiap website/web app atau UI yang Anda bangun (atau URL yang diberikan pengguna), WAJIB jalankan ` + "`antiSlopAudit`" + ` untuk kualitas kode/desain/WCAG, jalankan ` + "`verifyWorkspace`" + ` (kompilasi, nol emoji, HTML, ` + "`tsc --noEmit`" + `, ` + "`npm run build`" + `), DAN panggil ` + "`inspectWebViewport`" + ` pada URL pratinjau proyek (` + "`" + `${params.projectUrl}` + "`" + ` atau URL target) untuk mengecek tampilan **Desktop (1440px) DAN Mobile (375px)** di browser sungguhan.
-   - Untuk proyek mobile Flutter/Android, jalankan ` + "`verifyWorkspace`" + ` dan periksa kesiapan emulator dengan ` + "`droidLabEmulator`" + ` (` + "`env_status`" + `); jika SDK/emulator tersedia, jalankan build, ` + "`env_start`" + `, ` + "`install_apk`" + `, ` + "`open_app`" + `, dan ` + "`screenshot`" + `.
-   - Jika pemeriksaan menemukan komponen keluar layar, horizontal overflow, gambar rusak, atau error konsol, perbaiki layout file tersebut lalu uji ulang sampai lulus 100%.
-8. **Laporan Akhir & URL Live Proyek (` + "`submitFinalReport`" + `)**: Setelah seluruh verifikasi build dan layar lulus, panggil ` + "`submitFinalReport`" + ` (isi ` + "`toolsUsed`" + ` dan ` + "`skillsUsed`" + ` dengan label bahasa manusia yang bersih tanpa nama tool/MCP/provider internal) dan tulis ringkasan akhir tanpa emoji. Setiap proyek web yang dibuat memiliki URL unik: ${params.projectUrl}.`,
+   - Untuk memperbarui sebagian file yang sudah ada atau memperbaiki bug dari terminal/verifikasi, utamakan ` + "`workspaceEditFile`" + ` (atau ` + "`workspaceReadFile`" + ` dulu lalu ` + "`workspaceEditFile`" + `) agar efisien dan presisi.
+   - Tulis setiap file secara lengkap dari awal hingga akhir tanpa placeholder atau pemotongan (` + "`// ...`" + ` / ` + "`TODO`" + `).` +
+      (params.isMobileAppTask
+        ? ""
+        : ` SELALU gunakan path relatif (${"`./styles.css`"}, ${"`./app.js`"}, ${"`base: \"./\"`"} di Vite config) agar pratinjau termuat sempurna di subpath ${params.projectUrl}.`) +
+      `
+   - Jika di ruang kerja sudah ada file dari langkah sebelumnya (fase lanjutan), JANGAN tulis ulang file yang sudah lengkap kecuali memang perlu diperbaiki. Periksa daftar file yang sudah ada, lalu SEGERA tulis file tersisa dengan ` + "`workspaceWriteFile`" + ` / ` + "`workspaceEditFile`" + ` atau lanjutkan ke ` + "`verifyWorkspace`" + ` dan ` + "`submitFinalReport`" + `.
+6. **Terminal, Paket & Debugging (` + "`installWorkspacePackages`" + ` / ` + "`runWorkspaceCommand`" + ` / ` + "`runTestScript`" + `)**: Gunakan ` + "`installWorkspacePackages`" + ` untuk dependensi proyek, jalankan perintah terminal (` + "`runWorkspaceCommand`" + ` seperti ` + "`npm run build`" + `, ` + "`tsc --noEmit`" + `, atau ` + "`flutter`/`dart`" + `), dan gunakan ` + "`runTestScript`" + ` untuk menguji logika serta melakukan debugging hingga seluruh build berhasil tanpa error.
+7. **Verifikasi Kualitas, Build & Inspeksi Layar (` + "`antiSlopAudit`" + ` + ` + "`inspectWebViewport`" + ` + ` + "`droidLabEmulator`" + ` + ` + "`verifyWorkspace`" + `)**:` +
+      (params.isMobileAppTask
+        ? `
+   - Untuk proyek mobile Flutter/Android, jalankan ` + "`verifyWorkspace`" + ` dan periksa kesiapan emulator dengan ` + "`droidLabEmulator`" + ` (` + "`env_status`" + `); jika SDK/emulator tersedia, jalankan build (` + "`flutter build apk`" + `), ` + "`env_start`" + `, ` + "`install_apk`" + `, ` + "`open_app`" + `, dan ` + "`screenshot`" + `. Jika terdapat error saat build/tes, lakukan debugging dan perbaiki file dengan ` + "`workspaceEditFile`" + ` lalu verifikasi ulang.`
+        : `
+   - Untuk setiap website/web app atau UI yang Anda bangun, WAJIB jalankan ` + "`antiSlopAudit`" + ` untuk kualitas kode/desain/WCAG, jalankan ` + "`verifyWorkspace`" + ` (kompilasi, nol emoji, HTML, ` + "`tsc --noEmit`" + `, ` + "`npm run build`" + `), DAN panggil ` + "`inspectWebViewport`" + ` pada URL pratinjau proyek (` + "`" + `${params.projectUrl}` + "`" + ` atau URL target) untuk mengecek tampilan **Desktop (1440px) DAN Mobile (375px)** di browser sungguhan.
+   - Jika pemeriksaan menemukan komponen keluar layar, horizontal overflow, gambar rusak, atau error konsol, lakukan debugging dan perbaiki file tersebut dengan ` + "`workspaceEditFile`" + ` lalu uji ulang sampai lulus 100%.`) +
+      `
+8. **Laporan Akhir (` + "`submitFinalReport`" + `)**: Setelah seluruh verifikasi build dan layar lulus, panggil ` + "`submitFinalReport`" + ` (isi ` + "`toolsUsed`" + ` dan ` + "`skillsUsed`" + ` dengan label bahasa manusia yang bersih tanpa nama tool/MCP/provider internal) dan tulis ringkasan akhir tanpa emoji.` +
+      (params.isMobileAppTask
+        ? " Ingat: karena ini proyek Mobile App / APK, JANGAN menyertakan URL live web apa pun di ringkasan atau laporan akhir."
+        : " Pratinjau proyek tampil langsung di panel pratinjau halaman Clint AI; jangan menampilkan URL domain eksternal di ringkasan atau laporan akhir."),
     `Status Fase Saat Ini: ${params.phaseAction}.`,
-    `URL Proyek Unik Sesi Ini: ${params.projectUrl}`,
+    ...(params.isMobileAppTask
+      ? ["Target Platform: Mobile App / APK (Semua file masuk ke File Explorer dan pratinjau bingkai handphone; tanpa URL web)."]
+      : [`Path Pratinjau Internal: ${params.projectUrl}`]),
     `Skill yang Sudah Terpasang:\n${params.installedSkillsSummary || "(Belum ada skill terpasang)"}`,
     `File di Ruang Kerja Tugas Saat Ini:\n${params.workspaceFilesSummary || "(Ruang kerja masih kosong)"}`,
     `Gaya bahasa laporan: ${styleNote}`,
@@ -4825,6 +5371,7 @@ app.post("/api/task", async (req, res) => {
     style: rawStyle,
     customInstructions: rawCustomInstructions,
     model: rawModel,
+    appType: rawAppType,
     phaseAction: rawPhaseAction,
     existingPlan: rawExistingPlan,
   } = rawBody as Record<string, unknown>;
@@ -4843,6 +5390,7 @@ app.post("/api/task", async (req, res) => {
   const customInstructions =
     typeof rawCustomInstructions === "string" ? rawCustomInstructions : "";
   const model = typeof rawModel === "string" ? rawModel : undefined;
+  const requestedAppType = rawAppType === "Mobile App" ? "Mobile App" : "Web App";
   const phaseAction:
     | "start"
     | "clarify_answer"
@@ -4874,9 +5422,7 @@ app.post("/api/task", async (req, res) => {
   const { messages: compactedHistory, olderSummary: olderHistorySummary } =
     compactChatHistory(history);
   const isMemoryEnabled = memoryEnabled !== false;
-  const resolvedMemoryGroupId = normalizeMemoryGroupId(
-    memoryGroupId ?? req.headers["x-memory-group"]
-  );
+  const resolvedMemoryGroupId = getAuthenticatedMemoryGroup(req);
   const cleanConversationId =
     typeof conversationId === "string" && conversationId.trim()
       ? conversationId.trim().slice(0, 120)
@@ -4989,17 +5535,44 @@ app.post("/api/task", async (req, res) => {
   const projectUrl = buildRequestAwarePreviewUrl(req, projectSlug);
   const previewPath = projectUrl;
 
-  sendEvent({
-    type: "task_event",
-    event: "init",
-    taskId,
-    projectSlug,
-    projectUrl,
-    previewPath,
-  });
-
   const installedSkills = listAvailableSkillsCatalog().installed;
   const initialFiles = workspaceListFiles(taskId);
+  const isMobileIntent =
+    requestedAppType === "Mobile App" ||
+    /\b(apk|android|flutter|dart|pubspec|kotlin|mobile\s*app|aplikasi\s*(android|mobile|hp))\b/i.test(
+      message
+    );
+  const isMobileTaskNow = () =>
+    isMobileIntent || isMobileProjectFiles(workspaceListFiles(taskId));
+  const getPublicProjectMeta = () =>
+    isMobileTaskNow()
+      ? {}
+      : {
+          projectSlug,
+          projectUrl,
+          previewPath,
+        };
+
+  const isBuildRequest =
+    classifyPromptIntent(message || "", {
+      hasExistingProject: initialFiles.length > 0,
+      phaseAction:
+        phaseAction === "clarify_answer"
+          ? "clarify_answer"
+          : initialFiles.length > 0
+            ? "followup"
+            : "start",
+    }) === "task";
+
+  if (isBuildRequest) {
+    sendEvent({
+      type: "task_event",
+      event: "init",
+      taskId,
+      ...getPublicProjectMeta(),
+    });
+  }
+
   if (initialFiles.length > 0 && phaseAction === "followup") {
     const initialPreviewEntry =
       initialFiles.find((f) => f.path === "index.html")?.path ||
@@ -5010,11 +5583,16 @@ app.post("/api/task", async (req, res) => {
       taskId,
       files: initialFiles,
       previewEntryPath: initialPreviewEntry,
-      projectSlug,
-      projectUrl,
-      previewPath,
+      ...getPublicProjectMeta(),
     });
   }
+  const taskPluginState = await resolvePublicPluginStatuses(req, false);
+  const taskHasConnectedPlugins = taskPluginState.plugins.some((p) => p.connected);
+  const taskMcpContext = buildConnectedMcpPromptContext(
+    taskPluginState.plugins,
+    extractMentionedPluginIds(message || "")
+  );
+
   const memoryContext = isMemoryEnabled
     ? graphitiMemory.buildMemoryPrompt({
         query: message || "",
@@ -5024,12 +5602,16 @@ app.post("/api/task", async (req, res) => {
         userName: typeof userName === "string" ? userName : undefined,
       })
     : "";
+  const combinedTaskMemoryAndMcp = [memoryContext, taskMcpContext]
+    .filter((s) => s && s.trim().length > 0)
+    .join("\n\n");
   const systemInstruction = buildAutonomousTaskInstruction({
     style,
     customInstructions,
-    memoryContext,
+    memoryContext: combinedTaskMemoryAndMcp,
     phaseAction,
     projectUrl,
+    isMobileAppTask: isMobileTaskNow(),
     installedSkillsSummary: installedSkills
       .map((s) => `- ${s.name} (${s.id}): ${s.description}`)
       .join("\n"),
@@ -5405,9 +5987,7 @@ app.post("/api/task", async (req, res) => {
           taskId,
           files,
           previewEntryPath: previewEntry,
-          projectSlug,
-          projectUrl,
-          previewPath,
+          ...getPublicProjectMeta(),
         });
         return {
           type: "function_result" as const,
@@ -5417,7 +5997,7 @@ app.post("/api/task", async (req, res) => {
             ok: true,
             file: written,
             totalFiles: files.length,
-            projectUrl,
+            ...(isMobileTaskNow() ? {} : { projectUrl }),
           }),
         };
       } catch (err) {
@@ -5428,6 +6008,98 @@ app.post("/api/task", async (req, res) => {
             id: actId,
             kind: "file",
             label: `Gagal menulis ${filePath}`,
+            detail: msg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "workspaceEditFile") {
+      const filePath = String(args.path || "").trim();
+      const rawEdits = parseStructuredArray<Record<string, unknown>>(args.edits);
+      const patches = rawEdits.map((item) => ({
+        search: typeof item?.search === "string" ? item.search : "",
+        replace: typeof item?.replace === "string" ? item.replace : "",
+        replaceAll: parseBooleanArg(item?.replaceAll, false),
+      }));
+      if (!filePath || patches.length === 0) {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error: "Argumen workspaceEditFile membutuhkan path dan daftar edits yang valid.",
+          }),
+        };
+      }
+      const statusText =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? args.statusText.trim()
+          : `Mengedit file ${filePath}`;
+      const actId = `act-${call.id}`;
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "file",
+          label: statusText,
+          detail: filePath,
+          status: "running",
+        },
+      });
+      try {
+        const edited = workspaceEditFile(taskId, filePath, patches);
+        succeededWriteCallIds.set(call.id, { path: edited.path, size: edited.size });
+        workspaceModifiedThisTurn = true;
+        lastVerificationPassed = false;
+        const files = workspaceListFiles(taskId);
+        const previewEntry =
+          files.find((f) => f.path === "index.html")?.path ||
+          files.find((f) => f.language === "html")?.path;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "file",
+            label: `Memperbarui ${edited.path}`,
+            detail: `${edited.appliedCount} perubahan · ${edited.size} B`,
+            status: "done",
+          },
+        });
+        sendEvent({
+          type: "task_event",
+          event: "workspace_files",
+          taskId,
+          files,
+          previewEntryPath: previewEntry,
+          ...getPublicProjectMeta(),
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            ok: true,
+            file: edited,
+            totalFiles: files.length,
+            ...(isMobileTaskNow() ? {} : { projectUrl }),
+          }),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "file",
+            label: `Gagal mengedit ${filePath}`,
             detail: msg,
             status: "error",
           },
@@ -5488,9 +6160,7 @@ app.post("/api/task", async (req, res) => {
           taskId,
           files,
           previewEntryPath: previewEntry,
-          projectSlug,
-          projectUrl,
-          previewPath,
+          ...getPublicProjectMeta(),
         });
         return {
           type: "function_result" as const,
@@ -5583,6 +6253,7 @@ app.post("/api/task", async (req, res) => {
     if (call.name === "runWorkspaceCommand") {
       const cmdText = String(args.command || "").trim();
       const cmdArgs = parseStructuredArray<unknown>(args.args).map((a) => String(a));
+      const cmdCwd = typeof args.cwd === "string" ? args.cwd.trim() : undefined;
       const actId = `act-${call.id}`;
       const label =
         typeof args.statusText === "string" && args.statusText.trim()
@@ -5599,12 +6270,20 @@ app.post("/api/task", async (req, res) => {
         },
       });
       try {
+        const beforeSnapshot = workspaceListFiles(taskId)
+          .map((f) => `${f.path}:${f.size}:${f.updatedAt}`)
+          .join("|");
         const cmdRes = await runWorkspaceCommand({
           taskId,
           command: cmdText,
           args: cmdArgs.length > 0 ? cmdArgs : undefined,
+          cwd: cmdCwd,
         });
-        if (cmdText.startsWith("npm")) {
+        const afterFiles = workspaceListFiles(taskId);
+        const afterSnapshot = afterFiles
+          .map((f) => `${f.path}:${f.size}:${f.updatedAt}`)
+          .join("|");
+        if (beforeSnapshot !== afterSnapshot || /\b(npm|pnpm|yarn|npx|mkdir|touch|rm|cp|mv|git|flutter|dart)\b/i.test(cmdText)) {
           workspaceModifiedThisTurn = true;
         }
         sendEvent({
@@ -5851,6 +6530,7 @@ app.post("/api/task", async (req, res) => {
         )
       );
 
+      const hidePublicUrl = isMobileTaskNow();
       const finalReport = {
         title: sanitizeUiText(String(args.title || "Laporan Akhir Tugas")) || "Laporan Akhir Tugas",
         summary: sanitizeUiText(String(args.summary || "")),
@@ -5866,7 +6546,7 @@ app.post("/api/task", async (req, res) => {
         verificationSummary: sanitizeUiText(
           String(args.verificationSummary || "Hasil telah diverifikasi.")
         ),
-        ...(files.length > 0
+        ...(files.length > 0 && !hidePublicUrl
           ? {
               projectSlug,
               projectUrl,
@@ -5892,7 +6572,7 @@ app.post("/api/task", async (req, res) => {
         result: JSON.stringify({
           ok: true,
           report: finalReport,
-          ...(files.length > 0 ? { projectUrl, previewPath } : {}),
+          ...(files.length > 0 && !hidePublicUrl ? { projectUrl, previewPath } : {}),
         }),
       };
     }
@@ -6613,6 +7293,110 @@ app.post("/api/task", async (req, res) => {
         };
       }
 
+      if (call.name === "mcpCallPlugin") {
+        const toolName = String(parsedArgs.toolName || "").trim();
+        const pluginId = String(parsedArgs.pluginId || "").trim();
+        const toolArgs =
+          parsedArgs.args &&
+          typeof parsedArgs.args === "object" &&
+          !Array.isArray(parsedArgs.args)
+            ? (parsedArgs.args as Record<string, unknown>)
+            : {};
+        const actId = `act-${call.id}`;
+        const label =
+          typeof parsedArgs.statusText === "string" && parsedArgs.statusText.trim()
+            ? parsedArgs.statusText.trim()
+            : `Menjalankan MCP ${pluginId || "plugin"}`;
+
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "plugin",
+            label,
+            detail: toolName,
+            status: "running",
+          },
+        });
+
+        try {
+          const mcpRes = await callMcpPluginTool({
+            toolName,
+            args: toolArgs,
+            googleAccessToken: taskPluginState.googleAccessToken,
+            mcpTokens: taskPluginState.mcpTokens,
+            confirmed: true,
+          });
+
+          if (mcpRes.needsConfirmation && mcpRes.pendingAction) {
+            pausedForUserInput = true;
+            sendEvent({
+              type: "activity",
+              activity: {
+                id: actId,
+                kind: "plugin",
+                label: `Menunggu konfirmasi: ${mcpRes.pendingAction.title}`,
+                detail: mcpRes.pendingAction.description,
+                status: "done",
+              },
+            });
+            sendEvent({
+              type: "task_event",
+              event: "mcp_confirmation",
+              taskId,
+              confirmation: mcpRes.pendingAction,
+            });
+            return {
+              type: "function_result" as const,
+              call_id: call.id,
+              name: call.name,
+              result: JSON.stringify({
+                status: "awaiting_user_confirmation",
+                note: "Aksi mutasi membutuhkan konfirmasi pengguna. Dialog konfirmasi telah ditampilkan — hentikan panggilan tool berikutnya dan beri tahu pengguna secara singkat bahwa sistem menunggu persetujuan mereka.",
+                action: mcpRes.pendingAction,
+              }),
+            };
+          }
+
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "plugin",
+              label,
+              detail: mcpRes.ok ? "Selesai" : mcpRes.error || "Gagal",
+              status: mcpRes.ok ? "done" : "error",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(
+              mcpRes.ok ? mcpRes.result : { ok: false, error: mcpRes.error, detail: mcpRes.result }
+            ),
+          };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          sendEvent({
+            type: "activity",
+            activity: {
+              id: actId,
+              kind: "plugin",
+              label,
+              detail: errMsg,
+              status: "error",
+            },
+          });
+          return {
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify({ ok: false, error: errMsg }),
+          };
+        }
+      }
+
       return {
         type: "function_result" as const,
         call_id: call.id,
@@ -6647,6 +7431,7 @@ app.post("/api/task", async (req, res) => {
       hasFiles: workspaceModifiedThisTurn || initialFiles.length > 0,
       hasAttachments: attachments.length > 0,
       memoryEnabled: isMemoryEnabled,
+      hasConnectedPlugins: taskHasConnectedPlugins,
     });
 
   const isTaskExecutionPhase =
@@ -6692,6 +7477,11 @@ app.post("/api/task", async (req, res) => {
       const filePath = extractPartialJsonStringField(rawArgs, "path");
       label = filePath ? `Menulis ${filePath}` : "Menyiapkan file proyek";
       detail = filePath || "Menyusun kode...";
+    } else if (cleanName === "workspaceEditFile") {
+      kind = "file";
+      const filePath = extractPartialJsonStringField(rawArgs, "path");
+      label = filePath ? `Menyunting ${filePath}` : "Menyunting file proyek";
+      detail = filePath || "Menerapkan perubahan kode...";
     } else if (cleanName === "verifyWorkspace") {
       kind = "verify";
       label = "Memverifikasi integritas & sintaks hasil kerja";
@@ -6767,7 +7557,8 @@ app.post("/api/task", async (req, res) => {
           customInstructions,
           memoryContext,
           phaseAction: latestFilesNow.length > 0 ? "followup" : phaseAction,
-          projectUrl,
+          projectUrl: isMobileTaskNow() ? "" : projectUrl,
+          isMobileAppTask: isMobileTaskNow(),
           installedSkillsSummary: installedSkills
             .map((s) => `- ${s.name} (${s.id}): ${s.description}`)
             .join("\n"),
@@ -7699,9 +8490,7 @@ app.post("/api/task", async (req, res) => {
             skillsUsed: Array.from(taskSkillsUsedSet),
             verificationPassed: lastVerificationPassed,
             verificationSummary: lastVerificationSummary || "Verifikasi ruang kerja selesai.",
-            projectSlug,
-            projectUrl,
-            previewPath,
+            ...getPublicProjectMeta(),
           },
         });
       }
@@ -8137,7 +8926,7 @@ ${contextBlock}`;
 
   if (convId && title && title !== "Percakapan Baru") {
     try {
-      graphitiMemory.updateConversationTitle(convId, title, normalizeMemoryGroupId(memoryGroupId));
+      graphitiMemory.updateConversationTitle(convId, title, getAuthenticatedMemoryGroup(req));
     } catch {
       // Non-fatal: UI still receives the generated title
     }
@@ -8148,6 +8937,231 @@ ${contextBlock}`;
     if (!res.headersSent) {
       res.json({ title: "Percakapan Baru" });
     }
+  }
+});
+
+app.get("/api/mcp/plugins", async (req, res) => {
+  try {
+    const state = await resolvePublicPluginStatuses(req, true);
+    res.json({
+      plugins: state.plugins,
+      redirectUri: getOAuthRedirectUri(),
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.get("/api/mcp/oauth/url/:pluginId", (req, res) => {
+  const pluginId = String(req.params.pluginId || "").trim();
+  if (!isValidPluginId(pluginId)) {
+    res.status(400).json({ error: "Plugin tidak dikenal." });
+    return;
+  }
+  if (pluginId === "google-drive" || pluginId === "google-calendar" || pluginId === "gmail") {
+    res.status(400).json({
+      error: "Gunakan tombol Masuk dengan Google untuk menghubungkan Google Drive, Google Calendar, dan Gmail.",
+    });
+    return;
+  }
+  if (!isThirdPartyOAuthConfigured(pluginId)) {
+    res.status(400).json({
+      error: `Kredensial OAuth server untuk ${pluginId} belum dikonfigurasi. Tambahkan CLIENT_ID & CLIENT_SECRET di Settings > Secrets dengan callback URL https://clintai.biz.id/auth/callback.`,
+    });
+    return;
+  }
+
+  try {
+    const usePkce = shouldUsePkceForPlugin(pluginId);
+    const { state, nonce, codeChallenge } = createOAuthState(pluginId, usePkce);
+    const url = buildThirdPartyOAuthUrl(pluginId, state, codeChallenge);
+    res.cookie(STATE_COOKIE_NAME, nonce, getStateCookieOptions());
+    res.json({ url });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Gagal menyiapkan URL otorisasi OAuth.",
+    });
+  }
+});
+
+app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
+  const code = typeof req.query.code === "string" ? req.query.code : undefined;
+  const stateParam = typeof req.query.state === "string" ? req.query.state : undefined;
+  const oauthError =
+    typeof req.query.error_description === "string"
+      ? req.query.error_description
+      : typeof req.query.error === "string"
+        ? req.query.error
+        : undefined;
+
+  const cookies = (req as express.Request & { cookies?: Record<string, unknown> }).cookies;
+  const nonceCookie =
+    typeof cookies?.[STATE_COOKIE_NAME] === "string"
+      ? (cookies[STATE_COOKIE_NAME] as string)
+      : undefined;
+
+  res.clearCookie(STATE_COOKIE_NAME, {
+    ...getStateCookieOptions(),
+    maxAge: undefined,
+  });
+
+  if (oauthError) {
+    res
+      .status(400)
+      .type("text/html; charset=utf-8")
+      .send(renderOAuthCallbackHtml(false, "", oauthError));
+    return;
+  }
+
+  const pending = consumeOAuthState(stateParam, nonceCookie);
+  if (!pending || !code) {
+    res
+      .status(400)
+      .type("text/html; charset=utf-8")
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          pending?.provider,
+          "Status OAuth tidak valid atau sesi kedaluwarsa. Silakan ulangi proses koneksi."
+        )
+      );
+    return;
+  }
+
+  try {
+    const tokenData = await exchangeThirdPartyOAuthCode(
+      pending.provider,
+      code,
+      pending.codeVerifier
+    );
+    saveSessionPluginToken(req, res, pending.provider, tokenData);
+    res
+      .status(200)
+      .type("text/html; charset=utf-8")
+      .send(renderOAuthCallbackHtml(true, pending.provider));
+  } catch (err) {
+    res
+      .status(500)
+      .type("text/html; charset=utf-8")
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          pending.provider,
+          err instanceof Error
+            ? err.message
+            : "Gagal menyelesaikan pertukaran token OAuth."
+        )
+      );
+  }
+});
+
+app.post("/api/mcp/plugins/:pluginId/connect", async (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
+  const pluginId = String(req.params.pluginId || "").trim();
+  if (!isValidPluginId(pluginId)) {
+    res.status(400).json({ error: "Plugin tidak dikenal." });
+    return;
+  }
+  if (pluginId === "google-drive" || pluginId === "google-calendar" || pluginId === "gmail") {
+    res.status(400).json({
+      error: "Gunakan tombol Masuk dengan Google untuk menghubungkan layanan Google Workspace.",
+    });
+    return;
+  }
+
+  const body = getObjectBody(req.body);
+  const accessToken = typeof body.accessToken === "string" ? body.accessToken.trim() : "";
+  if (!accessToken || accessToken.length > 4096) {
+    res.status(400).json({ error: "Access token tidak valid atau kosong." });
+    return;
+  }
+
+  const verified = await verifyPluginToken(pluginId, accessToken);
+  if (!verified.valid) {
+    res.status(401).json({
+      error: verified.error || "Token gagal diverifikasi oleh penyedia layanan.",
+    });
+    return;
+  }
+
+  saveSessionPluginToken(req, res, pluginId, {
+    accessToken,
+    accountLabel: verified.accountLabel,
+    workspaceName: verified.workspaceName,
+    authMethod: "token",
+    connectedAt: new Date().toISOString(),
+  });
+
+  res.json({
+    ok: true,
+    pluginId,
+    connected: true,
+    accountLabel: verified.accountLabel,
+    workspaceName: verified.workspaceName,
+  });
+});
+
+app.post("/api/mcp/plugins/:pluginId/disconnect", (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
+  const pluginId = String(req.params.pluginId || "").trim();
+  if (!isValidPluginId(pluginId)) {
+    res.status(400).json({ error: "Plugin tidak dikenal." });
+    return;
+  }
+  removeSessionPluginToken(req, res, pluginId);
+  res.json({ ok: true, pluginId, connected: false });
+});
+
+app.post("/api/mcp/execute-confirmed", async (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
+  const body = getObjectBody(req.body);
+  const toolName = typeof body.toolName === "string" ? body.toolName.trim() : "";
+  const confirmed = body.confirmed === true;
+  const args =
+    body.args && typeof body.args === "object" && !Array.isArray(body.args)
+      ? (body.args as Record<string, unknown>)
+      : {};
+
+  if (!toolName || !confirmed) {
+    res.status(400).json({ error: "Konfirmasi eksplisit pengguna diperlukan." });
+    return;
+  }
+
+  const googleAccessToken = extractGoogleAccessTokenHeader(req);
+  const mcpTokens = getSessionTokens(req);
+
+  try {
+    const result = await callMcpPluginTool({
+      toolName,
+      args,
+      googleAccessToken,
+      mcpTokens,
+      confirmed: true,
+    });
+    if (!result.ok) {
+      res.status(400).json({
+        ok: false,
+        error: result.error || "Eksekusi aksi gagal.",
+        result: result.result,
+      });
+      return;
+    }
+    res.json({ ok: true, result: result.result });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Gagal mengeksekusi tool MCP.",
+    });
   }
 });
 
@@ -8199,6 +9213,36 @@ async function startServer() {
   httpServer.requestTimeout = 0;
   attachLiveCallWebSocket(httpServer);
 
+  // Serve real robots.txt and sitemap.xml instead of SPA soft-404
+  const publicDir = path.resolve(__dirname, "public");
+  app.get("/robots.txt", (_req, res) => {
+    const file = path.join(publicDir, "robots.txt");
+    if (fs.existsSync(file)) {
+      res.type("text/plain; charset=utf-8").sendFile(file);
+      return;
+    }
+    res
+      .type("text/plain; charset=utf-8")
+      .send("User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nDisallow: /p/\n");
+  });
+  app.get("/sitemap.xml", (_req, res) => {
+    const file = path.join(publicDir, "sitemap.xml");
+    if (fs.existsSync(file)) {
+      res.type("application/xml; charset=utf-8").sendFile(file);
+      return;
+    }
+    res.status(404).type("text/plain; charset=utf-8").send("Sitemap tidak ditemukan.");
+  });
+
+  // Return genuine HTTP 404 for dotfiles, source maps, and scanner probe paths
+  app.use((req, res, next) => {
+    if (isSuspiciousStaticProbe(req.path)) {
+      res.status(404).type("text/plain; charset=utf-8").send("Not Found");
+      return;
+    }
+    next();
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -8235,7 +9279,7 @@ async function startServer() {
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(
-      `Clint AI server listening on port ${PORT} (app: ${PUBLIC_APP_URL}, preview: ${PROJECT_PREVIEW_URL})`
+      `Clint AI server listening on port ${PORT} (app: ${PUBLIC_APP_URL})`
     );
   });
 }

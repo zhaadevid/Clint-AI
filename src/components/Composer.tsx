@@ -1,7 +1,8 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { apiFetch } from "../lib/firebaseAuth";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Plug } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowUp,
@@ -19,21 +20,34 @@ import {
 import {
   AttachmentItem,
   InstalledSkill,
+  McpPluginStatus,
   ModelOption,
   WorkspaceMode,
 } from "../types/chat";
+import { PluginBrandIcon } from "./PluginIcons";
 import {
   AnimatedText,
   getAgentByModelId,
   PROMPT_AGENTS,
   PromptAppType,
 } from "./PromptAgentTextarea";
+import { ContextLimitMenu } from "./ContextLimitMenu";
+import {
+  ContextUsageState,
+  MAX_CONTEXT_TOKENS,
+  formatCountdownMs,
+  getRemainingResetMs,
+} from "../utils/contextLimit";
 
 interface ComposerProps {
   mode: WorkspaceMode;
   onChangeMode: (mode: WorkspaceMode) => void;
+  appType?: PromptAppType;
+  onChangeAppType?: (appType: PromptAppType) => void;
   showModeTabs?: boolean;
   installedSkills?: InstalledSkill[];
+  connectedPlugins?: McpPluginStatus[];
+  onOpenPlugins?: () => void;
   value: string;
   onChange: (value: string) => void;
   attachments: AttachmentItem[];
@@ -49,6 +63,9 @@ interface ComposerProps {
   isGenerating: boolean;
   placeholder?: string;
   autoFocus?: boolean;
+  contextUsage?: ContextUsageState;
+  isContextLimited?: boolean;
+  onContextResetCheck?: () => void;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -147,10 +164,31 @@ function mergeFinalUtterances(parts: string[]): string {
   return merged.join(" ");
 }
 
+function findActiveAtMention(
+  text: string,
+  caretPos: number
+): { start: number; end: number; query: string } | null {
+  const safeCaret = Math.max(0, Math.min(caretPos, text.length));
+  const before = text.slice(0, safeCaret);
+  const match = before.match(/(^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[2] || "";
+  const atIndex = safeCaret - query.length - 1;
+  return {
+    start: atIndex,
+    end: safeCaret,
+    query,
+  };
+}
+
 export const Composer: React.FC<ComposerProps> = ({
   mode,
   onChangeMode,
+  appType: controlledAppType,
+  onChangeAppType,
   showModeTabs = true,
+  connectedPlugins = [],
+  onOpenPlugins,
   value,
   onChange,
   attachments,
@@ -165,6 +203,9 @@ export const Composer: React.FC<ComposerProps> = ({
   isGenerating,
   placeholder,
   autoFocus = false,
+  contextUsage,
+  isContextLimited = false,
+  onContextResetCheck,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -172,7 +213,14 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
-  const [appType, setAppType] = useState<PromptAppType>("Web App");
+  const [mentionMatch, setMentionMatch] = useState<{
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
+  const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
+  const [internalAppType, setInternalAppType] = useState<PromptAppType>("Web App");
+  const appType = controlledAppType ?? internalAppType;
   const [isListening, setIsListening] = useState(false);
   const [isPreparingAudio, setIsPreparingAudio] = useState(false);
   const [interimVoiceText, setInterimVoiceText] = useState("");
@@ -250,9 +298,7 @@ export const Composer: React.FC<ComposerProps> = ({
     };
   }, [resizeTextarea]);
 
-  useEffect(() => {
-    setAppType((prev) => (prev === "Mobile App" ? "Mobile App" : "Web App"));
-  }, [mode]);
+  // Keep controlled or internal appType intact across mode/message transitions
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -262,12 +308,14 @@ export const Composer: React.FC<ComposerProps> = ({
       ) {
         setMenuOpen(false);
         setAgentMenuOpen(false);
+        setMentionMatch(null);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMenuOpen(false);
         setAgentMenuOpen(false);
+        setMentionMatch(null);
       }
     };
     document.addEventListener("mousedown", handleOutside);
@@ -623,7 +671,7 @@ export const Composer: React.FC<ComposerProps> = ({
             const cleanMime = recorded.mime.startsWith("audio/")
               ? recorded.mime
               : "audio/webm";
-            const res = await fetch("/api/transcribe", {
+            const res = await apiFetch("/api/transcribe", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -1012,7 +1060,11 @@ export const Composer: React.FC<ComposerProps> = ({
     if (isGenerating) return;
     const order: PromptAppType[] = ["Web App", "Mobile App"];
     const next = order[(order.indexOf(appType) + 1) % order.length];
-    setAppType(next);
+    if (onChangeAppType) {
+      onChangeAppType(next);
+    } else {
+      setInternalAppType(next);
+    }
     if (mode !== "task") {
       onChangeMode("task");
     }
@@ -1021,6 +1073,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const canSend =
     !isGenerating &&
     !isPreparingAudio &&
+    !isContextLimited &&
     (value.trim().length > 0 || attachments.length > 0);
 
   const buildEffectiveOverride = (rawText?: string): string | undefined => {
@@ -1032,6 +1085,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleSendClick = () => {
+    if (isContextLimited) return;
     if (isListening) {
       void stopVoice("send");
       return;
@@ -1039,7 +1093,94 @@ export const Composer: React.FC<ComposerProps> = ({
     onSend(buildEffectiveOverride());
   };
 
+  const filteredMentionPlugins = useMemo(() => {
+    if (!mentionMatch) return [];
+    const q = mentionMatch.query.trim().toLowerCase();
+    return connectedPlugins.filter((plugin) => {
+      if (!plugin.connected) return false;
+      if (!q) return true;
+      return (
+        plugin.name.toLowerCase().includes(q) ||
+        plugin.mention.toLowerCase().includes(q) ||
+        plugin.category.toLowerCase().includes(q) ||
+        plugin.searchAliases.some((a) => a.toLowerCase().includes(q))
+      );
+    });
+  }, [mentionMatch, connectedPlugins]);
+
+  useEffect(() => {
+    setMentionHighlightIdx(0);
+  }, [mentionMatch?.query, filteredMentionPlugins.length]);
+
+  const syncAtMentionFromInput = useCallback(
+    (nextValue: string, caret: number | null) => {
+      const detected = findActiveAtMention(
+        nextValue,
+        caret === null ? nextValue.length : caret
+      );
+      setMentionMatch(detected);
+    },
+    []
+  );
+
+  const insertPluginMention = useCallback(
+    (plugin: McpPluginStatus) => {
+      if (!mentionMatch) return;
+      const before = value.slice(0, mentionMatch.start);
+      const after = value.slice(mentionMatch.end);
+      const inserted = `${plugin.mention} `;
+      const nextText = `${before}${inserted}${after}`;
+      const nextCaret = before.length + inserted.length;
+      onChange(nextText);
+      setMentionMatch(null);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [mentionMatch, value, onChange]
+  );
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionMatch) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionMatch(null);
+        return;
+      }
+      if (filteredMentionPlugins.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setMentionHighlightIdx(
+            (idx) => (idx + 1) % filteredMentionPlugins.length
+          );
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setMentionHighlightIdx(
+            (idx) =>
+              (idx - 1 + filteredMentionPlugins.length) %
+              filteredMentionPlugins.length
+          );
+          return;
+        }
+        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+          e.preventDefault();
+          const chosen =
+            filteredMentionPlugins[mentionHighlightIdx] ||
+            filteredMentionPlugins[0];
+          if (chosen) {
+            insertPluginMention(chosen);
+          }
+          return;
+        }
+      }
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (canSend || isListening) {
@@ -1056,11 +1197,14 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const hasConnectedPlugins = connectedPlugins.some((p) => p.connected);
   const resolvedPlaceholder =
     placeholder ||
-    (appType === "Mobile App"
-      ? "Mulai proyek aplikasi mobile Flutter..."
-      : "Mulai proyek baru atau tulis tugas...");
+    (hasConnectedPlugins
+      ? "Ketik @ untuk panggil plugin MCP, atau mulai proyek baru..."
+      : appType === "Mobile App"
+        ? "Mulai proyek aplikasi mobile Flutter..."
+        : "Mulai proyek baru atau ketik @ untuk plugin...");
 
   const activePlaceholder = isListening
     ? "Mendengarkan suara..."
@@ -1114,6 +1258,102 @@ export const Composer: React.FC<ComposerProps> = ({
                   </button>
                 );
               })}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {mentionMatch && (
+            <motion.div
+              initial={{ opacity: 0, y: 8, filter: "blur(6px)" }}
+              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+              exit={{ opacity: 0, y: 10, filter: "blur(6px)" }}
+              transition={{ duration: 0.14 }}
+              role="listbox"
+              aria-label="Plugin MCP terpasang"
+              className="absolute bottom-full left-0 mb-2.5 z-40 w-full max-w-sm rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-surface)] shadow-xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--claude-border)]/70 px-3.5 py-2 bg-[var(--claude-sidebar)]/60">
+                <span className="text-[11.5px] font-semibold text-[var(--claude-text-muted)]">
+                  Plugin MCP Terpasang
+                </span>
+                {onOpenPlugins && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMentionMatch(null);
+                      onOpenPlugins();
+                    }}
+                    className="text-[11.5px] font-medium text-[var(--claude-accent)] hover:underline"
+                  >
+                    Kelola Plugin
+                  </button>
+                )}
+              </div>
+
+              {filteredMentionPlugins.length > 0 ? (
+                <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
+                  {filteredMentionPlugins.map((plugin, idx) => {
+                    const active = idx === mentionHighlightIdx;
+                    return (
+                      <button
+                        key={plugin.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          insertPluginMention(plugin);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left transition-colors ${
+                          active
+                            ? "bg-[var(--claude-hover)] text-[var(--claude-text)]"
+                            : "hover:bg-[var(--claude-hover)]/70 text-[var(--claude-text)]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PluginBrandIcon
+                            pluginId={plugin.id}
+                            className="w-4 h-4 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium truncate">
+                              {plugin.name}
+                            </div>
+                            <div className="font-mono text-[11.5px] text-[var(--claude-text-muted)] truncate">
+                              {plugin.mention}
+                              {plugin.accountLabel ? ` · ${plugin.accountLabel}` : ""}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-mono text-[var(--claude-text-muted)] shrink-0">
+                          {plugin.category}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="px-4 py-3.5 text-[12.5px] text-[var(--claude-text-muted)] flex items-center justify-between gap-3">
+                  <span>
+                    {hasConnectedPlugins
+                      ? `Tidak ada plugin terhubung yang cocok dengan "@${mentionMatch.query}".`
+                      : "Belum ada plugin MCP yang terpasang."}
+                  </span>
+                  {onOpenPlugins && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMentionMatch(null);
+                        onOpenPlugins();
+                      }}
+                      className="shrink-0 rounded-lg bg-[var(--claude-accent)] px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--claude-accent-hover)] transition-colors"
+                    >
+                      Pasang Plugin
+                    </button>
+                  )}
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -1197,7 +1437,15 @@ export const Composer: React.FC<ComposerProps> = ({
                 value={value}
                 onChange={(e) => {
                   if (voiceError) setVoiceError(null);
-                  onChange(e.target.value);
+                  const nextVal = e.target.value;
+                  onChange(nextVal);
+                  syncAtMentionFromInput(nextVal, e.target.selectionStart);
+                }}
+                onClick={(e) => {
+                  syncAtMentionFromInput(
+                    e.currentTarget.value,
+                    e.currentTarget.selectionStart
+                  );
                 }}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
@@ -1302,6 +1550,28 @@ export const Composer: React.FC<ComposerProps> = ({
                         />
                       )}
                     </button>
+
+                    {onOpenPlugins && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenPlugins();
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors text-left"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Plug className="w-4 h-4 text-[var(--claude-text-muted)] shrink-0" />
+                          <span>Plugin</span>
+                        </span>
+                        {connectedPlugins.filter((p) => p.connected).length > 0 && (
+                          <span className="text-[11.5px] font-mono text-[var(--claude-accent)] tabular-nums">
+                            {connectedPlugins.filter((p) => p.connected).length} aktif
+                          </span>
+                        )}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1333,6 +1603,14 @@ export const Composer: React.FC<ComposerProps> = ({
                   <ChevronDown size={12} strokeWidth={2.75} aria-hidden="true" />
                 </motion.div>
               </motion.button>
+
+              {contextUsage && (
+                <ContextLimitMenu
+                  usage={contextUsage}
+                  maxTokens={MAX_CONTEXT_TOKENS}
+                  onResetCheck={onContextResetCheck}
+                />
+              )}
 
               {/* Deep Research Active Badge */}
               {deepResearch && (
@@ -1413,6 +1691,16 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         </motion.div>
       </LayoutGroup>
+
+      {isContextLimited && contextUsage && (
+        <div className="mt-2 px-2 text-center text-[11.5px] text-red-600 dark:text-red-400 break-words">
+          Batas konteks 1M token tercapai. Reset otomatis dalam{" "}
+          <span className="font-mono font-medium">
+            {formatCountdownMs(getRemainingResetMs(contextUsage))}
+          </span>
+          .
+        </div>
+      )}
 
       {voiceError && (
         <div className="mt-2 px-2 text-center text-[11.5px] text-red-600 dark:text-red-400 break-words">

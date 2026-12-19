@@ -32,6 +32,7 @@ import {
 } from "../types/chat";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { TaskAgentCards } from "./TaskAgentCards";
+import type { PromptAppType } from "./PromptAgentTextarea";
 import AIReasoning from "./AIReasoning";
 import { WebSearchPanel } from "./WebSearchPanel";
 import { StreamingResponse } from "./StreamingResponse";
@@ -39,6 +40,7 @@ import { StreamingResponse } from "./StreamingResponse";
 interface MessageListProps {
   messages: ChatMessage[];
   readingFont: ReadingFont;
+  appType?: PromptAppType;
   onRegenerate: (assistantMessageId: string) => void;
   onContinueTask?: (assistantMessageId: string) => void;
   onEditUserMessage: (messageId: string, newContent: string) => void;
@@ -187,7 +189,7 @@ function cleanThoughtNoise(raw: string): string {
     .replace(/\*\*(.*?)\*\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
     .replace(
-      /\b(createTaskPlan|askClarification|requestApproval|updatePlanStep|workspaceWriteFile|workspaceReadFile|verifyWorkspace|runTestScript|submitFinalReport|installSkill|executeSkill|installWorkspacePackages|runWorkspaceCommand|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|graphitiAddEpisode|graphitiSearch|gptResearcher|webSearch|scrapeApp|anti[- ]?slop|antislop|\bmcp\b|chrome\s*devtools|graphiti|firecrawl)\b/gi,
+      /\b(createTaskPlan|askClarification|requestApproval|updatePlanStep|workspaceWriteFile|workspaceEditFile|workspaceReadFile|verifyWorkspace|runTestScript|submitFinalReport|installSkill|executeSkill|installWorkspacePackages|runWorkspaceCommand|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|graphitiAddEpisode|graphitiSearch|gptResearcher|webSearch|scrapeApp|anti[- ]?slop|antislop|chrome\s*devtools(\s*mcp)?|devtools\s*mcp|droid\s*lab\s*mcp|graphiti|firecrawl)\b/gi,
       ""
     )
     .replace(/\s+/g, " ")
@@ -560,6 +562,7 @@ interface MessageRowProps {
   msg: ChatMessage;
   isLast: boolean;
   readingFont: ReadingFont;
+  appType?: PromptAppType;
   isGenerating: boolean;
   copiedId: string | null;
   isEditing: boolean;
@@ -584,6 +587,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
     msg,
     isLast,
     readingFont,
+    appType,
     isGenerating,
     copiedId,
     isEditing,
@@ -776,6 +780,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
           {msg.taskData && onOpenWorkspaceFile && onOpenWorkspacePreview && (
             <TaskAgentCards
               taskData={msg.taskData}
+              appType={msg.taskData.appType ?? appType}
               onOpenWorkspaceFile={onOpenWorkspaceFile}
               onOpenWorkspacePreview={onOpenWorkspacePreview}
             />
@@ -923,6 +928,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
   readingFont,
+  appType,
   onRegenerate,
   onContinueTask,
   onEditUserMessage,
@@ -979,6 +985,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             msg={msg}
             isLast={idx === messages.length - 1}
             readingFont={readingFont}
+            appType={appType}
             isGenerating={isGenerating}
             copiedId={copiedId}
             isEditing={editingId === msg.id}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { apiFetch } from "../lib/firebaseAuth";
 import {
   AudioLines,
   Check,
@@ -866,7 +867,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         const activeClone = useVoxCpmExtras ? clonedVoiceRef.current : null;
         const activeCustom = useVoxCpmExtras && !activeClone ? customStyleRef.current : "";
 
-        const res = await fetch("/api/call/tts", {
+        const res = await apiFetch("/api/call/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1093,7 +1094,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       );
 
       try {
-        const res = await fetch("/api/call/turn", {
+        const res = await apiFetch("/api/call/turn", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1892,7 +1893,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
     let fetchedEngine: CallEngine = "neural";
     try {
-      const cfgRes = await fetch("/api/call/config");
+      const cfgRes = await apiFetch("/api/call/config");
       if (cfgRes.ok) {
         const cfg = (await cfgRes.json()) as {
           engine?: CallEngine;
@@ -2087,7 +2088,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       const pendingCloneId = clonedVoiceRef.current?.cloneId;
       if (pendingCloneId) {
         clonedVoiceRef.current = null;
-        fetch(`/api/call/clone/${encodeURIComponent(pendingCloneId)}`, {
+        apiFetch(`/api/call/clone/${encodeURIComponent(pendingCloneId)}`, {
           method: "DELETE",
           keepalive: true,
         }).catch(() => undefined);
@@ -2240,7 +2241,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
   const releaseStoredClone = useCallback((cloneId: string | undefined) => {
     if (!cloneId) return;
-    fetch(`/api/call/clone/${encodeURIComponent(cloneId)}`, {
+    apiFetch(`/api/call/clone/${encodeURIComponent(cloneId)}`, {
       method: "DELETE",
     }).catch(() => undefined);
   }, []);
@@ -2348,7 +2349,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     try {
       const ctx = await ensureOutputGraph();
       const analyser = outputAnalyserRef.current;
-      const res = await fetch("/api/call/tts", {
+      const res = await apiFetch("/api/call/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -2493,7 +2494,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     setIsUploadingClone(true);
     try {
       const audioBase64 = await readFileAsBase64(file);
-      const res = await fetch("/api/call/clone", {
+      const res = await apiFetch("/api/call/clone", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -155,8 +155,9 @@ export async function resolveInspectionTargetUrl(params: {
   const pathname = parsed.pathname || "/";
   const search = parsed.search || "";
 
-  // Map preview subdomain `em.clintai.biz.id/<slug>/...` or `clintai.biz.id/p/<slug>/...` safely to local preview handler
-  if (host === "em.clintai.biz.id" || host === (process.env.PROJECT_PREVIEW_HOST || "").toLowerCase()) {
+  // Map optional configured preview host `<host>/<slug>/...` or `/p/<slug>/...` safely to local preview handler
+  const configuredPreviewHost = (process.env.PROJECT_PREVIEW_HOST || "").toLowerCase();
+  if (configuredPreviewHost && host === configuredPreviewHost) {
     const parts = pathname.replace(/^\/+/, "").split("/");
     const slug = (parts[0] || "").toLowerCase();
     const resolvedTask = resolveTaskIdBySlug(slug);

@@ -1,0 +1,262 @@
+================================================================================
+LAPORAN AUDIT KEAMANAN WEBSITE
+Target      : https://clintai.biz.id
+Subdomain   : https://em.clintai.biz.id (Live Preview / hosting proyek)
+Tanggal     : 19 Desember 2026
+Metode      : Passive recon + pengujian non-destruktif (read-only), dengan izin
+              pemilik. Tidak dilakukan exploit destruktif, brute force, DoS,
+              penulisan/penghapusan data, maupun eksekusi perintah terminal.
+Status      : KERAHASIAAN TERJAGA - hanya untuk pemilik/berwenang
+================================================================================
+
+--------------------------------------------------------------------------------
+1. RINGKASAN EKSEKUTIF
+--------------------------------------------------------------------------------
+Situs Clint AI adalah aplikasi web SPA (React/Vite) untuk ruang kerja AI
+(chat, riset, panggilan suara, pembuatan proyek web/mobile dengan live
+preview). Infrastruktur: Render (origin) di belakang Cloudflare (proxy, TLS).
+
+Temuan utama:
+  [TINGGI]  Seluruh endpoint API (/api/*) dapat diakses TANPA autentikasi.
+            Siapa pun dapat memakai model AI berbayar milik server, layanan
+            TTS/voice cloning, endpoint workspace/terminal, serta API memori.
+  [SEDANG]  Tidak ada security header penting (CSP, HSTS, X-Frame-Options,
+            X-Content-Type-Options, Referrer-Policy, Permissions-Policy).
+  [SEDANG]  Konten buatan pengguna (live preview) di-host di subdomain
+            em.clintai.biz.id tanpa autentikasi -> potensi penyalahgunaan
+            brand (phishing/malware) dan origin (CNAME) terekspos.
+  [RENDAH]  Kebersihan DNS: tidak ada CAA, SPF, DMARC, DNSSEC.
+  [RENDAH]  API sensitif (mis. /api/memory) tidak mengirim Cache-Control:
+            no-store; ETag ada. Soft-404 SPA (semua path 200).
+  [INFO]    Positif: TLS 1.3, redirect HTTP->HTTPS 301, DOMPurify untuk
+            markdown, proteksi path traversal pada API file workspace bekerja,
+            tidak ada CORS wildcard, tidak ada source map, tidak ada API key
+            hardcoded di bundle JS, pesan error generik (tanpa stack trace),
+            TRACE dinonaktifkan (405), nosniff aktif di em.clintai.biz.id.
+
+--------------------------------------------------------------------------------
+2. PROFIL TARGET & INFRASTRUKTUR
+--------------------------------------------------------------------------------
+- IP publik (via Cloudflare): 216.24.57.16, 216.24.57.18 (A)
+- Nameserver: garret.ns.cloudflare.com, margot.ns.cloudflare.com
+- Origin Render terlihat dari CNAME: clint-ai-4cxh.onrender.com
+  -> gcp-us-west1-1.origin.onrender.com
+- Header respons: server: cloudflare, x-render-origin-server: Render,
+  cf-cache-status: DYNAMIC, HTTP/2 + HTTP/3 (alt-svc h3)
+- TLS: TLSv1.3, cipher TLS_AES_256_GCM_SHA384
+  Sertifikat: CN=clintai.biz.id, issuer Google Trust Services (WE1),
+  berlaku 17 Des 2026 - 15 Feb 2027, SAN hanya clintai.biz.id
+- HTTP (port 80) -> 301 redirect ke https://clintai.biz.id/ (baik)
+- Aplikasi: SPA, aset /assets/index-D6bjtDHg.js (~6,1 MB, termasuk vendor IDE)
+  HTML merujuk Google Fonts eksternal, tanpa Subresource Integrity (SRI)
+- Penyimpanan chat: localStorage browser (key claude_workspace_conversations_v1
+  dan claude_workspace_preferences_v1); memori server-side memakai header
+  X-Memory-Group (ID acak dari crypto.randomUUID, prefix "mem_")
+
+Daftar endpoint API yang ditemukan di bundle JS:
+  GET/POST /api/chat          (streaming AI chat, multi-model)
+  POST     /api/task          (orkestrasi task + workspace proyek)
+  POST     /api/title
+  POST     /api/transcribe    (audio -> teks)
+  POST     /api/ide/inline-edit
+  GET      /api/models
+  GET      /api/skills
+  GET      /api/call/config, POST /api/call/turn, /api/call/tts, /api/call/clone
+  DELETE   /api/call/clone/:id
+  GET/DELETE /api/memory (+ /fact/:id, /episode/:id, /conversation/:id)
+  GET/POST /api/workspace/:taskId/tree, /files, /files/rename (PATCH)
+  POST     /api/workspace/:taskId/terminal  (eksekusi perintah di workspace)
+
+--------------------------------------------------------------------------------
+3. DAFTAR TEMUAN DETAIL
+--------------------------------------------------------------------------------
+
+### TEMUAN 1 [TINGGI] - API tanpa autentikasi / otorisasi (Open API)
+Lokasi   : seluruh /api/* pada https://clintai.biz.id
+Bukti    :
+  - GET /api/models -> 200, membuka konfigurasi model & "hasXkiroKey":true
+    (menandakan server menyimpan API key provider AI di sisi server).
+  - GET /api/skills -> 200, membuka seluruh katalog skill & instruksi internal.
+  - GET /api/call/config -> 200, membuka konfigurasi engine suara lengkap.
+  - GET /api/memory (header X-Memory-Group acak) -> 200 tanpa kredensial.
+  - GET /api/workspace/audit-nonexistent/tree -> 200 (workspace API terbuka).
+  - POST /api/chat {} -> 400 "Pesan tidak boleh kosong." (lolos tahap auth;
+    tidak ada pemeriksaan sesi/token sama sekali).
+  - POST /api/title {} -> 200 {"title":"Percakapan Baru"}.
+  - POST /api/ide/inline-edit {} -> 400 validasi (bukan 401).
+  - POST /api/workspace/.../terminal {} -> 400 "Task ID dan perintah terminal
+    wajib diisi." (endpoint eksekusi terminal tidak meminta autentikasi).
+  - POST /api/transcribe, /api/call/clone -> 400 validasi (bukan 401).
+  - Tidak ditemukan header Authorization/cookie/token di bundle JS klien.
+Dampak   :
+  - Siapa pun di internet dapat memakai model AI (Gemini, Qwen, Meta) yang
+    ditanggung pemilik server -> penyalahgunaan kredit/biaya API (cost abuse).
+  - Layanan TTS & voice cloning gratis tanpa batas bagi publik.
+  - Endpoint terminal workspace: whitelist perintah (npm, npx, node, tsc,
+    vite, vitest, esbuild, eslint, flutter, dart, ls, mkdir, cp, mv, cat,
+    grep, find) tetap membuka peluang eksekusi kode via `node`/`npx` bila
+    taskId diketahui/dibuat. (TIDAK diuji eksekusi untuk menghindari perubahan.)
+  - Akses memori (baca/hapus) dan workspace (baca/tulis file) hanya
+    bergantung pada ID acak klien -> IDOR tanpa lapisan auth/otorisasi.
+    ID acak (20 hex dari UUIDv4) sulit ditebak, namun jika bocor (URL, log,
+    layar bersama) data dapat diakses/dihapus siapa pun.
+  - Membuat proyek/live preview tanpa login -> publik bisa hosting konten
+    di subdomain em.clintai.biz.id (lihat Temuan 3).
+Rekomendasi :
+  - Wajibkan autentikasi (sesi/token) pada SEMUA endpoint /api/* kecuali
+    endpoint publik murni; tambahkan otorisasi per pemilik resource
+    (memoryGroupId/taskId harus terikat ke akun, bukan sekadar header/ID).
+  - Lindungi endpoint mahal (chat, transcribe, TTS, clone, terminal, task)
+    dengan rate limiting per user/IP, kuota, dan CAPTCHA/verifikasi.
+  - Jangan ekspos detail konfigurasi internal (hasXkiroKey, repo engine,
+    katalog instruksi) ke klien tanpa keperluan.
+
+### TEMUAN 2 [SEDANG] - Security header tidak lengkap
+Lokasi   : respons utama clintai.biz.id (dan sebagian besar halaman em.*)
+Bukti    : header yang ADA hanya: content-type, cache-control, etag,
+           last-modified, server, vary, cf-*, alt-svc.
+           TIDAK ADA:
+             - Strict-Transport-Security (HSTS)
+             - Content-Security-Policy (CSP)
+             - X-Content-Type-Options: nosniff  (hanya ada di em.*)
+             - X-Frame-Options / frame-ancestors
+             - Referrer-Policy
+             - Permissions-Policy
+             - Cross-Origin-Opener-Policy / Cross-Origin-Resource-Policy
+Dampak   : Risiko clickjacking pada UI utama, MIME sniffing, tidak ada
+           pertahanan berlapis XSS, tidak ada pemaksaan HTTPS di sisi
+           browser, kebocoran referrer, akses fitur browser tidak dibatasi.
+           (Tidak ada XSS yang berhasil dibuktikan; DOMPurify digunakan.)
+Rekomendasi: Tambahkan header di Cloudflare/Render:
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  Content-Security-Policy: default-src 'self'; script-src 'self'; ...
+    (sesuaikan untuk fonts.googleapis.com/fonts.gstatic.com dan koneksi
+    WS/streaming API; hilangkan inline script yang tak perlu)
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY (atau CSP frame-ancestors 'none' / 'self')
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: kamera/mikrofon dibatasi sesuai kebutuhan (fitur
+    panggilan suara butuh microphone, batasi hanya origin sendiri)
+  Tambahkan atribut integrity (SRI) untuk font/stylesheet eksternal.
+
+### TEMUAN 3 [SEDANG] - Live preview UGC di subdomain brand tanpa auth
+Lokasi   : https://em.clintai.biz.id (root 404 halaman "Live Preview Clint AI",
+           path proyek: /<slug> dengan regex slug ^[a-z0-9_-]{8,64}$/i)
+Bukti    :
+  - CNAME em.clintai.biz.id -> clint-ai-4cxh.onrender.com -> Render/Cloudflare.
+  - URL preview dibentuk otomatis dari projectSlug/projectUrl pada respons
+    workspace API (POST /api/workspace/:id/files dsb.).
+  - API workspace terbuka tanpa auth (Temuan 1) -> sangat mungkin siapa pun
+    dapat membuat/menerbitkan proyek yang tampil di em.clintai.biz.id.
+  - Halaman preview di em.* tidak mengirim CSP/HSTS/X-Frame-Options
+    (hanya x-content-type-options: nosniff, x-robots-tag: noindex, nofollow).
+  - iframe pratinjau di aplikasi: URL eksternal diberi sandbox
+    "allow-scripts allow-forms allow-same-origin allow-popups"; konten
+    same-origin "allow-scripts allow-forms allow-modals allow-popups";
+    artifact HTML lain "allow-scripts" (relatif aman), SVG tanpa sandbox
+    (risiko kecil, sebaiknya tetap sandbox ketat).
+  - previewUrl eksternal (http/https apa pun) dapat dimuat dari data
+    percakapan/artefak -> vektor phishing di dalam panel pratinjau.
+Dampak   : Penyalahgunaan subdomain tepercaya (phishing, malware, konten
+           ilegal), pencemaran nama domain, potensi abuse Render; risiko
+           clickjacking/UI redressing bila preview dirender tanpa proteksi.
+Rekomendasi:
+  - Wajibkan auth + moderasi/scanning sebelum konten dipublikasikan di
+    em.clintai.biz.id; pertimbangkan isolasi ke domain terpisah yang tidak
+    berbagi cookie/registrable domain bila memungkinkan.
+  - Terapkan CSP ketat di halaman preview pengguna (sandbox via header CSP
+    sandbox / allow-scripts terbatas) dan X-Frame-Options/frame-ancestors.
+  - Batasi previewUrl hanya ke domain preview resmi (whitelist), jangan
+    http/https bebas.
+  - Untuk artifact SVG: tambahkan sandbox (mis. allow-scripts saja) agar
+    tidak bisa memuat konten lain.
+
+### TEMUAN 4 [RENDAH] - Kebersihan DNS & email
+Bukti    : Tidak ada record CAA, SPF (TXT), DMARC (_dmarc), MX; DNSSEC (DS)
+           tidak aktif pada clintai.biz.id (NS di Cloudflare).
+Dampak   : Tanpa CAA, CA mana pun dapat menerbitkan sertifikat untuk domain.
+           Tanpa SPF/DMARC (jika kelak memakai email atas domain) rentan
+           spoofing. Tanpa DNSSEC rentan DNS spoofing/cache poisoning.
+Rekomendasi: Tambahkan CAA (mis. hanya letsencrypt.org, pki.goog), aktifkan
+           DNSSEC di Cloudflare, dan SPF/DMARC (p=reject) bila domain dipakai
+           untuk email.
+
+### TEMUAN 5 [RENDAH] - Origin Render terekspos + cache API
+Bukti    :
+  - CNAME chain mengungkap hostname layanan Render (clint-ai-4cxh.onrender.com)
+    yang masih melayani aplikasi yang sama (di belakang Cloudflare juga).
+  - Respons /api/memory & /api/models tidak memiliki Cache-Control: no-store
+    (hanya ETag); cf-cache-status DYNAMIC (tidak di-cache di edge, tetapi
+    cache browser/proxy perantara masih mungkin).
+Dampak   : Hostname origin diketahui -> target serangan terarah / potensi
+           bypass aturan khusus domain. Cache API memori berisiko menyimpan
+           data sensitif di perangkat bersama/proxy.
+Rekomendasi: Pertimbangkan hide origin / akses origin hanya via Cloudflare
+           (Cloudflare Tunnel / Authenticated Origin Pulls); tambahkan
+           Cache-Control: no-store pada semua respons API yang memuat data
+           pengguna; pertimbangkan juga untuk halaman HTML utama.
+
+### TEMUAN 6 [INFO] - Penyimpanan chat di localStorage & soft-404
+Bukti    : Riwayat percakapan disimpan di localStorage (plaintext JSON) di
+           browser; semua path tak dikenal (robots.txt, /.env, /.git/HEAD,
+           /admin, dsb.) mengembalikan 200 index.html (soft 404 SPA), bukan
+           berarti file tersebut ada; /api/unknown -> 404 JSON generik.
+Dampak   : Data chat di perangkat bersama dapat dibaca siapa pun yang memakai
+           browser yang sama (tidak terenkripsi); soft-404 menyulitkan
+           pemantauan/SEO namun bukan kebocoran file (dicek: .git/.env tidak
+           terekspos; kontennya hanya index SPA 2507 byte).
+Rekomendasi: Beri opsi hapus/ekspor & peringatan privasi; pertimbangkan
+           enkripsi lokal atau sesi server; kembalikan 404 nyata untuk path
+           statis yang tidak ada (mis. via aturan Cloudflare/worker) dan
+           tambahkan robots.txt/sitemap.xml yang benar.
+
+--------------------------------------------------------------------------------
+4. HAL YANG TIDAK DITEMUKAN / POSITIF
+--------------------------------------------------------------------------------
+- Tidak ada API key/secret hardcoded di bundle JS (hanya string template).
+- Tidak ada .git, .env, package.json, source map (.map) yang terekspos
+  (semua mengembalikan fallback index.html SPA).
+- Path traversal pada /api/workspace/.../files?path=../../etc/passwd ditolak:
+  "Akses path di luar ruang kerja tugas ditolak." (404).
+- Tidak ada CORS wildcard (tidak ada Access-Control-Allow-Origin untuk
+  Origin asing).
+- Metode TRACE -> 405; OPTIONS -> Allow: GET, HEAD.
+- Error API generik (JSON), tidak membocorkan stack trace.
+- Tidak ada cookie sesi yang diset (karena memang tidak ada auth).
+- TLS 1.3 + HTTP->HTTPS redirect 301 + HSTS belum ada.
+- DOMPurify ada di bundle untuk rendering markdown; React escaping standar.
+- Rate limiting tidak teramati dari header (tidak diuji beban).
+
+--------------------------------------------------------------------------------
+5. REKOMENDASI PRIORITAS
+--------------------------------------------------------------------------------
+1. [SEGERA] Tambahkan autentikasi & otorisasi di semua endpoint /api/* dan
+   ikat resource (memoryGroupId, taskId, proyek) ke identitas pengguna.
+2. [SEGERA] Terapkan rate limit/kuota + proteksi abuse pada endpoint AI,
+   suara, dan terminal; batasi eksekusi terminal (hapus `node`, `npx` bebas
+   atau jalankan dalam container terisolasi tanpa akses jaringan/secret).
+3. [SEGERA] Kunci publikasi konten di em.clintai.biz.id di balik auth +
+   moderasi, terapkan CSP/sandbox ketat dan whitelist previewUrl.
+4. [PENTING] Pasang security header (HSTS, CSP, nosniff, X-Frame-Options,
+   Referrer-Policy, Permissions-Policy) di Cloudflare/Render.
+5. [PENTING] Cache-Control: no-store untuk semua respons API data pengguna.
+6. [RUTIN] Tambahkan CAA, DNSSEC, SPF/DMARC; pertimbangkan hide origin Render;
+   perbaiki soft-404 dan tambahkan robots.txt/sitemap.xml valid.
+7. [RUTIN] Review berkala dependensi JS (bundle 6 MB memuat banyak library),
+   dan uji ulang setelah perbaikan.
+
+--------------------------------------------------------------------------------
+6. CATATAN METODOLOGI & BATASAN
+--------------------------------------------------------------------------------
+- Pengujian dilakukan hanya dengan request GET/HEAD/POST kosong/OPTIONS
+  read-only terhadap endpoint publik, tanpa payload berbahaya, tanpa
+  brute force, tanpa menulis/menghapus data, tanpa eksekusi perintah server.
+- Status "tanpa autentikasi" pada endpoint tulis (mis. terminal, task)
+  disimpulkan dari lolosnya tahap autentikasi (respons validasi 400, bukan
+  401/403) dan tidak adanya token di klien; eksploitasi tulis tidak dilakukan.
+- Temuan dapat berubah sewaktu-waktu; lakukan verifikasi ulang setelah
+  perbaikan diterapkan.
+
+================================================================================
+Akhir laporan.
+================================================================================

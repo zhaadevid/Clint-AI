@@ -25,11 +25,33 @@ interface ArtifactPanelProps {
 function isAllowedPreviewUrl(raw: string | undefined): raw is string {
   if (!raw || typeof raw !== "string") return false;
   const trimmed = raw.trim();
-  if (isSafeHttpUrl(trimmed)) return true;
-  return (
+  if (
     (trimmed.startsWith("/preview/") || trimmed.startsWith("/p/")) &&
     !trimmed.startsWith("//")
-  );
+  ) {
+    return true;
+  }
+  if (!isSafeHttpUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const isOfficialHost =
+      host === "clintai.biz.id" || host === "www.clintai.biz.id";
+    const isSameOrigin =
+      typeof window !== "undefined" && parsed.origin === window.location.origin;
+    return isSameOrigin || (isOfficialHost && parsed.protocol === "https:");
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSvgMarkup(rawSvg: string): string {
+  return rawSvg
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<script\b[^>]*\/?>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, "");
 }
 
 function supportsPreview(artifact: ArtifactItem): boolean {
@@ -70,12 +92,13 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';" />
     <style>
       html, body { margin: 0; height: 100%; display: flex; align-items: center; justify-content: center; background: #ffffff; }
       svg { max-width: 92%; max-height: 92%; height: auto; }
     </style>
   </head>
-  <body>${artifact.code}</body>
+  <body>${sanitizeSvgMarkup(artifact.code)}</body>
 </html>`,
     [artifact.code]
   );

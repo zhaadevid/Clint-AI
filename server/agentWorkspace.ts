@@ -211,7 +211,7 @@ function getSafeTaskDir(taskId: string, create = true): string {
 }
 
 // ============================================================================
-// Unique Project Slug Registry (em.clintai.biz.id/{randomSlug})
+// Unique Project Slug Registry (/p/{randomSlug})
 // ============================================================================
 
 const SLUG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -422,6 +422,16 @@ export function detectLanguageFromPath(filePath: string): string {
     md: "markdown",
     svg: "svg",
     py: "python",
+    dart: "dart",
+    kt: "kotlin",
+    kts: "kotlin",
+    java: "java",
+    swift: "swift",
+    gradle: "groovy",
+    xml: "xml",
+    properties: "ini",
+    arb: "json",
+    toml: "toml",
     sql: "sql",
     sh: "bash",
     yaml: "yaml",
@@ -894,6 +904,80 @@ export function workspaceWriteFile(
   };
 }
 
+export interface WorkspaceEditPatch {
+  search: string;
+  replace: string;
+  replaceAll?: boolean;
+}
+
+export function workspaceEditFile(
+  taskId: string,
+  relPath: string,
+  edits: WorkspaceEditPatch[]
+): {
+  path: string;
+  size: number;
+  language: string;
+  updatedAt: string;
+  appliedCount: number;
+} {
+  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(taskId, relPath, {
+    create: false,
+    allowHidden: false,
+  });
+  if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+    throw new Error(`File '${normalizedRel}' tidak ditemukan di ruang kerja.`);
+  }
+  if (!Array.isArray(edits) || edits.length === 0) {
+    throw new Error("Daftar perubahan (edits) tidak boleh kosong.");
+  }
+
+  let content = fs.readFileSync(fullPath, "utf-8");
+  let appliedCount = 0;
+
+  for (let i = 0; i < edits.length; i++) {
+    const patch = edits[i];
+    const search = typeof patch?.search === "string" ? patch.search : "";
+    const replace = typeof patch?.replace === "string" ? patch.replace : "";
+    if (!search) {
+      throw new Error(`Patch ke-${i + 1} memiliki teks 'search' kosong.`);
+    }
+    const firstIdx = content.indexOf(search);
+    if (firstIdx === -1) {
+      throw new Error(
+        `Patch ke-${i + 1} gagal: teks target tidak ditemukan di '${normalizedRel}'. Gunakan workspaceReadFile untuk memeriksa isi terbaru.`
+      );
+    }
+    if (patch.replaceAll) {
+      const parts = content.split(search);
+      appliedCount += parts.length - 1;
+      content = parts.join(replace);
+    } else {
+      const secondIdx = content.indexOf(search, firstIdx + search.length);
+      if (secondIdx !== -1) {
+        throw new Error(
+          `Patch ke-${i + 1} ambigu: teks target muncul lebih dari sekali di '${normalizedRel}'. Sertakan lebih banyak baris konteks atau aktifkan replaceAll.`
+        );
+      }
+      content =
+        content.slice(0, firstIdx) +
+        replace +
+        content.slice(firstIdx + search.length);
+      appliedCount += 1;
+    }
+  }
+
+  fs.writeFileSync(fullPath, content, "utf-8");
+  const stat = fs.statSync(fullPath);
+  return {
+    path: normalizedRel,
+    size: stat.size,
+    language: detectLanguageFromPath(normalizedRel),
+    updatedAt: stat.mtime.toISOString(),
+    appliedCount,
+  };
+}
+
 export function workspaceReadFile(
   taskId: string,
   relPath: string
@@ -1271,210 +1355,254 @@ export async function runWorkspacePlugin(params: {
 const UNICODE_EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
 
 function buildSanitizedWorkspaceEnv(rootDir: string): NodeJS.ProcessEnv {
+  const hostBin = path.resolve(process.cwd(), "node_modules", ".bin");
+  const wsBin = path.join(rootDir, "node_modules", ".bin");
+  const basePath = process.env.PATH || "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  const tmpHome = "/tmp/clint-workspace-home";
+  try {
+    ensureDir(tmpHome);
+  } catch {
+    // Ignore if /tmp already handles HOME
+  }
+
   return {
-    PATH: `${path.join(rootDir, "node_modules", ".bin")}:${process.env.PATH || "/usr/local/bin:/usr/bin:/bin"}`,
-    HOME: "/tmp",
+    PATH: `${wsBin}:${hostBin}:${basePath}`,
+    HOME: tmpHome,
     TMPDIR: "/tmp",
+    TERM: "xterm-256color",
+    LANG: process.env.LANG || "C.UTF-8",
     NODE_ENV: "development",
     CI: "true",
     npm_config_cache: "/tmp/.npm-cache",
     npm_config_audit: "false",
     npm_config_fund: "false",
     npm_config_update_notifier: "false",
+    ...(process.env.ANDROID_HOME ? { ANDROID_HOME: process.env.ANDROID_HOME } : {}),
+    ...(process.env.ANDROID_SDK_ROOT
+      ? { ANDROID_SDK_ROOT: process.env.ANDROID_SDK_ROOT }
+      : {}),
+    ...(process.env.FLUTTER_ROOT ? { FLUTTER_ROOT: process.env.FLUTTER_ROOT } : {}),
+    ...(process.env.JAVA_HOME ? { JAVA_HOME: process.env.JAVA_HOME } : {}),
   };
 }
 
-function splitCommandArgs(commandLine: string): string[] {
-  const args: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  let escape = false;
-
-  for (const ch of commandLine.trim()) {
-    if (escape) {
-      current += ch;
-      escape = false;
-      continue;
-    }
-    if (ch === "\\" && quote !== "'") {
-      escape = true;
-      continue;
-    }
-    if ((ch === '"' || ch === "'") && (!quote || quote === ch)) {
-      quote = quote ? null : ch;
-      continue;
-    }
-    if (!quote && /\s/.test(ch)) {
-      if (current) {
-        args.push(current);
-        current = "";
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current) args.push(current);
-  return args;
-}
-
-const ALLOWED_WORKSPACE_CMDS = new Set([
-  "npm",
-  "npx",
-  "node",
-  "tsc",
-  "vite",
-  "esbuild",
-  "vitest",
-  "eslint",
-  "prettier",
-  "flutter",
-  "dart",
-  "adb",
-  "emulator",
-  "gradle",
-  "gradlew",
-  "sdkmanager",
-  "avdmanager",
-  "ls",
-  "mkdir",
-  "cp",
-  "mv",
-  "cat",
-  "head",
-  "tail",
-  "wc",
-  "grep",
-  "find",
-]);
-
 const NPM_PKG_SPEC_RE =
   /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-z0-9^~>=<.*+-]+)?$/i;
+
+const DANGEROUS_HOST_CMD_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  {
+    re: /(?:^|[;&|\s])rm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+)*\/(?:\s|$|\*|[;&|])/i,
+    reason: "Penghapusan direktori root sistem dilarang.",
+  },
+  {
+    re: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
+    reason: "Pola fork bomb ditolak demi stabilitas.",
+  },
+  {
+    re: /\b(?:mkfs|fdisk|parted|shutdown|reboot|poweroff|halt|init\s+[06]|iptables)\b/i,
+    reason: "Perintah administrasi tingkat sistem tidak tersedia di ruang kerja.",
+  },
+  {
+    re: /\/proc\/(?:self|\d+)\/(?:environ|cmdline|fd|mem)/i,
+    reason: "Akses langsung ke environment proses host ditolak.",
+  },
+  {
+    re: /(?:^|[\s"'=])\/app\/applet(?:\/|$)/i,
+    reason: "Akses di luar ruang kerja tugas ditolak.",
+  },
+  {
+    re: /(?:>|>>)\s*\/(?:etc|root|boot|sys|proc|dev\/sd|var\/log|usr|bin|sbin)\b/i,
+    reason: "Penulisan ke direktori sistem di luar ruang kerja ditolak.",
+  },
+];
+
+function resolveSafeWorkspaceCwd(rootDir: string, relCwd?: string): {
+  cwdFull: string;
+  cwdRel: string;
+} {
+  const realRoot = fs.realpathSync(rootDir);
+  const cleaned = (relCwd || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "")
+    .trim();
+  if (!cleaned || cleaned === ".") {
+    return { cwdFull: realRoot, cwdRel: "" };
+  }
+  const candidate = path.resolve(realRoot, cleaned);
+  if (candidate !== realRoot && !candidate.startsWith(realRoot + path.sep)) {
+    throw new Error("Direktori kerja melampaui batas ruang kerja tugas.");
+  }
+  if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
+    return { cwdFull: realRoot, cwdRel: "" };
+  }
+  const realCandidate = fs.realpathSync(candidate);
+  if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + path.sep)) {
+    throw new Error("Tautan direktori kerja melampaui batas ruang kerja tugas.");
+  }
+  const rel = path.relative(realRoot, realCandidate).replace(/\\/g, "/");
+  return { cwdFull: realCandidate, cwdRel: rel };
+}
 
 export async function runWorkspaceCommand(params: {
   taskId: string;
   command: string;
   args?: string[];
+  cwd?: string;
   timeoutMs?: number;
 }): Promise<{
   passed: boolean;
   exitCode: number;
   command: string;
+  cwd: string;
   stdout: string;
   stderr: string;
 }> {
   const rootDir = getSafeTaskDir(params.taskId);
+  const realRoot = fs.realpathSync(rootDir);
   const rawCommand = (params.command || "").trim();
   if (!rawCommand) {
     throw new Error("Perintah tidak boleh kosong.");
   }
 
-  if (/[;&|`$><\n\r]/.test(rawCommand)) {
-    throw new Error("Perintah tidak boleh mengandung operator shell berantai atau pengalihan.");
-  }
-
-  const parsedTokens = Array.isArray(params.args) && params.args.length > 0
-    ? [rawCommand, ...params.args.map((a) => String(a))]
-    : splitCommandArgs(rawCommand);
-
-  const binName = path.basename(parsedTokens[0] || "").toLowerCase();
-  const cmdArgs = parsedTokens.slice(1);
-
-  if (!ALLOWED_WORKSPACE_CMDS.has(binName)) {
-    throw new Error(
-      `Perintah '${binName}' tidak diizinkan. Gunakan npm, npx, node, tsc, vite, vitest, esbuild, eslint, flutter, dart, adb, emulator, atau utilitas file dasar.`
-    );
-  }
-
-  const SYSTEM_PATH_ARG_RE =
-    /(?:^|[=:\s"'])\/(?:etc|proc|sys|dev|var|root|home|Users|app|usr\/local|tmp)(?:\/|$)/i;
-  const BLOCKED_NODE_FLAGS = new Set([
-    "-e",
-    "--eval",
-    "-p",
-    "--print",
-    "-r",
-    "--require",
-    "--import",
-    "--loader",
-    "--experimental-loader",
-  ]);
-  const BLOCKED_NPM_FLAGS = [
-    "--prefix",
-    "--userconfig",
-    "--globalconfig",
-    "--cache",
-  ];
-
-  for (const arg of cmdArgs) {
-    if (arg.includes("\0") || arg.includes("..") || SYSTEM_PATH_ARG_RE.test(arg)) {
-      throw new Error(`Argumen path '${arg}' melampaui batas ruang kerja.`);
-    }
-    const lowerArg = arg.toLowerCase();
-    const flagName = lowerArg.split("=")[0];
-    if (binName === "node" && BLOCKED_NODE_FLAGS.has(flagName)) {
-      throw new Error(`Flag '${flagName}' pada node tidak diizinkan demi keamanan.`);
-    }
-    if (
-      (binName === "npm" || binName === "npx") &&
-      BLOCKED_NPM_FLAGS.some((f) => flagName === f)
-    ) {
-      throw new Error(`Flag '${flagName}' pada ${binName} tidak diizinkan demi keamanan.`);
-    }
-  }
-
-  let resolvedBin = binName;
-  if (binName === "npm" || binName === "npx") {
-    resolvedBin = process.platform === "win32" ? `${binName}.cmd` : binName;
-  } else if (binName === "gradlew") {
-    const localGradlew = path.join(rootDir, "android", "gradlew");
-    const rootGradlew = path.join(rootDir, "gradlew");
-    resolvedBin = fs.existsSync(rootGradlew)
-      ? rootGradlew
-      : fs.existsSync(localGradlew)
-        ? localGradlew
-        : binName;
-  } else if (binName === "node") {
-    resolvedBin = process.execPath;
-  } else if (["tsc", "vite", "esbuild", "vitest", "eslint", "prettier"].includes(binName)) {
-    const localBin = path.join(rootDir, "node_modules", ".bin", binName);
-    const parentBin = path.resolve(process.cwd(), "node_modules", ".bin", binName);
-    if (fs.existsSync(localBin)) {
-      resolvedBin = localBin;
-    } else if (fs.existsSync(parentBin)) {
-      resolvedBin = parentBin;
-    }
-  }
-
-  const timeout = Math.min(120_000, Math.max(5_000, Number(params.timeoutMs) || 60_000));
+  const { cwdFull, cwdRel } = resolveSafeWorkspaceCwd(rootDir, params.cwd);
   const safeEnv = buildSanitizedWorkspaceEnv(rootDir);
+  const timeout = Math.min(
+    120_000,
+    Math.max(5_000, Number(params.timeoutMs) || 90_000)
+  );
+
+  // Explicit argv mode (used by internal helpers like installWorkspacePackages / verifyWorkspace)
+  if (Array.isArray(params.args) && params.args.length > 0) {
+    const cmdArgs = params.args.map((a) => String(a));
+    const binName = path.basename(rawCommand).toLowerCase();
+    let resolvedBin = rawCommand;
+    if (binName === "npm" || binName === "npx") {
+      resolvedBin = process.platform === "win32" ? `${binName}.cmd` : binName;
+    } else if (binName === "node") {
+      resolvedBin = process.execPath;
+    } else if (
+      ["tsc", "vite", "esbuild", "vitest", "eslint", "prettier", "tsx"].includes(
+        binName
+      )
+    ) {
+      const localBin = path.join(rootDir, "node_modules", ".bin", binName);
+      const parentBin = path.resolve(process.cwd(), "node_modules", ".bin", binName);
+      if (fs.existsSync(localBin)) resolvedBin = localBin;
+      else if (fs.existsSync(parentBin)) resolvedBin = parentBin;
+    }
+
+    try {
+      const { stdout, stderr } = await execFileAsync(resolvedBin, cmdArgs, {
+        cwd: cwdFull,
+        timeout,
+        maxBuffer: 1024 * 1024,
+        env: safeEnv,
+      });
+      return {
+        passed: true,
+        exitCode: 0,
+        command: [rawCommand, ...cmdArgs].join(" "),
+        cwd: cwdRel,
+        stdout: (stdout || "").slice(0, 14000),
+        stderr: (stderr || "").slice(0, 6000),
+      };
+    } catch (err) {
+      const e = err as {
+        code?: number;
+        stdout?: string;
+        stderr?: string;
+        message?: string;
+      };
+      return {
+        passed: false,
+        exitCode: typeof e.code === "number" ? e.code : 1,
+        command: [rawCommand, ...cmdArgs].join(" "),
+        cwd: cwdRel,
+        stdout: (e.stdout || "").slice(0, 14000),
+        stderr: (e.stderr || e.message || "Perintah gagal dijalankan.").slice(0, 6000),
+      };
+    }
+  }
+
+  // Full shell command mode inside sandboxed task workspace
+  for (const rule of DANGEROUS_HOST_CMD_PATTERNS) {
+    if (rule.re.test(rawCommand)) {
+      throw new Error(rule.reason);
+    }
+  }
+
+  const pwdMarker = `__CLINT_WS_PWD_${crypto.randomBytes(6).toString("hex")}__`;
+  const shellBin = fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
+  const wrappedScript = `${rawCommand}\n__clint_rc=$?\nprintf "\\n${pwdMarker}:%s\\n" "$(pwd -P 2>/dev/null || pwd)"\nexit $__clint_rc`;
+
+  const extractMarkerAndCwd = (rawOut: string) => {
+    const markerRe = new RegExp(`\\r?\\n?${pwdMarker}:([^\\r\\n]+)\\r?\\n?$`);
+    const match = rawOut.match(markerRe);
+    let nextCwdRel = cwdRel;
+    let cleanOut = rawOut;
+    let escapedRoot = false;
+    if (match) {
+      cleanOut = rawOut.slice(0, match.index);
+      const reportedPwd = match[1].trim();
+      try {
+        const realReported = fs.existsSync(reportedPwd)
+          ? fs.realpathSync(reportedPwd)
+          : reportedPwd;
+        if (
+          realReported === realRoot ||
+          realReported.startsWith(realRoot + path.sep)
+        ) {
+          nextCwdRel = path.relative(realRoot, realReported).replace(/\\/g, "/");
+        } else {
+          nextCwdRel = cwdRel;
+          escapedRoot = true;
+        }
+      } catch {
+        nextCwdRel = cwdRel;
+      }
+    }
+    return { cleanOut, nextCwdRel, escapedRoot };
+  };
 
   try {
-    const { stdout, stderr } = await execFileAsync(resolvedBin, cmdArgs, {
-      cwd: rootDir,
+    const { stdout, stderr } = await execFileAsync(shellBin, ["-c", wrappedScript], {
+      cwd: cwdFull,
       timeout,
-      maxBuffer: 512 * 1024,
+      maxBuffer: 1024 * 1024,
       env: safeEnv,
     });
+    const { cleanOut, nextCwdRel, escapedRoot } = extractMarkerAndCwd(stdout || "");
+    const extraNote = escapedRoot
+      ? "Direktori kerja dibatasi tetap di dalam ruang kerja proyek."
+      : "";
     return {
       passed: true,
       exitCode: 0,
-      command: [binName, ...cmdArgs].join(" "),
-      stdout: (stdout || "").slice(0, 10000),
-      stderr: (stderr || "").slice(0, 5000),
+      command: rawCommand,
+      cwd: nextCwdRel,
+      stdout: cleanOut.slice(0, 14000),
+      stderr: [stderr || "", extraNote].filter(Boolean).join("\n").slice(0, 6000),
     };
   } catch (err) {
     const e = err as {
-      code?: number;
+      code?: number | string;
       stdout?: string;
       stderr?: string;
       message?: string;
     };
+    const { cleanOut, nextCwdRel, escapedRoot } = extractMarkerAndCwd(e.stdout || "");
+    const exitCode = typeof e.code === "number" ? e.code : 1;
+    const rawErr = e.stderr || (!cleanOut ? e.message : "") || "";
+    const extraNote = escapedRoot
+      ? "Direktori kerja dibatasi tetap di dalam ruang kerja proyek."
+      : "";
     return {
       passed: false,
-      exitCode: typeof e.code === "number" ? e.code : 1,
-      command: [binName, ...cmdArgs].join(" "),
-      stdout: (e.stdout || "").slice(0, 10000),
-      stderr: (e.stderr || e.message || "Perintah gagal dijalankan.").slice(0, 5000),
+      exitCode,
+      command: rawCommand,
+      cwd: nextCwdRel,
+      stdout: cleanOut.slice(0, 14000),
+      stderr: [rawErr, extraNote].filter(Boolean).join("\n").slice(0, 6000),
     };
   }
 }

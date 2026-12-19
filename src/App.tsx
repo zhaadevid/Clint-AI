@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { AudioLines, Code2, PanelRightOpen } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
@@ -18,7 +18,10 @@ import {
   Conversation,
   FinalTaskReport,
   InstalledSkill,
+  McpConfirmationRequest,
+  McpPluginStatus,
   ModelOption,
+  PluginId,
   SearchActivity,
   TaskExecutionData,
   TaskPlan,
@@ -39,16 +42,56 @@ import {
 } from "./utils/storage";
 import { Sidebar } from "./components/Sidebar";
 import { Composer } from "./components/Composer";
+import type { PromptAppType } from "./components/PromptAgentTextarea";
 import { MessageList } from "./components/MessageList";
 import { ArtifactPanel } from "./components/ArtifactPanel";
 import { SettingsModal } from "./components/SettingsModal";
 import { LiveCallModal } from "./components/LiveCallModal";
 import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
 import { LandingPage } from "./components/LandingPage";
+import { AuthPage } from "./components/AuthPage";
+import {
+  BlogDetailPage,
+  BlogIndexPage,
+  PrivacyPolicyPage,
+  TermsOfServicePage,
+} from "./components/PublicInfoPages";
 import { AgentIdePanel } from "./components/ide/AgentIdePanel";
+import { PluginMarketplaceModal } from "./components/PluginMarketplaceModal";
+import { McpConfirmationModal } from "./components/McpConfirmationModal";
+import {
+  apiFetch,
+  subscribeAuthState,
+  type AuthUserSummary,
+} from "./lib/firebaseAuth";
+import {
+  getGoogleWorkspaceToken,
+  signInGoogleWorkspace,
+  signOutGoogleWorkspace,
+  subscribeGoogleWorkspaceAuth,
+} from "./lib/googleWorkspaceAuth";
+import { isTrustedOAuthOrigin } from "./lib/oauthOrigin";
 import type { AgentWorkflowPhase } from "./machines/ideMachine";
 import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
 import { resolveProjectLiveUrl } from "./utils/domains";
+import {
+  ContextUsageState,
+  applyContextTokenDelta,
+  estimateTokensFromText,
+  isContextLimitReached,
+  loadContextUsage,
+  resetContextUsageIfExpired,
+  saveContextUsage,
+} from "./utils/contextLimit";
+import { classifyPromptIntent } from "./utils/intentClassifier";
+
+function normalizePathname(raw: string): string {
+  const clean = (raw || "/").split("?")[0].split("#")[0];
+  if (clean.length > 1 && clean.endsWith("/")) {
+    return clean.replace(/\/+$/, "");
+  }
+  return clean || "/";
+}
 
 const TEXT_EXTENSIONS = new Set([
   "txt", "md", "mdx", "json", "jsonl", "csv", "tsv", "ts", "tsx", "js", "jsx",
@@ -429,10 +472,11 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draftTaskId, setDraftTaskId] = useState<string>(() => makeId());
   const [draftMode, setDraftMode] = useState<WorkspaceMode>("task");
+  const [draftAppType, setDraftAppType] = useState<PromptAppType>("Web App");
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1280 : true
   );
-  const [isIdeOpen, setIsIdeOpen] = useState<boolean>(true);
+  const [isIdeOpen, setIsIdeOpen] = useState<boolean>(false);
   const [ideSyncSignal, setIdeSyncSignal] = useState<number>(0);
   const [ideFileOpenRequest, setIdeFileOpenRequest] = useState<{
     path: string;
@@ -444,9 +488,25 @@ export default function App() {
   } | null>(null);
   const [composerValue, setComposerValue] = useState("");
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [contextUsage, setContextUsage] = useState<ContextUsageState>(() =>
+    loadContextUsage()
+  );
+  const contextUsageRef = useRef<ContextUsageState>(contextUsage);
+  contextUsageRef.current = contextUsage;
   const [deepResearch, setDeepResearch] = useState(false);
   const [models, setModels] = useState<ModelOption[]>(INITIAL_MODELS);
   const [installedSkills, setInstalledSkills] = useState<InstalledSkill[]>([]);
+  const [mcpPlugins, setMcpPlugins] = useState<McpPluginStatus[]>([]);
+  const [isPluginModalOpen, setIsPluginModalOpen] = useState(false);
+  const [isPluginsLoading, setIsPluginsLoading] = useState(false);
+  const [pluginActionId, setPluginActionId] = useState<PluginId | null>(null);
+  const [pluginModalError, setPluginModalError] = useState<string | null>(null);
+  const [pendingMcpConfirmation, setPendingMcpConfirmation] = useState<{
+    convId: string;
+    confirmation: McpConfirmationRequest;
+  } | null>(null);
+  const [isConfirmingMcpAction, setIsConfirmingMcpAction] = useState(false);
+  const oauthPopupRef = useRef<Window | null>(null);
   const [thinkingLevel] = useState<ThinkingLevel>("minimal");
   const style: WritingStyle = preferences.defaultStyle || "normal";
   const [streamingConvIds, setStreamingConvIds] = useState<
@@ -456,9 +516,15 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCallOpen, setIsCallOpen] = useState(false);
   const [showLanding, setShowLanding] = useState(true);
+  const [showAuth, setShowAuth] = useState(false);
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== "undefined" ? normalizePathname(window.location.pathname) : "/"
+  );
+  const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
   const [pendingLandingSend, setPendingLandingSend] = useState<{
     prompt: string;
     mode: WorkspaceMode;
+    appType?: PromptAppType;
   } | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -473,11 +539,72 @@ export default function App() {
   const preferencesRef = useRef<UserPreferences>(preferences);
   preferencesRef.current = preferences;
 
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
+
   const activeConversation =
     conversations.find((c) => c.id === activeId) || null;
+  const hasIdeProject = useMemo(
+    () =>
+      Boolean(
+        activeConversation?.messages.some(
+          (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
+        )
+      ),
+    [activeConversation]
+  );
   const activeMode: WorkspaceMode = "task";
+  const activeAppType: PromptAppType = activeConversation?.appType ?? draftAppType;
   const isCurrentGenerating = Boolean(activeId && streamingConvIds[activeId]);
   const anyGenerating = Object.keys(streamingConvIds).length > 0;
+  const isContextLimited = isContextLimitReached(contextUsage);
+
+  const checkAndResetContextUsage = useCallback(() => {
+    setContextUsage((prev) => {
+      const next = resetContextUsageIfExpired(prev);
+      if (next !== prev) {
+        contextUsageRef.current = next;
+        saveContextUsage(next);
+      }
+      return next;
+    });
+  }, []);
+
+  const recordTurnContextTokens = useCallback(
+    (delta: {
+      inputTokens?: number;
+      outputTokens?: number;
+      reasoningTokens?: number;
+      cachedInputTokens?: number;
+    }) => {
+      setContextUsage((prev) => {
+        const next = applyContextTokenDelta(prev, delta);
+        contextUsageRef.current = next;
+        saveContextUsage(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    checkAndResetContextUsage();
+    const timer = window.setInterval(checkAndResetContextUsage, 30_000);
+    return () => window.clearInterval(timer);
+  }, [checkAndResetContextUsage]);
+
+  useEffect(() => {
+    return subscribeAuthState((user) => {
+      setAuthUser(user);
+      if (user?.displayName) {
+        setPreferences((prev) =>
+          prev.userName === "Pengguna" || !prev.userName
+            ? { ...prev, userName: user.displayName || prev.userName }
+            : prev
+        );
+      }
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -503,7 +630,15 @@ export default function App() {
       )
       .catch(() => undefined);
 
-    fetch("/api/skills")
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+    apiFetch("/api/skills")
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { installed?: InstalledSkill[] } | null) => {
         if (active && Array.isArray(data?.installed)) {
@@ -515,6 +650,183 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, [authUser]);
+
+  const refreshMcpPlugins = useCallback(
+    async (explicitGoogleToken?: string | null) => {
+      if (!authUser) {
+        setIsPluginsLoading(false);
+        return;
+      }
+      setIsPluginsLoading(true);
+      try {
+        const token =
+          explicitGoogleToken !== undefined
+            ? explicitGoogleToken
+            : getGoogleWorkspaceToken();
+        const headers: Record<string, string> = {};
+        if (token) {
+          headers["X-Google-Access-Token"] = token;
+        }
+        const res = await apiFetch("/api/mcp/plugins", { headers });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          plugins?: McpPluginStatus[];
+        };
+        if (Array.isArray(data.plugins)) {
+          setMcpPlugins(data.plugins);
+        }
+      } catch {
+        // ignore network fetch failure during initial mount
+      } finally {
+        setIsPluginsLoading(false);
+      }
+    },
+    [authUser]
+  );
+
+  useEffect(() => {
+    if (!authUser) return;
+    void refreshMcpPlugins();
+    const unsub = subscribeGoogleWorkspaceAuth(() => {
+      void refreshMcpPlugins();
+    });
+    return () => unsub();
+  }, [authUser, refreshMcpPlugins]);
+
+  const handleConnectGoogleWorkspace = useCallback(async () => {
+    setPluginModalError(null);
+    setPluginActionId("google-drive");
+    try {
+      const { accessToken } = await signInGoogleWorkspace();
+      await refreshMcpPlugins(accessToken);
+    } catch (err) {
+      setPluginModalError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungkan Google Workspace."
+      );
+    } finally {
+      setPluginActionId(null);
+    }
+  }, [refreshMcpPlugins]);
+
+  const handleDisconnectGoogleWorkspace = useCallback(async () => {
+    setPluginModalError(null);
+    setPluginActionId("google-drive");
+    try {
+      await signOutGoogleWorkspace();
+      await refreshMcpPlugins(null);
+    } finally {
+      setPluginActionId(null);
+    }
+  }, [refreshMcpPlugins]);
+
+  const handleConnectThirdPartyOAuth = useCallback(
+    async (pluginId: PluginId) => {
+      setPluginModalError(null);
+      setPluginActionId(pluginId);
+      try {
+        const res = await apiFetch(
+          `/api/mcp/oauth/url/${encodeURIComponent(pluginId)}`
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          url?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.url) {
+          throw new Error(
+            data.error || `Gagal menyiapkan URL OAuth untuk ${pluginId}.`
+          );
+        }
+
+        const popup = window.open(
+          data.url,
+          `clint_oauth_${pluginId}`,
+          "width=560,height=700,resizable=yes,scrollbars=yes"
+        );
+        if (!popup) {
+          throw new Error(
+            "Popup diblokir browser. Izinkan jendela popup untuk menghubungkan akun."
+          );
+        }
+        oauthPopupRef.current = popup;
+
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const cleanup = () => {
+            window.removeEventListener("message", onMessage);
+            window.clearInterval(pollTimer);
+            oauthPopupRef.current = null;
+          };
+          const onMessage = (event: MessageEvent) => {
+            if (!isTrustedOAuthOrigin(event.origin)) return;
+            if (oauthPopupRef.current && event.source !== oauthPopupRef.current) {
+              return;
+            }
+            const payload = event.data as
+              | { type?: string; error?: string }
+              | undefined;
+            if (!payload || typeof payload.type !== "string") return;
+            if (payload.type === "OAUTH_AUTH_SUCCESS") {
+              settled = true;
+              cleanup();
+              resolve();
+            } else if (payload.type === "OAUTH_AUTH_ERROR") {
+              settled = true;
+              cleanup();
+              reject(
+                new Error(
+                  payload.error || "Otorisasi OAuth gagal atau dibatalkan."
+                )
+              );
+            }
+          };
+          const pollTimer = window.setInterval(() => {
+            if (popup.closed && !settled) {
+              settled = true;
+              cleanup();
+              resolve();
+            }
+          }, 500);
+          window.addEventListener("message", onMessage);
+        });
+
+        await refreshMcpPlugins();
+      } catch (err) {
+        setPluginModalError(
+          err instanceof Error ? err.message : "Koneksi OAuth gagal."
+        );
+      } finally {
+        setPluginActionId(null);
+      }
+    },
+    [refreshMcpPlugins]
+  );
+
+  const handleDisconnectPlugin = useCallback(
+    async (pluginId: PluginId) => {
+      setPluginModalError(null);
+      setPluginActionId(pluginId);
+      try {
+        await apiFetch(
+          `/api/mcp/plugins/${encodeURIComponent(pluginId)}/disconnect`,
+          { method: "POST" }
+        );
+        await refreshMcpPlugins();
+      } finally {
+        setPluginActionId(null);
+      }
+    },
+    [refreshMcpPlugins]
+  );
+
+  const handleInsertPluginMention = useCallback((mention: string) => {
+    setIsPluginModalOpen(false);
+    setComposerValue((prev) => {
+      const trimmed = prev.trimEnd();
+      return trimmed ? `${trimmed} ${mention} ` : `${mention} `;
+    });
   }, []);
 
   useEffect(() => {
@@ -691,10 +1003,20 @@ export default function App() {
     }
   };
 
+  const handleChangeAppType = (nextAppType: PromptAppType) => {
+    setDraftAppType(nextAppType);
+    if (activeId) {
+      setConversations((prev) =>
+        prev.map((c) => (c.id === activeId ? { ...c, appType: nextAppType } : c))
+      );
+    }
+  };
+
   const handleNewChat = () => {
     setActiveId(null);
     setDraftTaskId(makeId());
     setActiveArtifact(null);
+    setIsIdeOpen(false);
     setComposerValue("");
     setAttachments([]);
   };
@@ -703,6 +1025,15 @@ export default function App() {
     setActiveId(id);
     setActiveArtifact(null);
     setDraftMode("task");
+    const target = conversationsRef.current.find((c) => c.id === id);
+    const targetHasProject = Boolean(
+      target?.messages.some(
+        (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
+      )
+    );
+    const isDesktop =
+      typeof window !== "undefined" ? window.innerWidth >= 1024 : false;
+    setIsIdeOpen(targetHasProject && isDesktop);
   };
 
   const handleDeleteConversation = (id: string) => {
@@ -717,7 +1048,7 @@ export default function App() {
     });
     setConversations((prev) => prev.filter((c) => c.id !== id));
     if (preferencesRef.current.memoryGroupId) {
-      fetch(`/api/memory/conversation/${encodeURIComponent(id)}`, {
+      apiFetch(`/api/memory/conversation/${encodeURIComponent(id)}`, {
         method: "DELETE",
         headers: { "X-Memory-Group": preferencesRef.current.memoryGroupId },
       }).catch(() => undefined);
@@ -725,6 +1056,7 @@ export default function App() {
     if (activeId === id) {
       setActiveId(null);
       setActiveArtifact(null);
+      setIsIdeOpen(false);
     }
   };
 
@@ -756,7 +1088,7 @@ export default function App() {
       prev.map((c) => (c.id === id ? { ...c, title: clean } : c))
     );
     if (preferencesRef.current.memoryGroupId) {
-      fetch(`/api/memory/conversation/${encodeURIComponent(id)}`, {
+      apiFetch(`/api/memory/conversation/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -771,6 +1103,7 @@ export default function App() {
     convId,
     conversationTitle,
     mode,
+    appType,
     taskId,
     phaseAction = "start",
     existingPlan,
@@ -786,6 +1119,7 @@ export default function App() {
     convId: string;
     conversationTitle?: string;
     mode: WorkspaceMode;
+    appType?: PromptAppType;
     taskId?: string;
     phaseAction?: "start" | "clarify_answer" | "followup";
     existingPlan?: TaskPlan;
@@ -806,6 +1140,10 @@ export default function App() {
 
     const currentPrefs = preferencesRef.current;
     const effectiveModel = turnModel || currentPrefs.selectedModel;
+    const resolvedAppType: PromptAppType =
+      appType ??
+      conversationsRef.current.find((c) => c.id === convId)?.appType ??
+      draftAppType;
     const memoryEnabled = currentPrefs.memoryEnabled !== false;
     const pastChats = memoryEnabled
       ? buildPastChatsContext(conversationsRef.current, convId, userText)
@@ -828,6 +1166,7 @@ export default function App() {
 
     const endpoint = mode === "task" ? "/api/task" : "/api/chat";
     let collectedAssistantText = "";
+    let collectedThoughtText = "";
     let pendingText = "";
     let pendingThought = "";
     let flushTimer: number | null = null;
@@ -843,13 +1182,17 @@ export default function App() {
     };
 
     try {
-      const response = await fetch(endpoint, {
+      const googleToken = getGoogleWorkspaceToken();
+      const response = await apiFetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(googleToken ? { "X-Google-Access-Token": googleToken } : {}),
+        },
         signal: controller.signal,
         body: JSON.stringify({
           ...(mode === "task"
-            ? { taskId: taskId || convId, phaseAction, existingPlan }
+            ? { taskId: taskId || convId, phaseAction, existingPlan, appType: resolvedAppType }
             : {}),
           conversationId: convId,
           conversationTitle,
@@ -936,6 +1279,9 @@ export default function App() {
         if (textChunk) {
           collectedAssistantText += textChunk;
         }
+        if (thoughtChunk) {
+          collectedThoughtText += thoughtChunk;
+        }
 
         setConversations((prev) =>
           prev.map((c) =>
@@ -1018,6 +1364,7 @@ export default function App() {
               previewPath?: string;
               verification?: VerificationResult;
               report?: FinalTaskReport;
+              confirmation?: McpConfirmationRequest;
               pausedForUserInput?: boolean;
               error?: string;
             } | null = null;
@@ -1079,13 +1426,14 @@ export default function App() {
               flushBufferedDeltas();
               if (payload.event === "init" && payload.taskId) {
                 const tid = payload.taskId;
-                const pSlug = payload.projectSlug;
-                const pUrl = payload.projectUrl;
-                const pPath = payload.previewPath;
+                const pSlug = resolvedAppType === "Mobile App" ? undefined : payload.projectSlug;
+                const pUrl = resolvedAppType === "Mobile App" ? undefined : payload.projectUrl;
+                const pPath = resolvedAppType === "Mobile App" ? undefined : payload.previewPath;
                 updateTaskData(
                   (prev) => ({
                     ...prev,
                     taskId: tid,
+                    appType: resolvedAppType,
                     projectSlug: pSlug || prev.projectSlug,
                     projectUrl: pUrl || prev.projectUrl,
                     previewPath: pPath || prev.previewPath,
@@ -1148,23 +1496,42 @@ export default function App() {
                 });
               } else if (payload.event === "workspace_files" && payload.files) {
                 const files = payload.files;
+                const hadNoFilesYet = latestWorkspaceFileCount === 0;
                 latestWorkspaceFileCount = files.length;
                 const hasPreviewEntry = "previewEntryPath" in payload;
                 const previewEntryPath = payload.previewEntryPath;
-                const pSlug = payload.projectSlug;
-                const pUrl = payload.projectUrl;
-                const pPath = payload.previewPath;
+                const isMobileFiles =
+                  resolvedAppType === "Mobile App" ||
+                  files.some(
+                    (f) =>
+                      /\.(dart|kt|kts|java|swift|gradle)$/i.test(f.path) ||
+                      f.path === "pubspec.yaml" ||
+                      f.path.startsWith("android/")
+                  );
+                const pSlug = isMobileFiles ? undefined : payload.projectSlug;
+                const pUrl = isMobileFiles ? undefined : payload.projectUrl;
+                const pPath = isMobileFiles ? undefined : payload.previewPath;
                 updateTaskData((prev) => ({
                   ...prev,
+                  appType: isMobileFiles ? "Mobile App" : prev.appType ?? resolvedAppType,
                   workspaceFiles: files,
                   previewEntryPath: hasPreviewEntry
                     ? previewEntryPath || undefined
                     : prev.previewEntryPath,
-                  projectSlug: pSlug || prev.projectSlug,
-                  projectUrl: pUrl || prev.projectUrl,
-                  previewPath: pPath || prev.previewPath,
+                  projectSlug: isMobileFiles ? undefined : pSlug || prev.projectSlug,
+                  projectUrl: isMobileFiles ? undefined : pUrl || prev.projectUrl,
+                  previewPath: isMobileFiles ? undefined : pPath || prev.previewPath,
                 }));
                 setIdeSyncSignal((n) => n + 1);
+                if (
+                  hadNoFilesYet &&
+                  files.length > 0 &&
+                  activeIdRef.current === convId &&
+                  typeof window !== "undefined" &&
+                  window.innerWidth >= 1024
+                ) {
+                  setIsIdeOpen(true);
+                }
               } else if (payload.event === "verification" && payload.verification) {
                 const ver = payload.verification;
                 updateTaskData((prev) => ({
@@ -1172,15 +1539,34 @@ export default function App() {
                   phase: "verifying",
                   verification: ver,
                 }));
+              } else if (
+                payload.event === "mcp_confirmation" &&
+                payload.confirmation
+              ) {
+                setPendingMcpConfirmation({
+                  convId,
+                  confirmation: payload.confirmation,
+                });
               } else if (payload.event === "final_report" && payload.report) {
                 const report = payload.report;
+                const hideUrl =
+                  resolvedAppType === "Mobile App" ||
+                  /\b(apk|flutter|android)\b/i.test(report.title || "");
+                const cleanReport: FinalTaskReport = hideUrl
+                  ? {
+                      ...report,
+                      projectSlug: undefined,
+                      projectUrl: undefined,
+                      previewPath: undefined,
+                    }
+                  : report;
                 updateTaskData((prev) => ({
                   ...prev,
                   phase: "completed",
-                  finalReport: report,
-                  projectSlug: report.projectSlug || prev.projectSlug,
-                  projectUrl: report.projectUrl || prev.projectUrl,
-                  previewPath: report.previewPath || prev.previewPath,
+                  finalReport: cleanReport,
+                  projectSlug: hideUrl ? undefined : cleanReport.projectSlug || prev.projectSlug,
+                  projectUrl: hideUrl ? undefined : cleanReport.projectUrl || prev.projectUrl,
+                  previewPath: hideUrl ? undefined : cleanReport.previewPath || prev.previewPath,
                 }));
               }
             } else if (payload.type === "text" && payload.text) {
@@ -1310,6 +1696,7 @@ export default function App() {
         pendingText = "";
         pendingThought = "";
         if (tailText) collectedAssistantText += tailText;
+        if (tailThought) collectedThoughtText += tailThought;
         setConversations((prev) =>
           prev.map((c) =>
             c.id === convId
@@ -1363,6 +1750,31 @@ export default function App() {
           return next;
         });
       }
+
+      const estimatedInputTokens =
+        estimateTokensFromText(userText) +
+        serializedHistory.reduce(
+          (sum, msg) => sum + estimateTokensFromText(msg.content),
+          0
+        ) +
+        userAttachments.reduce(
+          (sum, att) =>
+            sum + (att.isText && att.data ? estimateTokensFromText(att.data) : 256),
+          0
+        );
+      const estimatedOutputTokens = estimateTokensFromText(collectedAssistantText);
+      const estimatedReasoningTokens = estimateTokensFromText(collectedThoughtText);
+      if (
+        estimatedInputTokens > 0 ||
+        estimatedOutputTokens > 0 ||
+        estimatedReasoningTokens > 0
+      ) {
+        recordTurnContextTokens({
+          inputTokens: estimatedInputTokens,
+          outputTokens: estimatedOutputTokens,
+          reasoningTokens: estimatedReasoningTokens,
+        });
+      }
     }
     return collectedAssistantText;
   };
@@ -1376,7 +1788,7 @@ export default function App() {
     if (userRenamedIdsRef.current.has(convId)) return;
     try {
       const memoryGroupId = preferencesRef.current.memoryGroupId;
-      const res = await fetch("/api/title", {
+      const res = await apiFetch("/api/title", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1406,7 +1818,8 @@ export default function App() {
   const sendMessage = async (
     overrideText?: string,
     extraAttachments?: AttachmentItem[],
-    explicitMode?: WorkspaceMode
+    explicitMode?: WorkspaceMode,
+    explicitAppType?: PromptAppType
   ) => {
     const text = (overrideText ?? composerValue).trim();
     const currentAttachments =
@@ -1423,7 +1836,41 @@ export default function App() {
       return;
     }
 
-    const effectiveMode: WorkspaceMode = explicitMode === "task" || !explicitMode ? "task" : "task";
+    if (!authUser) {
+      setShowAuth(true);
+      return;
+    }
+
+    const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
+    if (latestUsage !== contextUsageRef.current) {
+      contextUsageRef.current = latestUsage;
+      setContextUsage(latestUsage);
+      saveContextUsage(latestUsage);
+    }
+    if (isContextLimitReached(latestUsage)) {
+      return;
+    }
+
+    const isNewConv = !activeId;
+    let targetConvId = activeId || draftTaskId;
+    const existingConvForTurn = !isNewConv
+      ? conversationsRef.current.find((c) => c.id === targetConvId)
+      : undefined;
+    const hasExistingProject = Boolean(
+      existingConvForTurn?.messages.some(
+        (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
+      )
+    );
+    const effectiveMode: WorkspaceMode =
+      explicitMode === "chat"
+        ? "chat"
+        : classifyPromptIntent(text, {
+            hasExistingProject,
+            phaseAction: isNewConv ? "start" : "followup",
+          });
+    const turnAppType: PromptAppType =
+      explicitAppType ?? existingConvForTurn?.appType ?? draftAppType;
+
     const now = Date.now();
     const userMsg: ChatMessage = {
       id: makeId(),
@@ -1432,9 +1879,6 @@ export default function App() {
       attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
       createdAt: now,
     };
-
-    const isNewConv = !activeId;
-    let targetConvId = activeId || draftTaskId;
 
     const assistantMsgId = makeId();
     const assistantPlaceholder: ChatMessage = {
@@ -1449,6 +1893,7 @@ export default function App() {
             taskData: {
               taskId: targetConvId,
               phase: "analyzing" as const,
+              appType: turnAppType,
             },
           }
         : {}),
@@ -1466,6 +1911,7 @@ export default function App() {
         id: targetConvId,
         title: convTitle,
         mode: effectiveMode,
+        appType: turnAppType,
         messages: [userMsg, assistantPlaceholder],
         createdAt: now,
         updatedAt: now,
@@ -1475,7 +1921,7 @@ export default function App() {
       setConversations((prev) => [newConv, ...prev]);
       setActiveId(targetConvId);
     } else {
-      const existing = conversationsRef.current.find((c) => c.id === targetConvId);
+      const existing = existingConvForTurn;
       priorHistory = existing?.messages || [];
       isFirstTurn = priorHistory.length === 0;
       if (!isFirstTurn && existing?.title) {
@@ -1490,6 +1936,7 @@ export default function App() {
                 ...c,
                 ...(isFirstTurn ? { title: convTitle } : {}),
                 mode: effectiveMode,
+                appType: turnAppType,
                 updatedAt: now,
                 thinkingLevel,
                 style,
@@ -1509,8 +1956,9 @@ export default function App() {
       convId: targetConvId,
       conversationTitle: convTitle,
       mode: effectiveMode,
+      appType: turnAppType,
       taskId: targetConvId,
-      phaseAction: isFirstTurn ? "start" : "followup",
+      phaseAction: !hasExistingProject ? "start" : "followup",
       userText: text,
       userAttachments: currentAttachments,
       priorHistory,
@@ -1670,100 +2118,21 @@ export default function App() {
   );
 
   const handleOpenWorkspaceFile = async (
-    taskId: string,
+    _taskId: string,
     file: WorkspaceFileInfo
   ) => {
-    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
-      setIsIdeOpen(true);
-      setIdeFileOpenRequest({ path: file.path, seq: Date.now() });
-      return;
-    }
-    try {
-      const res = await fetch(
-        `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(file.path)}`
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        path: string;
-        content: string;
-        language: string;
-        projectSlug?: string;
-        projectUrl?: string;
-        previewUrl?: string;
-      };
-      const known = findKnownProjectMeta(taskId);
-      const livePreviewUrl =
-        data.language === "html"
-          ? data.previewUrl ||
-            resolveProjectLiveUrl({
-              projectSlug: data.projectSlug || known.projectSlug,
-              projectUrl: data.projectUrl || known.projectUrl,
-              previewPath: known.previewPath,
-              entryPath: data.path,
-            }) ||
-            `/preview/${encodeURIComponent(taskId)}/${data.path.split("/").map(encodeURIComponent).join("/")}`
-          : undefined;
-      setActiveArtifact({
-        id: `${taskId}-${data.path}`,
-        title: data.path,
-        language: data.language,
-        code: data.content,
-        previewUrl: livePreviewUrl,
-      });
-    } catch {
-      // Ignore fetch failure
-    }
+    setActiveArtifact(null);
+    setIsIdeOpen(true);
+    setIdeFileOpenRequest({ path: file.path, seq: Date.now() });
   };
 
   const handleOpenWorkspacePreview = async (
-    taskId: string,
+    _taskId: string,
     entryPath: string
   ) => {
-    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
-      setIsIdeOpen(true);
-      setIdePreviewOpenRequest({ entryPath, seq: Date.now() });
-      return;
-    }
-    let code = "";
-    let serverSlug: string | undefined;
-    let serverProjectUrl: string | undefined;
-    let serverPreviewUrl: string | undefined;
-    try {
-      const res = await fetch(
-        `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(entryPath)}`
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          content?: string;
-          projectSlug?: string;
-          projectUrl?: string;
-          previewUrl?: string;
-        };
-        code = data.content || "";
-        serverSlug = data.projectSlug;
-        serverProjectUrl = data.projectUrl;
-        serverPreviewUrl = data.previewUrl;
-      }
-    } catch {
-      // Ignore
-    }
-    const known = findKnownProjectMeta(taskId);
-    const livePreviewUrl =
-      serverPreviewUrl ||
-      resolveProjectLiveUrl({
-        projectSlug: serverSlug || known.projectSlug,
-        projectUrl: serverProjectUrl || known.projectUrl,
-        previewPath: known.previewPath,
-        entryPath,
-      }) ||
-      `/preview/${encodeURIComponent(taskId)}/${entryPath.split("/").map(encodeURIComponent).join("/")}`;
-    setActiveArtifact({
-      id: `${taskId}-preview-${entryPath}`,
-      title: entryPath,
-      language: "html",
-      code,
-      previewUrl: livePreviewUrl,
-    });
+    setActiveArtifact(null);
+    setIsIdeOpen(true);
+    setIdePreviewOpenRequest({ entryPath, seq: Date.now() });
   };
 
   const handleRegenerate = async (assistantMessageId: string) => {
@@ -1817,12 +2186,20 @@ export default function App() {
       .reverse()
       .find((m) => m.taskData?.plan)?.taskData?.plan;
 
+    const hasPriorProject = priorHistory.some(
+      (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
+    );
+    const regenMode: WorkspaceMode = classifyPromptIntent(userMsg.content, {
+      hasExistingProject: hasPriorProject,
+      phaseAction: hasPriorProject ? "followup" : "start",
+    });
+
     await streamAssistantTurn({
       convId: activeConversation.id,
       conversationTitle: activeConversation.title,
-      mode: "task",
+      mode: regenMode,
       taskId: activeConversation.id,
-      phaseAction: idx <= 1 ? "start" : "followup",
+      phaseAction: !hasPriorProject ? "start" : "followup",
       existingPlan,
       userText: userMsg.content,
       userAttachments: userMsg.attachments || [],
@@ -1952,12 +2329,20 @@ export default function App() {
       )
     );
 
+    const hasPriorProjectOnEdit = priorHistory.some(
+      (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
+    );
+    const editMode: WorkspaceMode = classifyPromptIntent(newContent, {
+      hasExistingProject: hasPriorProjectOnEdit,
+      phaseAction: hasPriorProjectOnEdit ? "followup" : "start",
+    });
+
     await streamAssistantTurn({
       convId: activeConversation.id,
       conversationTitle: activeConversation.title,
-      mode: "task",
+      mode: editMode,
       taskId: activeConversation.id,
-      phaseAction: idx === 0 ? "start" : "followup",
+      phaseAction: !hasPriorProjectOnEdit ? "start" : "followup",
       userText: newContent,
       userAttachments: oldUserMsg.attachments || [],
       priorHistory,
@@ -2103,13 +2488,24 @@ export default function App() {
 
   const handleEnterWorkspace = (options?: {
     mode?: WorkspaceMode;
+    appType?: PromptAppType;
     initialPrompt?: string;
     selectedModel?: string;
     openCall?: boolean;
     openSettings?: boolean;
   }) => {
-    const targetMode: WorkspaceMode = "task";
+    const targetMode: WorkspaceMode = options?.initialPrompt?.trim()
+      ? classifyPromptIntent(options.initialPrompt.trim(), {
+          hasExistingProject: false,
+          phaseAction: "start",
+        })
+      : options?.mode === "chat"
+        ? "chat"
+        : "task";
     setDraftMode(targetMode);
+    if (options?.appType) {
+      setDraftAppType(options.appType);
+    }
     if (options?.selectedModel) {
       setPreferences((prev) => ({
         ...prev,
@@ -2122,6 +2518,7 @@ export default function App() {
       setPendingLandingSend({
         prompt: options.initialPrompt.trim(),
         mode: targetMode,
+        appType: options.appType ?? draftAppType,
       });
     }
     setShowLanding(false);
@@ -2135,9 +2532,9 @@ export default function App() {
 
   useEffect(() => {
     if (showLanding || !pendingLandingSend || activeId !== null) return;
-    const { prompt, mode } = pendingLandingSend;
+    const { prompt, mode, appType } = pendingLandingSend;
     setPendingLandingSend(null);
-    void sendMessage(prompt, undefined, mode);
+    void sendMessage(prompt, undefined, mode, appType);
   }, [showLanding, pendingLandingSend, activeId]);
 
   const isDesktopViewport =
@@ -2145,18 +2542,127 @@ export default function App() {
     window.innerWidth >= 1024 &&
     window.matchMedia("(pointer: fine)").matches;
 
+  useEffect(() => {
+    const handlePopState = () => {
+      setCurrentPath(normalizePathname(window.location.pathname));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const navigateTo = useCallback((path: string) => {
+    const normalized = normalizePathname(path);
+    if (typeof window !== "undefined" && normalizePathname(window.location.pathname) !== normalized) {
+      window.history.pushState({}, "", normalized);
+    }
+    setCurrentPath(normalized);
+    if (normalized === "/") {
+      setShowAuth(false);
+      setShowLanding(true);
+    }
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (currentPath === "/terms-of-service") {
+      document.title = "Terms of Service — Clint AI";
+    } else if (currentPath === "/privacy-policy") {
+      document.title = "Privacy Policy — Clint AI";
+    } else if (currentPath === "/blog") {
+      document.title = "Blog — Clint AI";
+    } else if (currentPath.startsWith("/blog/")) {
+      document.title = "Blog — Clint AI";
+    } else {
+      document.title = "Clint AI";
+    }
+  }, [currentPath]);
+
+  if (currentPath === "/terms-of-service") {
+    return (
+      <TermsOfServicePage
+        theme={preferences.theme}
+        activePath={currentPath}
+        onNavigate={navigateTo}
+      />
+    );
+  }
+
+  if (currentPath === "/privacy-policy") {
+    return (
+      <PrivacyPolicyPage
+        theme={preferences.theme}
+        activePath={currentPath}
+        onNavigate={navigateTo}
+      />
+    );
+  }
+
+  if (currentPath === "/blog") {
+    return (
+      <BlogIndexPage
+        theme={preferences.theme}
+        activePath={currentPath}
+        onNavigate={navigateTo}
+      />
+    );
+  }
+
+  if (currentPath.startsWith("/blog/")) {
+    const rawSlug = currentPath.slice("/blog/".length);
+    let decodedSlug = rawSlug;
+    try {
+      decodedSlug = decodeURIComponent(rawSlug);
+    } catch {
+      decodedSlug = rawSlug;
+    }
+    return (
+      <BlogDetailPage
+        theme={preferences.theme}
+        activePath={currentPath}
+        onNavigate={navigateTo}
+        slug={decodedSlug}
+      />
+    );
+  }
+
+  if (showAuth) {
+    return (
+      <AuthPage
+        theme={preferences.theme}
+        onBack={() => setShowAuth(false)}
+        onAuthenticated={(user) => {
+          setAuthUser(user);
+          setShowAuth(false);
+          setShowLanding(false);
+        }}
+      />
+    );
+  }
+
   if (showLanding && !isSettingsOpen && !isCallOpen) {
     return (
       <div className="app-viewport-shell bg-[var(--claude-bg)]">
         <LandingPage
           savedConversationsCount={conversations.length}
           theme={preferences.theme}
+          appType={activeAppType}
+          onChangeAppType={handleChangeAppType}
+          selectedModel={preferences.selectedModel}
+          onSelectModel={(modelId) =>
+            setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
+          }
           onToggleTheme={() =>
             setPreferences((prev) => ({
               ...prev,
               theme: prev.theme === "dark" ? "light" : "dark",
             }))
           }
+          onOpenAuth={() => setShowAuth(true)}
+          authUserEmail={authUser?.email ?? null}
+          onNavigate={navigateTo}
           onEnterWorkspace={handleEnterWorkspace}
         />
       </div>
@@ -2176,11 +2682,14 @@ export default function App() {
     return isCurrentGenerating ? "analyzing" : "idle";
   })();
   const idePreviewMeta = findKnownProjectMeta(ideTaskId);
-  const idePreviewUrlHint = resolveProjectLiveUrl({
-    projectSlug: idePreviewMeta.projectSlug,
-    projectUrl: idePreviewMeta.projectUrl,
-    previewPath: idePreviewMeta.previewPath,
-  });
+  const idePreviewUrlHint =
+    activeAppType === "Mobile App"
+      ? undefined
+      : resolveProjectLiveUrl({
+          projectSlug: idePreviewMeta.projectSlug,
+          projectUrl: idePreviewMeta.projectUrl,
+          previewPath: idePreviewMeta.previewPath,
+        });
 
   return (
     <div
@@ -2218,7 +2727,7 @@ export default function App() {
       <div className="flex-1 flex min-w-0 max-w-full h-full relative overflow-hidden">
         <main
           className={`flex flex-col min-w-0 max-w-full min-h-0 h-full relative overflow-hidden ${
-            isIdeOpen && !activeArtifact
+            isIdeOpen && hasIdeProject && !activeArtifact
               ? "flex-1 lg:flex-none lg:w-[44%] xl:w-[43%] shrink-0"
               : "flex-1"
           }`}
@@ -2246,23 +2755,25 @@ export default function App() {
                   Tutup Artefak
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setIsIdeOpen((v) => !v)}
-                className={`hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-full border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                  isIdeOpen
-                    ? "bg-[var(--claude-accent)]/12 border-[var(--claude-accent)]/35 text-[var(--claude-accent)]"
-                    : "bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
-                }`}
-                title={isIdeOpen ? "Sembunyikan Agent IDE" : "Buka Agent IDE"}
-              >
-                {isIdeOpen ? (
-                  <Code2 className="w-3.5 h-3.5" />
-                ) : (
-                  <PanelRightOpen className="w-3.5 h-3.5" />
-                )}
-                <span>Agent IDE</span>
-              </button>
+              {hasIdeProject && (
+                <button
+                  type="button"
+                  onClick={() => setIsIdeOpen((v) => !v)}
+                  className={`hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-full border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
+                    isIdeOpen
+                      ? "bg-[var(--claude-accent)]/12 border-[var(--claude-accent)]/35 text-[var(--claude-accent)]"
+                      : "bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
+                  }`}
+                  title={isIdeOpen ? "Sembunyikan Agent IDE" : "Buka Agent IDE"}
+                >
+                  {isIdeOpen ? (
+                    <Code2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                  )}
+                  <span>Agent IDE</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleOpenCall}
@@ -2292,8 +2803,12 @@ export default function App() {
                 <Composer
                   mode={activeMode}
                   onChangeMode={handleChangeMode}
+                  appType={activeAppType}
+                  onChangeAppType={handleChangeAppType}
                   showModeTabs
                   installedSkills={installedSkills}
+                  connectedPlugins={mcpPlugins}
+                  onOpenPlugins={() => setIsPluginModalOpen(true)}
                   value={composerValue}
                   onChange={setComposerValue}
                   attachments={attachments}
@@ -2309,11 +2824,19 @@ export default function App() {
                     setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
                   }
                   onSend={(overrideText) =>
-                    sendMessage(overrideText, overrideText !== undefined ? [] : undefined)
+                    sendMessage(
+                      overrideText,
+                      overrideText !== undefined ? [] : undefined,
+                      activeMode,
+                      activeAppType
+                    )
                   }
                   onStop={handleStop}
                   isGenerating={isCurrentGenerating}
                   autoFocus={isDesktopViewport}
+                  contextUsage={contextUsage}
+                  isContextLimited={isContextLimited}
+                  onContextResetCheck={checkAndResetContextUsage}
                 />
 
                 <div className="empty-starter-prompts flex flex-wrap items-center justify-center gap-2 w-full max-w-full mt-4">
@@ -2321,7 +2844,9 @@ export default function App() {
                     <button
                       key={item.label}
                       type="button"
-                      onClick={() => sendMessage(item.prompt, undefined, activeMode)}
+                      onClick={() =>
+                        sendMessage(item.prompt, undefined, activeMode, activeAppType)
+                      }
                       className="inline-flex items-center gap-2 max-w-full px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border border-[var(--claude-border)] text-[12.5px] sm:text-[13px] font-medium text-[var(--claude-text)]/90 hover:text-[var(--claude-text)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
                     >
                       <FontAwesomeIcon
@@ -2344,6 +2869,7 @@ export default function App() {
                 <MessageList
                   messages={activeConversation.messages}
                   readingFont={preferences.readingFont}
+                  appType={activeAppType}
                   onRegenerate={handleRegenerate}
                   onContinueTask={handleContinueTask}
                   onEditUserMessage={handleEditUserMessage}
@@ -2360,8 +2886,12 @@ export default function App() {
                   <Composer
                     mode={activeMode}
                     onChangeMode={handleChangeMode}
+                    appType={activeAppType}
+                    onChangeAppType={handleChangeAppType}
                     showModeTabs={false}
                     installedSkills={installedSkills}
+                    connectedPlugins={mcpPlugins}
+                    onOpenPlugins={() => setIsPluginModalOpen(true)}
                     value={composerValue}
                     onChange={setComposerValue}
                     attachments={attachments}
@@ -2377,11 +2907,19 @@ export default function App() {
                       setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
                     }
                     onSend={(overrideText) =>
-                      sendMessage(overrideText, overrideText !== undefined ? [] : undefined)
+                      sendMessage(
+                        overrideText,
+                        overrideText !== undefined ? [] : undefined,
+                        activeMode,
+                        activeAppType
+                      )
                     }
                     onStop={handleStop}
                     isGenerating={isCurrentGenerating}
                     placeholder="Mode Kerja"
+                    contextUsage={contextUsage}
+                    isContextLimited={isContextLimited}
+                    onContextResetCheck={checkAndResetContextUsage}
                   />
                   <p className="composer-disclaimer text-center text-[10.5px] sm:text-[11px] leading-snug text-[var(--claude-text-muted)] mt-2 px-1 w-full max-w-full break-words text-balance">
                     Clint AI dapat membuat kesalahan. Periksa kembali informasi dan hasil verifikasi penting.
@@ -2408,20 +2946,28 @@ export default function App() {
             onClose={() => setActiveArtifact(null)}
           />
         ) : (
-          isIdeOpen && (
-            <div className="hidden lg:flex flex-1 min-w-0 h-full">
-              <AgentIdePanel
-                taskId={ideTaskId}
-                theme={preferences.theme}
-                selectedModel={preferences.selectedModel}
-                workflowPhase={latestIdePhase}
-                syncSignal={ideSyncSignal}
-                previewUrlHint={idePreviewUrlHint || undefined}
-                requestedFileOpen={ideFileOpenRequest}
-                requestedPreviewOpen={idePreviewOpenRequest}
-                onClose={() => setIsIdeOpen(false)}
+          isIdeOpen &&
+          hasIdeProject && (
+            <>
+              <div
+                className="lg:hidden absolute inset-0 z-30 bg-black/40 backdrop-blur-[1px]"
+                onClick={() => setIsIdeOpen(false)}
+                aria-hidden="true"
               />
-            </div>
+              <div className="absolute inset-y-0 right-0 z-40 w-[92vw] sm:w-[82vw] max-w-[740px] flex min-w-0 h-full shadow-2xl lg:static lg:inset-auto lg:z-auto lg:w-auto lg:max-w-none lg:flex-1 lg:shadow-none">
+                <AgentIdePanel
+                  taskId={ideTaskId}
+                  theme={preferences.theme}
+                  selectedModel={preferences.selectedModel}
+                  appType={activeAppType}
+                  workflowPhase={latestIdePhase}
+                  syncSignal={ideSyncSignal}
+                  previewUrlHint={idePreviewUrlHint || undefined}
+                  requestedFileOpen={ideFileOpenRequest}
+                  requestedPreviewOpen={idePreviewOpenRequest}
+                />
+              </div>
+            </>
           )
         )}
       </div>
@@ -2498,6 +3044,109 @@ export default function App() {
           onClose={handleCallClose}
         />
       )}
+
+      <PluginMarketplaceModal
+        isOpen={isPluginModalOpen}
+        onClose={() => setIsPluginModalOpen(false)}
+        plugins={mcpPlugins}
+        isLoading={isPluginsLoading}
+        actionPluginId={pluginActionId}
+        errorMessage={pluginModalError}
+        onClearError={() => setPluginModalError(null)}
+        onConnectGoogleWorkspace={handleConnectGoogleWorkspace}
+        onDisconnectGoogleWorkspace={handleDisconnectGoogleWorkspace}
+        onConnectThirdPartyOAuth={handleConnectThirdPartyOAuth}
+        onDisconnectPlugin={handleDisconnectPlugin}
+        onInsertMention={handleInsertPluginMention}
+      />
+
+      <McpConfirmationModal
+        confirmation={pendingMcpConfirmation?.confirmation || null}
+        isSubmitting={isConfirmingMcpAction}
+        onReject={() => {
+          const pending = pendingMcpConfirmation;
+          setPendingMcpConfirmation(null);
+          if (pending) {
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === pending.convId
+                  ? {
+                      ...c,
+                      updatedAt: Date.now(),
+                      messages: [
+                        ...c.messages,
+                        {
+                          id: `msg-${Date.now().toString(36)}`,
+                          role: "assistant",
+                          content: `Aksi **${pending.confirmation.title}** (${pending.confirmation.pluginName}) dibatalkan oleh pengguna.`,
+                          createdAt: Date.now(),
+                        },
+                      ],
+                    }
+                  : c
+              )
+            );
+          }
+        }}
+        onApprove={async () => {
+          const pending = pendingMcpConfirmation;
+          if (!pending || isConfirmingMcpAction) return;
+          setIsConfirmingMcpAction(true);
+          try {
+            const googleToken = getGoogleWorkspaceToken();
+            const res = await apiFetch("/api/mcp/execute-confirmed", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(googleToken ? { "X-Google-Access-Token": googleToken } : {}),
+              },
+              body: JSON.stringify({
+                pluginId: pending.confirmation.pluginId,
+                toolName: pending.confirmation.toolName,
+                args: pending.confirmation.args,
+                confirmed: true,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              result?: unknown;
+              error?: string;
+            };
+            const summaryText = res.ok && data.ok
+              ? `Aksi **${pending.confirmation.title}** pada **${pending.confirmation.pluginName}** berhasil dijalankan.\n\n\`\`\`json\n${JSON.stringify(
+                  data.result ?? {},
+                  null,
+                  2
+                ).slice(0, 1500)}\n\`\`\``
+              : `Gagal menjalankan **${pending.confirmation.title}**: ${
+                  data.error || "Permintaan ditolak penyedia layanan."
+                }`;
+            setPendingMcpConfirmation(null);
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === pending.convId
+                  ? {
+                      ...c,
+                      updatedAt: Date.now(),
+                      messages: [
+                        ...c.messages,
+                        {
+                          id: `msg-${Date.now().toString(36)}`,
+                          role: "assistant",
+                          content: summaryText,
+                          createdAt: Date.now(),
+                          isError: !(res.ok && data.ok),
+                        },
+                      ],
+                    }
+                  : c
+              )
+            );
+          } finally {
+            setIsConfirmingMcpAction(false);
+          }
+        }}
+      />
     </div>
   );
 }
