@@ -61,7 +61,9 @@ import { PluginMarketplaceModal } from "./components/PluginMarketplaceModal";
 import { McpConfirmationModal } from "./components/McpConfirmationModal";
 import {
   apiFetch,
+  consumeRedirectAuthResult,
   subscribeAuthState,
+  syncAuthenticatedProfile,
   type AuthUserSummary,
 } from "./lib/firebaseAuth";
 import {
@@ -520,6 +522,7 @@ export default function App() {
   const [isCallOpen, setIsCallOpen] = useState(false);
   const [showLanding, setShowLanding] = useState(true);
   const [showAuth, setShowAuth] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [currentPath, setCurrentPath] = useState<string>(() =>
     typeof window !== "undefined" ? normalizePathname(window.location.pathname) : "/"
   );
@@ -544,6 +547,8 @@ export default function App() {
 
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
+  const showAuthRef = useRef<boolean>(showAuth);
+  showAuthRef.current = showAuth;
 
   const activeConversation =
     conversations.find((c) => c.id === activeId) || null;
@@ -692,8 +697,31 @@ export default function App() {
   }, [checkAndResetContextUsage]);
 
   useEffect(() => {
-    return subscribeAuthState((user) => {
+    let active = true;
+    void consumeRedirectAuthResult().then((redirectRes) => {
+      if (!active) return;
+      if (redirectRes.user) {
+        setAuthUser(redirectRes.user);
+        setAuthError(null);
+        setShowAuth(false);
+        setShowLanding(false);
+        void syncAuthenticatedProfile().catch(() => undefined);
+      } else if (redirectRes.error && redirectRes.hadPendingRedirect) {
+        setAuthError(redirectRes.error);
+        setShowAuth(true);
+      }
+    });
+
+    const unsub = subscribeAuthState((user) => {
+      if (!active) return;
       setAuthUser(user);
+      if (user) {
+        setAuthError(null);
+        if (showAuthRef.current) {
+          setShowLanding(false);
+        }
+        setShowAuth(false);
+      }
       if (user?.displayName) {
         setPreferences((prev) =>
           prev.userName === "Pengguna" || !prev.userName
@@ -702,6 +730,11 @@ export default function App() {
         );
       }
     });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -2813,8 +2846,13 @@ export default function App() {
     return (
       <AuthPage
         theme={preferences.theme}
-        onBack={() => setShowAuth(false)}
+        initialError={authError}
+        onBack={() => {
+          setAuthError(null);
+          setShowAuth(false);
+        }}
         onAuthenticated={(user) => {
+          setAuthError(null);
           setAuthUser(user);
           setShowAuth(false);
           setShowLanding(false);

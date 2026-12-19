@@ -9612,6 +9612,104 @@ async function startServer() {
     res.status(404).type("text/plain; charset=utf-8").send("Sitemap tidak ditemukan.");
   });
 
+  // Reverse-proxy Firebase Auth handler & SDK helpers so custom authDomain (clintai.biz.id)
+  // serves the real Google/Firebase OAuth handler instead of falling through to the SPA landing page.
+  const firebaseAuthUpstreamOrigin = `https://${
+    (process.env.FIREBASE_PROJECT_ID || "clint-92812").trim()
+  }.firebaseapp.com`;
+  app.all(["/__/auth", "/__/auth/*", "/__/firebase", "/__/firebase/*"], async (req, res) => {
+    try {
+      const targetUrl = new URL(req.originalUrl || req.url, firebaseAuthUpstreamOrigin);
+      const fwdHeaders = new Headers();
+      for (const h of [
+        "accept",
+        "accept-language",
+        "content-type",
+        "cookie",
+        "user-agent",
+        "referer",
+      ]) {
+        const val = req.headers[h];
+        if (typeof val === "string" && val.trim()) {
+          fwdHeaders.set(h, val);
+        }
+      }
+      const method = (req.method || "GET").toUpperCase();
+      let bodyInit: BodyInit | undefined;
+      if (method !== "GET" && method !== "HEAD") {
+        if (req.body !== undefined) {
+          if (typeof req.body === "string" || Buffer.isBuffer(req.body)) {
+            bodyInit = req.body as unknown as BodyInit;
+          } else if (typeof req.body === "object") {
+            bodyInit = JSON.stringify(req.body);
+            if (!fwdHeaders.has("content-type")) {
+              fwdHeaders.set("content-type", "application/json");
+            }
+          }
+        } else {
+          const rawChunks: Buffer[] = [];
+          for await (const chunk of req) {
+            rawChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          if (rawChunks.length > 0) {
+            bodyInit = Buffer.concat(rawChunks) as unknown as BodyInit;
+          }
+        }
+      }
+
+      const upstreamRes = await fetch(targetUrl.toString(), {
+        method,
+        headers: fwdHeaders,
+        body: bodyInit,
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      res.status(upstreamRes.status);
+      const skipHeaders = new Set([
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "content-encoding",
+        "content-length",
+        "set-cookie",
+        "x-frame-options",
+        "content-security-policy",
+        "cross-origin-opener-policy",
+        "cross-origin-resource-policy",
+      ]);
+      upstreamRes.headers.forEach((value, key) => {
+        if (!skipHeaders.has(key.toLowerCase())) {
+          res.setHeader(key, value);
+        }
+      });
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+
+      const setCookies =
+        typeof (upstreamRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie ===
+        "function"
+          ? (upstreamRes.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+          : [];
+      if (setCookies.length > 0) {
+        res.setHeader("Set-Cookie", setCookies);
+      }
+
+      const buf = Buffer.from(await upstreamRes.arrayBuffer());
+      res.send(buf);
+    } catch (err) {
+      console.error("Firebase auth proxy error:", err instanceof Error ? err.message : err);
+      if (!res.headersSent) {
+        res.status(502).type("text/plain; charset=utf-8").send("Gagal menghubungi layanan autentikasi.");
+      }
+    }
+  });
+
   // Return genuine HTTP 404 for dotfiles, source maps, and scanner probe paths
   app.use((req, res, next) => {
     if (isSuspiciousStaticProbe(req.path)) {

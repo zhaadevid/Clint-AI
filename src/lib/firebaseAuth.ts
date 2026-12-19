@@ -2,12 +2,16 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import { getAnalytics, isSupported as isAnalyticsSupported, type Analytics } from "firebase/analytics";
 import {
   GoogleAuthProvider,
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type Auth,
@@ -24,14 +28,36 @@ export interface AuthUserSummary {
   providerId: string;
 }
 
+const REDIRECT_PENDING_KEY = "clint_auth_redirect_pending_v1";
+
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedAnalytics: Analytics | null = null;
 let analyticsInitStarted = false;
+let persistenceInitStarted = false;
+
+function resolveEffectiveFirebaseConfig() {
+  if (typeof window === "undefined") {
+    return firebaseConfig;
+  }
+  const host = window.location.hostname.toLowerCase();
+  const isCustomProdHost = host === "clintai.biz.id" || host === "www.clintai.biz.id";
+  // Use custom authDomain only on clintai.biz.id (where /__/auth/* is same-origin proxied);
+  // on preview/dev hosts (run.app, onrender.com, localhost) use firebaseapp.com so OAuth handler always resolves.
+  const effectiveAuthDomain = isCustomProdHost
+    ? firebaseConfig.authDomain
+    : `${firebaseConfig.projectId}.firebaseapp.com`;
+
+  return {
+    ...firebaseConfig,
+    authDomain: effectiveAuthDomain,
+  };
+}
 
 function ensureFirebaseApp(): FirebaseApp {
   if (!cachedApp) {
-    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    cachedApp =
+      getApps().length > 0 ? getApp() : initializeApp(resolveEffectiveFirebaseConfig());
   }
   if (!analyticsInitStarted && typeof window !== "undefined") {
     analyticsInitStarted = true;
@@ -52,6 +78,10 @@ function getFirebaseAuth(): Auth {
   const app = ensureFirebaseApp();
   if (!cachedAuth) {
     cachedAuth = getAuth(app);
+    if (!persistenceInitStarted && typeof window !== "undefined") {
+      persistenceInitStarted = true;
+      void setPersistence(cachedAuth, browserLocalPersistence).catch(() => undefined);
+    }
   }
   return cachedAuth;
 }
@@ -86,11 +116,17 @@ export function mapFirebaseAuthError(err: unknown): string {
     case "auth/weak-password":
       return "Kata sandi minimal 8 karakter dengan kombinasi huruf dan angka.";
     case "auth/operation-not-allowed":
-      return "Metode masuk Email/Kata Sandi belum diaktifkan di Firebase Console. Gunakan Masuk dengan Google atau aktifkan Email/Password di Authentication > Sign-in method.";
+      return "Metode masuk ini belum diaktifkan di Firebase Console.";
+    case "auth/unauthorized-domain":
+      return "Domain saat ini belum didaftarkan di Authorized Domains Firebase Console. Tambahkan domain ini atau masuk lewat clintai.biz.id.";
+    case "auth/account-exists-with-different-credential":
+      return "Email ini sudah terdaftar dengan metode masuk berbeda.";
     case "auth/popup-closed-by-user":
       return "Jendela masuk Google ditutup sebelum selesai.";
+    case "auth/cancelled-popup-request":
+      return "Permintaan pop-up sebelumnya dibatalkan. Silakan klik Masuk dengan Google lagi.";
     case "auth/popup-blocked":
-      return "Pop-up diblokir oleh peramban. Izinkan pop-up untuk melanjutkan.";
+      return "Pop-up diblokir peramban. Mengalihkan ke halaman masuk Google...";
     case "auth/too-many-requests":
       return "Terlalu banyak percobaan. Tunggu beberapa saat lalu coba lagi.";
     case "auth/network-request-failed":
@@ -99,6 +135,48 @@ export function mapFirebaseAuthError(err: unknown): string {
       return err instanceof Error && err.message
         ? err.message
         : "Gagal memproses autentikasi.";
+  }
+}
+
+export function hasPendingRedirectLogin(): boolean {
+  try {
+    return typeof sessionStorage !== "undefined" && sessionStorage.getItem(REDIRECT_PENDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingRedirectLogin(): void {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export async function consumeRedirectAuthResult(): Promise<{
+  user: AuthUserSummary | null;
+  hadPendingRedirect: boolean;
+  error?: string;
+}> {
+  const hadPendingRedirect = hasPendingRedirectLogin();
+  try {
+    const auth = getFirebaseAuth();
+    const res = await getRedirectResult(auth);
+    clearPendingRedirectLogin();
+    if (res?.user) {
+      return { user: toSummary(res.user), hadPendingRedirect: true };
+    }
+    return { user: null, hadPendingRedirect };
+  } catch (err) {
+    clearPendingRedirectLogin();
+    return {
+      user: null,
+      hadPendingRedirect,
+      error: mapFirebaseAuthError(err),
+    };
   }
 }
 
@@ -127,12 +205,39 @@ export async function getCurrentIdToken(forceRefresh = false): Promise<string | 
   }
 }
 
-export async function signInWithGoogle(): Promise<AuthUserSummary> {
+export async function signInWithGoogle(): Promise<
+  { status: "signed_in"; user: AuthUserSummary } | { status: "redirecting" }
+> {
   const auth = getFirebaseAuth();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
-  const cred = await signInWithPopup(auth, provider);
-  return toSummary(cred.user);
+
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    clearPendingRedirectLogin();
+    return { status: "signed_in", user: toSummary(cred.user) };
+  } catch (err) {
+    const code =
+      err && typeof err === "object" && "code" in err
+        ? String((err as { code?: unknown }).code || "")
+        : "";
+    // Fallback to redirect flow only when browser strictly blocks popups and we are top-level
+    const isTopWindow = typeof window !== "undefined" && window.self === window.top;
+    if (
+      isTopWindow &&
+      (code === "auth/popup-blocked" ||
+        code === "auth/operation-not-supported-in-this-environment")
+    ) {
+      try {
+        sessionStorage.setItem(REDIRECT_PENDING_KEY, "1");
+      } catch {
+        // Ignore storage quota failure
+      }
+      await signInWithRedirect(auth, provider);
+      return { status: "redirecting" };
+    }
+    throw err;
+  }
 }
 
 export async function signInWithEmail(
@@ -168,6 +273,7 @@ export async function sendResetPasswordEmail(email: string): Promise<void> {
 }
 
 export async function signOutUser(): Promise<void> {
+  clearPendingRedirectLogin();
   const auth = getFirebaseAuth();
   await signOut(auth);
 }

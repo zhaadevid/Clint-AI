@@ -37,6 +37,7 @@ const GoogleIcon = (props: React.SVGProps<SVGSVGElement>) => (
 export interface AuthPageProps {
   theme?: "light" | "dark";
   initialMode?: "login" | "signup";
+  initialError?: string | null;
   onBack?: () => void;
   onAuthenticated: (user: AuthUserSummary) => void;
 }
@@ -44,6 +45,7 @@ export interface AuthPageProps {
 export const AuthPage: React.FC<AuthPageProps> = ({
   theme = "light",
   initialMode = "login",
+  initialError = null,
   onBack,
   onAuthenticated,
 }) => {
@@ -56,7 +58,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const containerVariants: Variants = {
@@ -90,8 +92,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setStatusMsg(null);
     setGoogleLoading(true);
     try {
-      const user = await signInWithGoogle();
-      await finishAuth(user);
+      const result = await signInWithGoogle();
+      if (result.status === "redirecting") {
+        setStatusMsg("Mengalihkan ke halaman masuk Google...");
+        return;
+      }
+      await finishAuth(result.user);
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err));
     } finally {

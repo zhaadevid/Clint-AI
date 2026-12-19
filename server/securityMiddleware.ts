@@ -51,6 +51,21 @@ function isHttpsRequest(req: Request): boolean {
  * applying strict frame-ancestors + X-Frame-Options on clintai.biz.id.
  */
 export function applySecurityHeaders(req: Request, res: Response, next: NextFunction): void {
+  const reqPath = req.path || "/";
+  const isFirebaseAuthPath =
+    reqPath === "/__/auth" ||
+    reqPath.startsWith("/__/auth/") ||
+    reqPath === "/__/firebase" ||
+    reqPath.startsWith("/__/firebase/");
+
+  if (isFirebaseAuthPath) {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+    return;
+  }
+
   const host = getHostnameFromReq(req);
   const prodMain = isProductionMainHost(host);
 
@@ -71,7 +86,6 @@ export function applySecurityHeaders(req: Request, res: Response, next: NextFunc
   }
 
   // Avoid blocking embedded project previews (/p/<slug>/) or API responses with page CSP
-  const reqPath = req.path || "/";
   const isApi = reqPath.startsWith("/api/") || reqPath === "/api";
   const isProjectPreview = reqPath.startsWith("/p/") || reqPath === "/p";
 
@@ -88,13 +102,13 @@ export function applySecurityHeaders(req: Request, res: Response, next: NextFunc
       "default-src 'self'",
       "base-uri 'self'",
       "object-src 'none'",
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.googletagmanager.com https://cdnjs.cloudflare.com",
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://accounts.google.com https://www.googletagmanager.com https://cdnjs.cloudflare.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' data: https://fonts.gstatic.com",
       "img-src 'self' data: blob: https:",
       "media-src 'self' data: blob: https:",
       "connect-src 'self' https: wss:",
-      "frame-src 'self' blob: https://clint-92812.firebaseapp.com https://accounts.google.com https://clintai.biz.id https://*.codesandbox.io",
+      "frame-src 'self' blob: https://clint-92812.firebaseapp.com https://*.firebaseapp.com https://accounts.google.com https://clintai.biz.id https://*.codesandbox.io",
       `frame-ancestors ${frameAncestors}`,
       "upgrade-insecure-requests",
     ];

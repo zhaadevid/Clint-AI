@@ -3,8 +3,6 @@ import {
   AnimatePresence,
   motion,
   useReducedMotion,
-  useScroll,
-  useTransform,
 } from "motion/react";
 import {
   Bot,
@@ -137,38 +135,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   };
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const capabilitiesRef = useRef<HTMLElement>(null);
-  const workflowsRef = useRef<HTMLElement>(null);
   const reduceMotion = useReducedMotion() ?? false;
-
-  const { scrollY } = useScroll({
-    container: scrollContainerRef,
-  });
-
-  const { scrollYProgress: capabilitiesProgress } = useScroll({
-    container: scrollContainerRef,
-    target: capabilitiesRef,
-    offset: ["start end", "end start"],
-  });
-
-  const { scrollYProgress: workflowsProgress } = useScroll({
-    container: scrollContainerRef,
-    target: workflowsRef,
-    offset: ["start end", "end start"],
-  });
-
-  // Layered Hero Parallax
-  const heroCloudsY = useTransform(scrollY, [0, 760], [0, 118]);
-  const heroCloudsScale = useTransform(scrollY, [0, 760], [1, 1.08]);
-  const heroCopyY = useTransform(scrollY, [0, 560], [0, -44]);
-  const heroCopyOpacity = useTransform(scrollY, [0, 460], [1, 0.28]);
-  const heroPromptY = useTransform(scrollY, [0, 620], [0, -22]);
-
-  // Mid & Lower Section Parallax
-  const capHeaderY = useTransform(capabilitiesProgress, [0, 1], [34, -26]);
-  const capGridY = useTransform(capabilitiesProgress, [0, 1], [52, -30]);
-  const wfHeaderY = useTransform(workflowsProgress, [0, 1], [30, -22]);
-  const wfLedgerY = useTransform(workflowsProgress, [0, 1], [46, -24]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -234,10 +201,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       }`}
     >
       <header
-        className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${
+        className={`sticky top-0 z-30 border-b transition-colors ${
           isDark
-            ? "border-[#2D2C29] bg-[#151515]/88 text-[#ECEAE4]"
-            : "border-[#E4E1D8] bg-[#FAF9F5]/88 text-[#1F1E1C]"
+            ? "border-[#2D2C29] bg-[#151515]/96 text-[#ECEAE4]"
+            : "border-[#E4E1D8] bg-[#FAF9F5]/96 text-[#1F1E1C]"
         }`}
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
@@ -390,19 +357,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </header>
 
       <main className="relative">
-        {/* Hero Section: Vanta.js CLOUDS background with layered parallax and smooth bottom blur transition */}
+        {/* Hero Section: Vanta.js CLOUDS background with smooth bottom fade transition */}
         <section className="relative w-full overflow-hidden">
-          {/* Parallax Vanta CLOUDS Background */}
-          <motion.div
-            style={
-              reduceMotion
-                ? undefined
-                : { y: heroCloudsY, scale: heroCloudsScale }
-            }
-            className="pointer-events-none absolute -inset-x-6 -top-12 -bottom-16 origin-center will-change-transform"
-          >
+          <div className="pointer-events-none absolute inset-0">
             <VantaCloudsBackground isDark={isDark} />
-          </motion.div>
+          </div>
 
           {/* Clean, neutral contrast veil keeping text crisp over moving Vanta clouds */}
           <div
@@ -415,18 +374,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             }}
           />
 
-          {/* Foreground Hero Content with independent parallax layers */}
+          {/* Foreground Hero Content */}
           <div className="relative z-20 mx-auto max-w-5xl px-4 pt-12 pb-24 sm:px-6 sm:pt-20 sm:pb-32">
             <motion.div
-              style={
-                reduceMotion
-                  ? undefined
-                  : { y: heroCopyY, opacity: heroCopyOpacity }
-              }
-              initial={reduceMotion ? false : { opacity: 0, y: 18 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
-              className="mx-auto max-w-3xl text-center will-change-transform"
+              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+              className="mx-auto max-w-3xl text-center"
             >
               <p
                 className={`mb-5 font-mono text-[11px] uppercase tracking-[0.22em] ${
@@ -475,11 +429,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </motion.div>
 
             <motion.div
-              style={reduceMotion ? undefined : { y: heroPromptY }}
-              initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.72, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-              className="mx-auto mt-12 max-w-2xl sm:mt-16 will-change-transform"
+              transition={{ duration: 0.45, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+              className="mx-auto mt-12 max-w-2xl sm:mt-16"
             >
               <PromptAgentTextarea
                 value={promptValue}
@@ -494,36 +447,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </motion.div>
           </div>
 
-          {/* Smooth bottom-edge blur & fade transition matching page surface */}
+          {/* Smooth gradient bottom fade matching page surface without compositor blur overhead */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32 sm:h-44"
-          >
-            <div
-              className="absolute inset-0 backdrop-blur-xl"
-              style={{
-                WebkitBackdropFilter: "blur(20px)",
-                backdropFilter: "blur(20px)",
-                WebkitMaskImage:
-                  "linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 45%, rgba(0,0,0,0.92) 78%, black 100%)",
-                maskImage:
-                  "linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 45%, rgba(0,0,0,0.92) 78%, black 100%)",
-              }}
-            />
-            <div
-              className="absolute inset-0"
-              style={{
-                background: isDark
-                  ? "linear-gradient(to bottom, rgba(21,21,21,0) 0%, rgba(21,21,21,0.52) 55%, #151515 100%)"
-                  : "linear-gradient(to bottom, rgba(250,249,245,0) 0%, rgba(250,249,245,0.52) 55%, #FAF9F5 100%)",
-              }}
-            />
-          </div>
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-28 sm:h-36"
+            style={{
+              background: isDark
+                ? "linear-gradient(to bottom, rgba(21,21,21,0) 0%, rgba(21,21,21,0.58) 52%, #151515 100%)"
+                : "linear-gradient(to bottom, rgba(250,249,245,0) 0%, rgba(250,249,245,0.58) 52%, #FAF9F5 100%)",
+            }}
+          />
         </section>
 
-        {/* Non-classic interactive workbench section with parallax depth */}
+        {/* Non-classic interactive workbench section */}
         <section
-          ref={capabilitiesRef}
           id="landing-capabilities"
           className={`relative border-b py-16 sm:py-24 overflow-hidden ${
             isDark ? "border-[#2D2C29] bg-[#151515]" : "border-[#E4E1D8] bg-[#FAF9F5]"
@@ -531,12 +468,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         >
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <motion.div
-              style={reduceMotion ? undefined : { y: capHeaderY }}
-              initial={reduceMotion ? false : { opacity: 0, y: 22 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 14 }}
               whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.2 }}
-              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-              className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end will-change-transform"
+              viewport={{ once: true, amount: 0.15 }}
+              transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+              className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end"
             >
               <div className="max-w-2xl">
                 <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-[#C25A38] dark:text-[#D97757]">
@@ -567,12 +503,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </motion.div>
 
             <motion.div
-              style={reduceMotion ? undefined : { y: capGridY }}
-              initial={reduceMotion ? false : { opacity: 0, y: 26 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
               whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.12 }}
-              transition={{ duration: 0.6, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-              className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12 will-change-transform"
+              viewport={{ once: true, amount: 0.1 }}
+              transition={{ duration: 0.4, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
+              className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12"
             >
               {/* Left architectural index selector (5 cols) */}
               <div
@@ -751,19 +686,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* Architectural Ledger Section with staggered parallax & scroll choreography */}
+        {/* Architectural Ledger Section */}
         <section
-          ref={workflowsRef}
           id="landing-workflows"
           className="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24 overflow-hidden"
         >
           <motion.div
-            style={reduceMotion ? undefined : { y: wfHeaderY }}
-            initial={reduceMotion ? false : { opacity: 0, y: 20 }}
+            initial={reduceMotion ? false : { opacity: 0, y: 14 }}
             whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.2 }}
-            transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-            className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-end will-change-transform"
+            viewport={{ once: true, amount: 0.15 }}
+            transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+            className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-end"
           >
             <div className="lg:col-span-7">
               <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-[#C25A38] dark:text-[#D97757]">
@@ -789,12 +722,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           {/* Hairline-bordered architectural spec grid */}
           <motion.div
             id="landing-standards"
-            style={reduceMotion ? undefined : { y: wfLedgerY }}
-            initial={reduceMotion ? false : { opacity: 0, y: 24 }}
+            initial={reduceMotion ? false : { opacity: 0, y: 16 }}
             whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.12 }}
-            transition={{ duration: 0.6, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
-            className={`mt-10 grid grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-3 md:divide-x md:divide-y-0 will-change-transform ${
+            viewport={{ once: true, amount: 0.1 }}
+            transition={{ duration: 0.4, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
+            className={`mt-10 grid grid-cols-1 divide-y overflow-hidden rounded-2xl border md:grid-cols-3 md:divide-x md:divide-y-0 ${
               isDark
                 ? "divide-[#2D2C29] border-[#2D2C29] bg-[#1C1B19]"
                 : "divide-[#E4E1D8] border-[#E4E1D8] bg-[#FFFFFF]"
