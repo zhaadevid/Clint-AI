@@ -60,7 +60,7 @@ export function applySecurityHeaders(req: Request, res: Response, next: NextFunc
 
   if (isFirebaseAuthPath) {
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     next();
     return;
@@ -75,7 +75,7 @@ export function applySecurityHeaders(req: Request, res: Response, next: NextFunc
     "Permissions-Policy",
     "camera=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), microphone=(self)"
   );
-  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 
   if (isHttpsRequest(req) || prodMain) {

@@ -9688,7 +9688,7 @@ async function startServer() {
           res.setHeader(key, value);
         }
       });
-      res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+      res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
 
       const setCookies =

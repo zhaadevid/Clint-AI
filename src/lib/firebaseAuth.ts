@@ -118,7 +118,7 @@ export function mapFirebaseAuthError(err: unknown): string {
     case "auth/account-exists-with-different-credential":
       return "Email ini sudah terdaftar dengan metode masuk berbeda.";
     case "auth/popup-closed-by-user":
-      return "Jendela masuk Google ditutup sebelum selesai.";
+      return "Jendela masuk Google terputus sebelum selesai. Jika Anda tidak menutupnya, peramban atau mode pratinjau memutus koneksi jendela pop-up — buka langsung di tab browser utama atau masuk dengan Email & Kata Sandi.";
     case "auth/cancelled-popup-request":
       return "Permintaan pop-up sebelumnya dibatalkan. Silakan klik Masuk dengan Google lagi.";
     case "auth/popup-blocked":
@@ -165,7 +165,18 @@ export async function consumeRedirectAuthResult(): Promise<{
     if (res?.user) {
       return { user: toSummary(res.user), hadPendingRedirect: true };
     }
-    return { user: null, hadPendingRedirect };
+    if (hadPendingRedirect && auth.currentUser) {
+      return { user: toSummary(auth.currentUser), hadPendingRedirect: true };
+    }
+    if (hadPendingRedirect) {
+      return {
+        user: null,
+        hadPendingRedirect: true,
+        error:
+          "Sesi masuk Google tidak terbaca setelah pengalihan karena pembatasan cookie/storage peramban. Pastikan tidak memakai mode samaran, atau masuk dengan Email & Kata Sandi.",
+      };
+    }
+    return { user: null, hadPendingRedirect: false };
   } catch (err) {
     clearPendingRedirectLogin();
     return {
@@ -208,6 +219,7 @@ export async function signInWithGoogle(): Promise<
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
 
+  const startedAt = Date.now();
   try {
     const cred = await signInWithPopup(auth, provider);
     clearPendingRedirectLogin();
@@ -217,12 +229,16 @@ export async function signInWithGoogle(): Promise<
       err && typeof err === "object" && "code" in err
         ? String((err as { code?: unknown }).code || "")
         : "";
-    // Fallback to redirect flow only when browser strictly blocks popups and we are top-level
+    const elapsedMs = Date.now() - startedAt;
+    // Fallback to redirect flow on top-level windows when popups are blocked or
+    // immediately severed by mobile browser/COOP policies before user interaction.
     const isTopWindow = typeof window !== "undefined" && window.self === window.top;
+    const isImmediatePopupSever = code === "auth/popup-closed-by-user" && elapsedMs < 4000;
     if (
       isTopWindow &&
       (code === "auth/popup-blocked" ||
-        code === "auth/operation-not-supported-in-this-environment")
+        code === "auth/operation-not-supported-in-this-environment" ||
+        isImmediatePopupSever)
     ) {
       try {
         sessionStorage.setItem(REDIRECT_PENDING_KEY, "1");
