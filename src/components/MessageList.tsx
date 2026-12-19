@@ -1,4 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { Clock } from "lucide-react";
+import { formatLimitWaitMessage } from "../utils/contextLimit";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faCopy,
@@ -558,6 +560,53 @@ const ThinkingBubble: React.FC<ThinkingBubbleProps> = ({
   );
 };
 
+const LimitNoticeBubble: React.FC<{ resetAt: number }> = ({ resetAt }) => {
+  const [now, setNow] = useState(() => Date.now());
+  const [showComingSoon, setShowComingSoon] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [resetAt]);
+
+  const remainingMs = Math.max(0, resetAt - now);
+  const waitText = formatLimitWaitMessage(remainingMs);
+
+  return (
+    <div className="rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-surface)] p-4 text-[var(--claude-text)] shadow-sm">
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--claude-accent)]/12 text-[var(--claude-accent)]">
+          <Clock className="size-4" aria-hidden="true" />
+        </div>
+        <div className="min-w-0 flex-1 space-y-3">
+          <p className="text-[14px] leading-relaxed font-normal text-[var(--claude-text)]">
+            {waitText}
+          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowComingSoon(true)}
+              className="inline-flex min-h-[36px] cursor-pointer items-center justify-center rounded-lg bg-[var(--claude-accent)] px-4 py-1.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--claude-accent-hover)] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+            >
+              Upgrade Plan
+            </button>
+            {showComingSoon && (
+              <span
+                role="status"
+                className="inline-flex min-h-[32px] items-center rounded-lg border border-[var(--claude-border)] bg-[var(--claude-bg)] px-3 py-1 text-[12px] font-medium text-[var(--claude-text-muted)]"
+              >
+                Coming Soon
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface MessageRowProps {
   msg: ChatMessage;
   isLast: boolean;
@@ -786,7 +835,9 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
             />
           )}
 
-          {msg.isError ? (
+          {msg.limitNotice ? (
+            <LimitNoticeBubble resetAt={msg.limitNotice.resetAt} />
+          ) : msg.isError ? (
             <div className="p-4 rounded-xl bg-red-50/80 dark:bg-red-950/25 border border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-300 text-sm flex items-start gap-3">
               <FontAwesomeIcon
                 icon={faCircleExclamation}

@@ -77,7 +77,10 @@ import { resolveProjectLiveUrl } from "./utils/domains";
 import {
   ContextUsageState,
   applyContextTokenDelta,
+  applyExternalLimitLock,
   estimateTokensFromText,
+  formatLimitWaitMessage,
+  getLimitResetTimestamp,
   isContextLimitReached,
   loadContextUsage,
   resetContextUsageIfExpired,
@@ -301,7 +304,7 @@ function formatHistoryMessageContent(m: ChatMessage): string {
     extras.push(
       `[Hasil Tugas: ${r.title}] ${r.summary}${
         r.deliverables?.length ? ` File: ${r.deliverables.join(", ")}.` : ""
-      }${r.projectUrl ? ` URL: ${r.projectUrl}` : ""}`
+      }`
     );
   } else if (m.taskData.plan?.title && !base) {
     extras.push(`[Rencana Tugas: ${m.taskData.plan.title}] ${m.taskData.plan.goal || ""}`);
@@ -570,6 +573,100 @@ export default function App() {
     });
   }, []);
 
+  const enforceContextLimitNotice = useCallback(
+    (overrideResetAt?: number, userText?: string) => {
+      const now = Date.now();
+      let baseUsage = resetContextUsageIfExpired(contextUsageRef.current, now);
+      if (typeof overrideResetAt === "number" && Number.isFinite(overrideResetAt)) {
+        baseUsage = applyExternalLimitLock(baseUsage, overrideResetAt, now);
+      } else if (isContextLimitReached(baseUsage, now)) {
+        baseUsage = applyExternalLimitLock(
+          baseUsage,
+          getLimitResetTimestamp(baseUsage, now),
+          now
+        );
+      }
+      contextUsageRef.current = baseUsage;
+      setContextUsage(baseUsage);
+      saveContextUsage(baseUsage);
+
+      const resetAt = getLimitResetTimestamp(baseUsage, now);
+      const noticeText = formatLimitWaitMessage(Math.max(0, resetAt - now));
+      const targetConvId = activeIdRef.current;
+
+      if (!targetConvId) {
+        const newConvId = draftTaskId || makeId();
+        const noticeMsg: ChatMessage = {
+          id: makeId(),
+          role: "assistant",
+          content: noticeText,
+          createdAt: now,
+          limitNotice: { resetAt },
+        };
+        const msgs: ChatMessage[] = [];
+        if (userText && userText.trim()) {
+          msgs.push({
+            id: makeId(),
+            role: "user",
+            content: userText.trim(),
+            createdAt: now - 1,
+          });
+        }
+        msgs.push(noticeMsg);
+        const newConv: Conversation = {
+          id: newConvId,
+          title: (userText || "Batas Pemakaian").trim().slice(0, 48),
+          mode: "task",
+          appType: draftAppType,
+          messages: msgs,
+          createdAt: now,
+          updatedAt: now,
+          thinkingLevel: preferencesRef.current.defaultThinkingLevel || "minimal",
+          style: preferencesRef.current.defaultStyle || "normal",
+        };
+        setConversations((prev) => [newConv, ...prev]);
+        setActiveId(newConvId);
+        return;
+      }
+
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const last = c.messages[c.messages.length - 1];
+          // Avoid stacking duplicate limit bubbles when user spams Send
+          if (last && last.role === "assistant" && last.limitNotice) {
+            return {
+              ...c,
+              updatedAt: now,
+              messages: c.messages.map((m, idx) =>
+                idx === c.messages.length - 1
+                  ? {
+                      ...m,
+                      content: noticeText,
+                      limitNotice: { resetAt },
+                    }
+                  : m
+              ),
+            };
+          }
+          const noticeMsg: ChatMessage = {
+            id: makeId(),
+            role: "assistant",
+            content: noticeText,
+            createdAt: now,
+            limitNotice: { resetAt },
+          };
+          return {
+            ...c,
+            updatedAt: now,
+            messages: [...c.messages, noticeMsg],
+          };
+        })
+      );
+    },
+    [draftAppType, draftTaskId]
+  );
+
   const recordTurnContextTokens = useCallback(
     (delta: {
       inputTokens?: number;
@@ -577,14 +674,15 @@ export default function App() {
       reasoningTokens?: number;
       cachedInputTokens?: number;
     }) => {
-      setContextUsage((prev) => {
-        const next = applyContextTokenDelta(prev, delta);
-        contextUsageRef.current = next;
-        saveContextUsage(next);
-        return next;
-      });
+      const next = applyContextTokenDelta(contextUsageRef.current, delta);
+      contextUsageRef.current = next;
+      setContextUsage(next);
+      saveContextUsage(next);
+      if (isContextLimitReached(next)) {
+        enforceContextLimitNotice(getLimitResetTimestamp(next));
+      }
     },
-    []
+    [enforceContextLimitNotice]
   );
 
   useEffect(() => {
@@ -1218,7 +1316,29 @@ export default function App() {
       });
 
       if (!response.ok || !response.body) {
-        const errData = await response.json().catch(() => ({}));
+        const errData = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          resetAt?: number;
+          retryAfterSec?: number;
+        };
+        if (response.status === 429) {
+          const fallbackResetAt =
+            Date.now() +
+            (typeof errData.retryAfterSec === "number" && errData.retryAfterSec > 0
+              ? errData.retryAfterSec * 1000
+              : 60_000);
+          const resetAt =
+            typeof errData.resetAt === "number" && Number.isFinite(errData.resetAt)
+              ? errData.resetAt
+              : fallbackResetAt;
+          const limitErr = new Error(
+            errData.error || formatLimitWaitMessage(Math.max(0, resetAt - Date.now()))
+          ) as Error & { isRateLimit?: boolean; resetAt?: number };
+          limitErr.isRateLimit = true;
+          limitErr.resetAt = resetAt;
+          throw limitErr;
+        }
         throw new Error(
           errData.error || `Gagal menghubungi server (${response.status}).`
         );
@@ -1648,6 +1768,50 @@ export default function App() {
           )
         );
       } else {
+        const typedErr = err as Error & { isRateLimit?: boolean; resetAt?: number };
+        if (typedErr?.isRateLimit) {
+          const now = Date.now();
+          const resetAt =
+            typeof typedErr.resetAt === "number" && Number.isFinite(typedErr.resetAt)
+              ? typedErr.resetAt
+              : now + 60_000;
+          const lockedUsage = applyExternalLimitLock(
+            contextUsageRef.current,
+            resetAt,
+            now
+          );
+          contextUsageRef.current = lockedUsage;
+          setContextUsage(lockedUsage);
+          saveContextUsage(lockedUsage);
+          const effectiveResetAt = getLimitResetTimestamp(lockedUsage, now);
+          const limitText = formatLimitWaitMessage(
+            Math.max(0, effectiveResetAt - now)
+          );
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    updatedAt: now,
+                    messages: c.messages.map((m) =>
+                      m.id === assistantMsgId
+                        ? {
+                            ...m,
+                            content: limitText,
+                            activities: finalizeRunningActivities(m.activities, "done"),
+                            isError: false,
+                            streamError: undefined,
+                            isStreaming: false,
+                            limitNotice: { resetAt: effectiveResetAt },
+                          }
+                        : m
+                    ),
+                  }
+                : c
+            )
+          );
+          return "";
+        }
         const message =
           err instanceof Error ? err.message : "Terjadi kesalahan tak terduga.";
         setConversations((prev) =>
@@ -1848,6 +2012,8 @@ export default function App() {
       saveContextUsage(latestUsage);
     }
     if (isContextLimitReached(latestUsage)) {
+      setComposerValue("");
+      enforceContextLimitNotice(getLimitResetTimestamp(latestUsage), text);
       return;
     }
 
@@ -2137,6 +2303,11 @@ export default function App() {
 
   const handleRegenerate = async (assistantMessageId: string) => {
     if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
+    if (isContextLimitReached(latestUsage)) {
+      enforceContextLimitNotice(getLimitResetTimestamp(latestUsage));
+      return;
+    }
     const idx = activeConversation.messages.findIndex(
       (m) => m.id === assistantMessageId
     );
@@ -2214,6 +2385,11 @@ export default function App() {
 
   const handleContinueTask = async (assistantMessageId: string) => {
     if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
+    if (isContextLimitReached(latestUsage)) {
+      enforceContextLimitNotice(getLimitResetTimestamp(latestUsage));
+      return;
+    }
     const idx = activeConversation.messages.findIndex(
       (m) => m.id === assistantMessageId
     );
@@ -2290,6 +2466,11 @@ export default function App() {
     newContent: string
   ) => {
     if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
+    if (isContextLimitReached(latestUsage)) {
+      enforceContextLimitNotice(getLimitResetTimestamp(latestUsage));
+      return;
+    }
     const idx = activeConversation.messages.findIndex((m) => m.id === messageId);
     if (idx < 0) return;
 

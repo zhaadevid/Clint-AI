@@ -8,7 +8,6 @@ import {
   faCheck,
   faCode,
   faEye,
-  faArrowUpRightFromSquare,
 } from "@fortawesome/free-solid-svg-icons";
 import { ArtifactItem } from "../types/chat";
 import { isCrossOriginUrl, isSafeHttpUrl } from "../utils/domains";
@@ -150,18 +149,6 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ artifact, onClose 
         )}
 
         <div className="flex items-center gap-1 shrink-0">
-          {safePreviewUrl && activeTab === "preview" && (
-            <a
-              href={safePreviewUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors"
-              title={`Buka ${safePreviewUrl} di tab baru`}
-              aria-label="Buka live preview di tab baru"
-            >
-              <FontAwesomeIcon icon={faArrowUpRightFromSquare} className="text-[12.5px]" />
-            </a>
-          )}
           {activeTab === "code" && (
             <button
               type="button"

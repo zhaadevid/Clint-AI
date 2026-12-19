@@ -8,6 +8,7 @@ export interface ContextUsageState {
   outputTokens: number;
   reasoningTokens: number;
   cachedInputTokens: number;
+  lockedUntil?: number;
 }
 
 export interface ContextTokenDelta {
@@ -38,10 +39,35 @@ export function getTotalContextTokens(usage: ContextUsageState): number {
   );
 }
 
+export function getLimitResetTimestamp(
+  usage: ContextUsageState,
+  now = Date.now()
+): number {
+  if (
+    typeof usage.lockedUntil === "number" &&
+    Number.isFinite(usage.lockedUntil) &&
+    usage.lockedUntil > now
+  ) {
+    return usage.lockedUntil;
+  }
+  const baseStart =
+    Number.isFinite(usage.windowStart) && usage.windowStart > 0
+      ? usage.windowStart
+      : now;
+  return baseStart + CONTEXT_RESET_INTERVAL_MS;
+}
+
 export function getRemainingResetMs(
   usage: ContextUsageState,
   now = Date.now()
 ): number {
+  if (
+    typeof usage.lockedUntil === "number" &&
+    Number.isFinite(usage.lockedUntil) &&
+    usage.lockedUntil > now
+  ) {
+    return Math.max(0, usage.lockedUntil - now);
+  }
   const elapsed = Math.max(0, now - usage.windowStart);
   return Math.max(0, CONTEXT_RESET_INTERVAL_MS - elapsed);
 }
@@ -50,6 +76,13 @@ export function isContextLimitReached(
   usage: ContextUsageState,
   now = Date.now()
 ): boolean {
+  if (
+    typeof usage.lockedUntil === "number" &&
+    Number.isFinite(usage.lockedUntil) &&
+    now < usage.lockedUntil
+  ) {
+    return true;
+  }
   if (now - usage.windowStart >= CONTEXT_RESET_INTERVAL_MS) {
     return false;
   }
@@ -60,11 +93,22 @@ export function resetContextUsageIfExpired(
   usage: ContextUsageState,
   now = Date.now()
 ): ContextUsageState {
+  // Never unlock or clear state while an explicit limit lock is still active
+  if (
+    typeof usage.lockedUntil === "number" &&
+    Number.isFinite(usage.lockedUntil) &&
+    now < usage.lockedUntil
+  ) {
+    return usage;
+  }
   if (
     !Number.isFinite(usage.windowStart) ||
     usage.windowStart <= 0 ||
     now - usage.windowStart >= CONTEXT_RESET_INTERVAL_MS
   ) {
+    return createEmptyContextUsage(now);
+  }
+  if (usage.lockedUntil !== undefined && now >= usage.lockedUntil) {
     return createEmptyContextUsage(now);
   }
   return usage;
@@ -80,6 +124,12 @@ export function loadContextUsage(now = Date.now()): ContextUsageState {
     const raw = localStorage.getItem(CONTEXT_USAGE_STORAGE_KEY);
     if (!raw) return createEmptyContextUsage(now);
     const parsed = JSON.parse(raw) as Partial<ContextUsageState>;
+    const lockedUntil =
+      typeof parsed.lockedUntil === "number" &&
+      Number.isFinite(parsed.lockedUntil) &&
+      parsed.lockedUntil > 0
+        ? parsed.lockedUntil
+        : undefined;
     const candidate: ContextUsageState = {
       windowStart:
         typeof parsed.windowStart === "number" &&
@@ -91,6 +141,7 @@ export function loadContextUsage(now = Date.now()): ContextUsageState {
       outputTokens: sanitizeNumber(parsed.outputTokens),
       reasoningTokens: sanitizeNumber(parsed.reasoningTokens),
       cachedInputTokens: sanitizeNumber(parsed.cachedInputTokens),
+      ...(lockedUntil !== undefined ? { lockedUntil } : {}),
     };
     const normalized = resetContextUsageIfExpired(candidate, now);
     if (normalized !== candidate) {
@@ -110,13 +161,36 @@ export function saveContextUsage(usage: ContextUsageState): void {
   }
 }
 
+export function applyExternalLimitLock(
+  current: ContextUsageState,
+  resetAt: number,
+  now = Date.now()
+): ContextUsageState {
+  const safeResetAt =
+    Number.isFinite(resetAt) && resetAt > now ? Math.round(resetAt) : now + 60_000;
+  const existingLock =
+    typeof current.lockedUntil === "number" && Number.isFinite(current.lockedUntil)
+      ? current.lockedUntil
+      : 0;
+  // Never shorten an active lock when spamming retries
+  const lockedUntil = Math.max(existingLock, safeResetAt);
+  return {
+    ...current,
+    lockedUntil,
+  };
+}
+
 export function applyContextTokenDelta(
   current: ContextUsageState,
   delta: ContextTokenDelta,
   now = Date.now()
 ): ContextUsageState {
+  if (isContextLimitReached(current, now)) {
+    const lockedUntil = getLimitResetTimestamp(current, now);
+    return current.lockedUntil === lockedUntil ? current : { ...current, lockedUntil };
+  }
   const base = resetContextUsageIfExpired(current, now);
-  return {
+  const next: ContextUsageState = {
     windowStart: base.windowStart,
     inputTokens: base.inputTokens + sanitizeNumber(delta.inputTokens),
     outputTokens: base.outputTokens + sanitizeNumber(delta.outputTokens),
@@ -125,6 +199,10 @@ export function applyContextTokenDelta(
     cachedInputTokens:
       base.cachedInputTokens + sanitizeNumber(delta.cachedInputTokens),
   };
+  if (getTotalContextTokens(next) >= MAX_CONTEXT_TOKENS) {
+    next.lockedUntil = base.windowStart + CONTEXT_RESET_INTERVAL_MS;
+  }
+  return next;
 }
 
 export function estimateTokensFromText(text: string): number {
@@ -161,4 +239,12 @@ export function formatCountdownMs(ms: number): string {
     return `${minutes}m ${seconds}d`;
   }
   return `${seconds}d`;
+}
+
+export function formatLimitWaitMessage(ms: number): string {
+  const safeMs = Math.max(0, ms);
+  const totalMinutes = Math.ceil(safeMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `Anda sudah mencapai batas limit tunggu ( ${hours} jam ${minutes} menit) tunggu sampai selesai untuk melanjutkan`;
 }

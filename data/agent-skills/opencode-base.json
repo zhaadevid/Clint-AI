@@ -1,0 +1,18 @@
+{
+  "id": "opencode-base",
+  "name": "OpenCode Agent Core (anomalyco/opencode)",
+  "description": "Fondasi agen rekayasa kode berbasis arsitektur anomalyco/opencode: mode build vs plan (read-only), matriks izin tool, auto-discovery AGENTS.md/opencode.json, glob, grep, read dengan rentang baris, multi-file patch, dan session todowrite/todoread.",
+  "category": "Agent Core & Coding",
+  "sourceUrl": "https://github.com/anomalyco/opencode.git",
+  "instructions": "Terapkan arsitektur agen inti OpenCode (anomalyco/opencode):\n1. Mode Agen:\n   - `build`: akses penuh untuk membaca, mencari, menulis, mengedit, menerapkan patch multi-file, memasang paket, dan memverifikasi build.\n   - `plan`: mode read-only untuk eksplorasi kode, arsitektur, dan penyusunan rencana tanpa memodifikasi file atau menjalankan perintah destruktif.\n2. Disiplin Eksplorasi & Edit:\n   - Gunakan `workspaceGlob` dan `workspaceGrep` secara paralel untuk menemukan file dan simbol secara akurat.\n   - Baca rentang baris dengan `workspaceReadFile` (`offset`, `limit`) sebelum melakukan `workspaceEditFile` atau `workspaceApplyPatch`.\n   - Gunakan `workspaceApplyPatch` (`*** Begin Patch`, `*** Add File:`, `*** Update File:`, `*** Delete File:`) untuk perubahan lintas file.\n3. Aturan Proyek Otomatis:\n   - Muat otomatis `AGENTS.md`, `OPENCODE.md`, `CLAUDE.md`, dan `opencode.json` dari akar ruang kerja.\n4. Pelacakan Tugas & Verifikasi:\n   - Kelola daftar langkah dengan `todoWrite` / `todoRead`.\n   - Selalu verifikasi hasil build/typecheck/test sebelum laporan akhir.",
+  "checklist": [
+    "Pemisahan tegas mode build (akses penuh) dan mode plan (read-only)",
+    "Pencarian codebase paralel dengan glob & grep sebelum mengedit",
+    "Read-before-edit dengan dukungan offset/limit dan penomoran baris",
+    "Patch multi-file atomik (Add/Update/Delete) dalam sandbox aman",
+    "Auto-discovery AGENTS.md, OPENCODE.md, CLAUDE.md, dan opencode.json",
+    "Pelacakan progres tugas dengan todoWrite / todoRead dan verifikasi pasca-edit"
+  ],
+  "installedAt": "2026-12-19T15:50:00.000Z",
+  "source": "catalog"
+}

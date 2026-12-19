@@ -35,7 +35,7 @@ import { ContextLimitMenu } from "./ContextLimitMenu";
 import {
   ContextUsageState,
   MAX_CONTEXT_TOKENS,
-  formatCountdownMs,
+  formatLimitWaitMessage,
   getRemainingResetMs,
 } from "../utils/contextLimit";
 
@@ -1073,7 +1073,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const canSend =
     !isGenerating &&
     !isPreparingAudio &&
-    !isContextLimited &&
     (value.trim().length > 0 || attachments.length > 0);
 
   const buildEffectiveOverride = (rawText?: string): string | undefined => {
@@ -1085,7 +1084,10 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleSendClick = () => {
-    if (isContextLimited) return;
+    if (isContextLimited) {
+      onSend(buildEffectiveOverride());
+      return;
+    }
     if (isListening) {
       void stopVoice("send");
       return;
@@ -1694,11 +1696,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
       {isContextLimited && contextUsage && (
         <div className="mt-2 px-2 text-center text-[11.5px] text-red-600 dark:text-red-400 break-words">
-          Batas konteks 1M token tercapai. Reset otomatis dalam{" "}
-          <span className="font-mono font-medium">
-            {formatCountdownMs(getRemainingResetMs(contextUsage))}
-          </span>
-          .
+          {formatLimitWaitMessage(getRemainingResetMs(contextUsage))}
         </div>
       )}
 

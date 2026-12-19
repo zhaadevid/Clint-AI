@@ -303,20 +303,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </button>
             )}
 
-            {savedConversationsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace()}
-                className={`hidden sm:inline-flex cursor-pointer whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-normal transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
-                  isDark
-                    ? "text-[#B6B4AC] hover:text-[#ECEAE4]"
-                    : "text-[#5E5B54] hover:text-[#1F1E1C]"
-                }`}
-              >
-                Riwayat ({savedConversationsCount})
-              </button>
-            )}
-
             {onOpenAuth && (
               <button
                 type="button"
@@ -384,17 +370,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 Standar Kerja
               </button>
-              {savedConversationsCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onEnterWorkspace()}
-                  className={`min-h-[42px] rounded-md px-3 text-left text-[14px] ${
-                    isDark ? "text-[#B6B4AC] hover:text-[#ECEAE4]" : "text-[#5E5B54] hover:text-[#1F1E1C]"
-                  }`}
-                >
-                  Riwayat ({savedConversationsCount})
-                </button>
-              )}
               {onOpenAuth && (
                 <button
                   type="button"

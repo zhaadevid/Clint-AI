@@ -633,13 +633,9 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
               <span>Pratinjau Perangkat</span>
             </div>
           ) : (
-            <div className="hidden sm:flex items-center gap-1.5 px-2.5 h-6.5 rounded-md border border-[var(--claude-border)] bg-[var(--claude-surface)] text-[11px] font-mono text-[var(--claude-text-muted)] max-w-[260px] truncate">
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 h-6.5 rounded-md border border-[var(--claude-border)] bg-[var(--claude-surface)] text-[11px] font-medium text-[var(--claude-text-muted)]">
               <Globe className="w-3 h-3 text-[var(--claude-accent)] shrink-0" />
-              <span className="truncate">
-                {effectiveEngine === "sandpack"
-                  ? "Pratinjau Live"
-                  : resolvedWorkspaceUrl}
-              </span>
+              <span>Pratinjau Live</span>
             </div>
           )}
         </div>

@@ -1,5 +1,5 @@
-import type { VerifiedFirebaseToken } from "./firebaseVerify";
-import { hashPassword, hashWithServerSalt, verifyPassword } from "./passwordCrypto";
+import type { VerifiedFirebaseToken } from "./firebaseVerify.ts";
+import { hashPassword, hashWithServerSalt, verifyPassword } from "./passwordCrypto.ts";
 
 function getSupabaseConfig(): { url: string; serviceRoleKey: string } | null {
   const url = (process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");

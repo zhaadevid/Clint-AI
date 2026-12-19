@@ -179,6 +179,23 @@ const BUILTIN_SKILL_CATALOG: Array<Omit<AgentSkillRecord, "installedAt" | "sourc
       "Ambil screenshot & ui_dump untuk memastikan tata letak mobile rapi dan bebas overflow",
     ],
   },
+  {
+    id: "opencode-base",
+    name: "OpenCode Agent Core (anomalyco/opencode)",
+    description:
+      "Fondasi agen rekayasa kode berbasis anomalyco/opencode: mode build vs plan (read-only), matriks izin tool, auto-discovery AGENTS.md/opencode.json, glob, grep, read rentang baris, patch multi-file, dan session todo.",
+    category: "Agent Core & Coding",
+    instructions:
+      "Terapkan disiplin inti OpenCode (anomalyco/opencode): gunakan mode build (akses penuh) atau plan (read-only), cari file/simbol secara paralel dengan workspaceGlob dan workspaceGrep, baca rentang baris dengan workspaceReadFile (offset, limit) sebelum edit, pakai workspaceApplyPatch untuk patch multi-file atomik, muat otomatis AGENTS.md/OPENCODE.md/CLAUDE.md/opencode.json, kelola tugas via todoWrite/todoRead, dan selalu verifikasi build/test setelah mengedit.",
+    checklist: [
+      "Pemisahan mode build (akses penuh) dan plan (read-only)",
+      "Pencarian paralel glob dan grep sebelum menebak path file",
+      "Read-before-edit dengan offset/limit bernomor baris",
+      "Patch multi-file aman (Add/Update/Delete) dalam sandbox ruang kerja",
+      "Auto-discovery AGENTS.md, OPENCODE.md, CLAUDE.md, dan opencode.json",
+      "Pelacakan tugas todoWrite/todoRead dan verifikasi pasca-edit",
+    ],
+  },
 ];
 
 function ensureDir(dirPath: string) {

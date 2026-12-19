@@ -48,9 +48,11 @@ import {
 import {
   applyApiNoCacheHeaders,
   applySecurityHeaders,
+  checkServerUsageLimit,
   createRateLimiter,
   getOwnerScopedMemoryGroupId,
   isSuspiciousStaticProbe,
+  recordServerTokenUsage,
   requireApiAuth,
   verifyOrClaimWorkspaceOwner,
   type AuthenticatedRequest,
@@ -117,6 +119,18 @@ import {
   resolveSafeWorkspacePath,
   getPreviewMimeType,
 } from "./server/agentWorkspace.ts";
+import {
+  discoverWorkspaceOpenCodeContext,
+  resolveOpenCodeAgentMode,
+  evaluateOpenCodePermission,
+  buildOpenCodeBasePrompt,
+  workspaceGlob,
+  workspaceGrep,
+  workspaceReadRange,
+  workspaceApplyPatch,
+  setWorkspaceTodos,
+  getWorkspaceTodos,
+} from "./server/opencodeBase.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1299,7 +1313,7 @@ function createXkiroGraphExtractor(
 function sanitizeUiText(text: string): string {
   return text
     .replace(
-      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|droid\s*lab\s*mcp|droidlab\s*mcp|droidlab|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|droidLabEmulator|installWorkspacePackages|runWorkspaceCommand)\b/gi,
+      /\b(chrome\s*devtools\s*mcp|devtools\s*mcp|droid\s*lab\s*mcp|droidlab\s*mcp|droidlab|graphiti|gpt\s*researcher|firecrawl|xkiro|anti[- ]?slop(\s+(quality|guard|audit))?|antislop|page\s*id|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|droidLabEmulator|installWorkspacePackages|runWorkspaceCommand|opencodeBase|workspaceGlob|workspaceGrep|workspaceApplyPatch|todoWrite|todoRead)\b/gi,
       ""
     )
     .replace(/\s{2,}/g, " ")
@@ -1338,6 +1352,11 @@ const FRIENDLY_TASK_TOOL_LABELS: Record<string, string> = {
   graphitiSearch: "Pencarian memori",
   graphitiManage: "Pengelolaan memori",
   antiSlopAudit: "Audit kualitas desain & kode",
+  workspaceGlob: "Pencarian pola file",
+  workspaceGrep: "Pencarian teks & simbol",
+  workspaceApplyPatch: "Penerapan patch multi-file",
+  todoWrite: "Pembaruan daftar tugas",
+  todoRead: "Pembacaan daftar tugas",
 };
 
 function resolveGeminiThinkingLevel(
@@ -2680,6 +2699,18 @@ async function preAnalyzeAttachmentForTextModel(
 }
 
 app.post("/api/chat", async (req, res) => {
+  const chatUid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const chatLimitCheck = checkServerUsageLimit(chatUid);
+  if (!chatLimitCheck.allowed) {
+    res.setHeader("Retry-After", String(chatLimitCheck.retryAfterSec));
+    res.status(429).json({
+      error: chatLimitCheck.message,
+      code: "LIMIT_REACHED",
+      resetAt: chatLimitCheck.resetAt,
+      retryAfterSec: chatLimitCheck.retryAfterSec,
+    });
+    return;
+  }
   const rawBody = getObjectBody(req.body);
   const {
     conversationId,
@@ -4685,6 +4716,10 @@ app.post("/api/chat", async (req, res) => {
       }
     }
 
+    if (chatUid) {
+      const approxTokens = Math.ceil(((message || "").length + finalAssistantText.length) / 4);
+      recordServerTokenUsage(chatUid, approxTokens);
+    }
     sendEvent({ type: "done" });
 
     if (
@@ -4928,13 +4963,135 @@ const TASK_TOOLS = [
   {
     type: "function" as const,
     name: "workspaceReadFile",
-    description: "Read a file from the task workspace.",
+    description:
+      "Read a file from the task workspace. Optionally pass offset (1-indexed start line) and limit (number of lines) to read large files efficiently with line numbers.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string" },
+        offset: {
+          type: "number",
+          description: "Optional 1-indexed start line number.",
+        },
+        limit: {
+          type: "number",
+          description: "Optional max number of lines to return (1-2000).",
+        },
       },
       required: ["path"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceGlob",
+    description:
+      "Find files in the task workspace matching a glob pattern (e.g. '**/*.ts', 'src/**/*.{tsx,css}'), sorted newest first.",
+    parameters: {
+      type: "object",
+      properties: {
+        pattern: {
+          type: "string",
+          description: "Glob pattern relative to workspace root or subPath.",
+        },
+        path: {
+          type: "string",
+          description: "Optional relative subdirectory to search inside.",
+        },
+        limit: {
+          type: "number",
+          description: "Optional max number of paths to return (default 100, max 200).",
+        },
+      },
+      required: ["pattern"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceGrep",
+    description:
+      "Search text content across workspace files using a regex pattern, returning matching file paths, line numbers, and snippets.",
+    parameters: {
+      type: "object",
+      properties: {
+        pattern: {
+          type: "string",
+          description: "Regular expression pattern to search for.",
+        },
+        path: {
+          type: "string",
+          description: "Optional relative subdirectory to restrict search.",
+        },
+        include: {
+          type: "string",
+          description: "Optional file glob filter (e.g. '*.ts', '**/*.tsx').",
+        },
+        caseInsensitive: {
+          type: "boolean",
+          description: "Match case-insensitively when true.",
+        },
+        limit: {
+          type: "number",
+          description: "Optional max number of matches (default 100, max 200).",
+        },
+      },
+      required: ["pattern"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "workspaceApplyPatch",
+    description:
+      "Apply a multi-file patch in OpenCode patch format ('*** Begin Patch', '*** Add File:', '*** Update File:', '*** Delete File:', '*** Move to:', '@@' hunks, '*** End Patch') inside the sandboxed workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        patchText: {
+          type: "string",
+          description: "Full patch text following OpenCode patch block markers.",
+        },
+        statusText: { type: "string" },
+      },
+      required: ["patchText"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "todoWrite",
+    description:
+      "Create or replace the structured OpenCode session checklist for tracking multi-step implementation progress.",
+    parameters: {
+      type: "object",
+      properties: {
+        todos: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              content: { type: "string" },
+              status: {
+                type: "string",
+                enum: ["pending", "in_progress", "completed", "cancelled"],
+              },
+              priority: {
+                type: "string",
+                enum: ["high", "medium", "low"],
+              },
+            },
+            required: ["id", "content", "status"],
+          },
+        },
+      },
+      required: ["todos"],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "todoRead",
+    description: "Read the current session todo checklist for this task workspace.",
+    parameters: {
+      type: "object",
+      properties: {},
     },
   },
   {
@@ -5178,9 +5335,14 @@ const TASK_TOOLS = [
 const CORE_TASK_TOOL_NAMES = new Set([
   "workspaceWriteFile",
   "workspaceEditFile",
+  "workspaceApplyPatch",
   "workspaceReadFile",
+  "workspaceGlob",
+  "workspaceGrep",
   "workspaceListFiles",
   "workspaceDeleteFile",
+  "todoWrite",
+  "todoRead",
   "installWorkspacePackages",
   "runWorkspaceCommand",
   "antiSlopAudit",
@@ -5292,6 +5454,7 @@ function buildAutonomousTaskInstruction(params: {
   isMobileAppTask: boolean;
   installedSkillsSummary: string;
   workspaceFilesSummary: string;
+  openCodePrompt?: string;
 }): string {
   const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
@@ -5335,7 +5498,7 @@ PROTOKOL SIKLUS TUGAS OTONOM (HANYA UNTUK PEMBUATAN / PENGEDITAN PROYEK WEB APP 
 8. **Laporan Akhir (` + "`submitFinalReport`" + `)**: Setelah seluruh verifikasi build dan layar lulus, panggil ` + "`submitFinalReport`" + ` (isi ` + "`toolsUsed`" + ` dan ` + "`skillsUsed`" + ` dengan label bahasa manusia yang bersih tanpa nama tool/MCP/provider internal) dan tulis ringkasan akhir tanpa emoji.` +
       (params.isMobileAppTask
         ? " Ingat: karena ini proyek Mobile App / APK, JANGAN menyertakan URL live web apa pun di ringkasan atau laporan akhir."
-        : " Pratinjau proyek tampil langsung di panel pratinjau halaman Clint AI; jangan menampilkan URL domain eksternal di ringkasan atau laporan akhir."),
+        : " Pratinjau proyek tampil langsung di panel pratinjau halaman utama Clint AI; DILARANG menampilkan URL preview penuh maupun path `/p/...` di ringkasan, jawaban, atau laporan akhir."),
     `Status Fase Saat Ini: ${params.phaseAction}.`,
     ...(params.isMobileAppTask
       ? ["Target Platform: Mobile App / APK (Semua file masuk ke File Explorer dan pratinjau bingkai handphone; tanpa URL web)."]
@@ -5345,6 +5508,9 @@ PROTOKOL SIKLUS TUGAS OTONOM (HANYA UNTUK PEMBUATAN / PENGEDITAN PROYEK WEB APP 
     `Gaya bahasa laporan: ${styleNote}`,
   ];
 
+  if (params.openCodePrompt?.trim()) {
+    parts.push(params.openCodePrompt.trim());
+  }
   if (params.memoryContext?.trim()) {
     parts.push(params.memoryContext.trim());
   }
@@ -5355,6 +5521,18 @@ PROTOKOL SIKLUS TUGAS OTONOM (HANYA UNTUK PEMBUATAN / PENGEDITAN PROYEK WEB APP 
 }
 
 app.post("/api/task", async (req, res) => {
+  const taskUid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const taskLimitCheck = checkServerUsageLimit(taskUid);
+  if (!taskLimitCheck.allowed) {
+    res.setHeader("Retry-After", String(taskLimitCheck.retryAfterSec));
+    res.status(429).json({
+      error: taskLimitCheck.message,
+      code: "LIMIT_REACHED",
+      resetAt: taskLimitCheck.resetAt,
+      retryAfterSec: taskLimitCheck.retryAfterSec,
+    });
+    return;
+  }
   const rawBody = getObjectBody(req.body);
   const {
     taskId: rawTaskIdVal,
@@ -5372,6 +5550,7 @@ app.post("/api/task", async (req, res) => {
     customInstructions: rawCustomInstructions,
     model: rawModel,
     appType: rawAppType,
+    agentMode: rawAgentMode,
     phaseAction: rawPhaseAction,
     existingPlan: rawExistingPlan,
   } = rawBody as Record<string, unknown>;
@@ -5505,8 +5684,7 @@ app.post("/api/task", async (req, res) => {
       const rep = payload.report as Record<string, unknown>;
       const title = typeof rep.title === "string" ? rep.title : "";
       const summary = typeof rep.summary === "string" ? rep.summary : "";
-      const url = typeof rep.projectUrl === "string" ? rep.projectUrl : "";
-      latestFinalReportSummary = [title, summary, url ? `URL: ${url}` : ""]
+      latestFinalReportSummary = [title, summary]
         .filter(Boolean)
         .join(" — ");
     }
@@ -5605,6 +5783,16 @@ app.post("/api/task", async (req, res) => {
   const combinedTaskMemoryAndMcp = [memoryContext, taskMcpContext]
     .filter((s) => s && s.trim().length > 0)
     .join("\n\n");
+  const openCodeContext = discoverWorkspaceOpenCodeContext(taskId);
+  const openCodeAgentMode = resolveOpenCodeAgentMode({
+    requestedMode: rawAgentMode,
+    message,
+    config: openCodeContext.config,
+  });
+  const openCodePrompt = buildOpenCodeBasePrompt({
+    mode: openCodeAgentMode,
+    context: openCodeContext,
+  });
   const systemInstruction = buildAutonomousTaskInstruction({
     style,
     customInstructions,
@@ -5618,6 +5806,7 @@ app.post("/api/task", async (req, res) => {
     workspaceFilesSummary: initialFiles
       .map((f) => `- ${f.path} (${f.language}, ${f.size} B)`)
       .join("\n"),
+    openCodePrompt,
   });
   const statelessSystemInstruction = appendOlderSummary(
     systemInstruction,
@@ -5639,6 +5828,22 @@ app.post("/api/task", async (req, res) => {
   ) => {
     taskToolsUsedSet.add(call.name);
     const args: Record<string, unknown> = parseSanitizedToolArgs(call.rawArgs);
+    const permCheck = evaluateOpenCodePermission({
+      toolName: call.name,
+      mode: openCodeAgentMode,
+      config: openCodeContext.config,
+    });
+    if (!permCheck.allowed) {
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({
+          error: permCheck.reason || "Aksi diblokir oleh kebijakan izin agen saat ini.",
+          mode: openCodeAgentMode,
+        }),
+      };
+    }
 
     if (call.name === "askClarification") {
       pausedForUserInput = true;
@@ -6115,7 +6320,15 @@ app.post("/api/task", async (req, res) => {
 
     if (call.name === "workspaceReadFile") {
       try {
-        const file = workspaceReadFile(taskId, String(args.path || ""));
+        const hasRange = args.offset !== undefined || args.limit !== undefined;
+        const file = hasRange
+          ? workspaceReadRange({
+              taskId,
+              relPath: String(args.path || ""),
+              offset: typeof args.offset === "number" ? args.offset : Number(args.offset) || undefined,
+              limit: typeof args.limit === "number" ? args.limit : Number(args.limit) || undefined,
+            })
+          : workspaceReadFile(taskId, String(args.path || ""));
         return {
           type: "function_result" as const,
           call_id: call.id,
@@ -6132,6 +6345,166 @@ app.post("/api/task", async (req, res) => {
           }),
         };
       }
+    }
+
+    if (call.name === "workspaceGlob") {
+      try {
+        const result = workspaceGlob({
+          taskId,
+          pattern: String(args.pattern || "**/*"),
+          subPath: typeof args.path === "string" ? args.path : undefined,
+          limit: typeof args.limit === "number" ? args.limit : Number(args.limit) || undefined,
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(result),
+        };
+      } catch (err) {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        };
+      }
+    }
+
+    if (call.name === "workspaceGrep") {
+      try {
+        const result = workspaceGrep({
+          taskId,
+          pattern: String(args.pattern || ""),
+          subPath: typeof args.path === "string" ? args.path : undefined,
+          include: typeof args.include === "string" ? args.include : undefined,
+          caseInsensitive: parseBooleanArg(args.caseInsensitive, false),
+          limit: typeof args.limit === "number" ? args.limit : Number(args.limit) || undefined,
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(result),
+        };
+      } catch (err) {
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        };
+      }
+    }
+
+    if (call.name === "workspaceApplyPatch") {
+      const actId = `act-${call.id}`;
+      const statusText =
+        typeof args.statusText === "string" && args.statusText.trim()
+          ? sanitizeUiText(args.statusText.trim()) || "Menerapkan perubahan multi-file"
+          : "Menerapkan perubahan multi-file";
+      sendEvent({
+        type: "activity",
+        activity: {
+          id: actId,
+          kind: "file",
+          label: statusText,
+          detail: "Patch ruang kerja",
+          status: "running",
+        },
+      });
+      try {
+        const result = workspaceApplyPatch({
+          taskId,
+          patchText: String(args.patchText || ""),
+        });
+        for (const op of result.applied) {
+          if (op.kind !== "delete") {
+            succeededWriteCallIds.set(`${call.id}-${op.path}`, {
+              path: op.path,
+              size: op.size ?? 0,
+            });
+          }
+        }
+        workspaceModifiedThisTurn = true;
+        lastVerificationPassed = false;
+        const files = workspaceListFiles(taskId);
+        const previewEntry =
+          files.find((f) => f.path === "index.html")?.path ||
+          files.find((f) => f.language === "html")?.path ||
+          null;
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "file",
+            label: `Patch diterapkan (${result.totalOperations} file)`,
+            detail: result.applied.map((a) => `${a.kind}:${a.path}`).join(", ").slice(0, 120),
+            status: "done",
+          },
+        });
+        sendEvent({
+          type: "task_event",
+          event: "workspace_files",
+          taskId,
+          files,
+          previewEntryPath: previewEntry,
+          ...getPublicProjectMeta(),
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({
+            ok: true,
+            ...result,
+            totalFiles: files.length,
+          }),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendEvent({
+          type: "activity",
+          activity: {
+            id: actId,
+            kind: "file",
+            label: "Gagal menerapkan patch",
+            detail: msg,
+            status: "error",
+          },
+        });
+        return {
+          type: "function_result" as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify({ error: msg }),
+        };
+      }
+    }
+
+    if (call.name === "todoWrite") {
+      const rawTodos = parseStructuredArray<unknown>(args.todos);
+      const todos = setWorkspaceTodos(taskId, rawTodos);
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({ ok: true, count: todos.length, todos }),
+      };
+    }
+
+    if (call.name === "todoRead") {
+      const todos = getWorkspaceTodos(taskId);
+      return {
+        type: "function_result" as const,
+        call_id: call.id,
+        name: call.name,
+        result: JSON.stringify({ count: todos.length, todos }),
+      };
     }
 
     if (call.name === "workspaceListFiles") {
@@ -7565,6 +7938,7 @@ app.post("/api/task", async (req, res) => {
           workspaceFilesSummary: latestFilesNow
             .map((f) => `- ${f.path} (${f.language}, ${f.size} B)`)
             .join("\n"),
+          openCodePrompt,
         })
       : systemInstruction;
     const effectiveStatelessInstruction = appendOlderSummary(
@@ -8523,6 +8897,10 @@ app.post("/api/task", async (req, res) => {
       }
     }
 
+    if (taskUid) {
+      const approxTokens = Math.ceil(((message || "").length + assistantTaskOutcome.length) / 4);
+      recordServerTokenUsage(taskUid, approxTokens);
+    }
     sendEvent({ type: "done", pausedForUserInput });
 
     if (

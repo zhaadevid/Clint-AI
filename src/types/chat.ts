@@ -185,6 +185,9 @@ export interface ChatMessage {
   isStreaming?: boolean;
   isError?: boolean;
   streamError?: string;
+  limitNotice?: {
+    resetAt: number;
+  };
   feedback?: "up" | "down" | null;
   taskData?: TaskExecutionData;
 }

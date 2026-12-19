@@ -240,12 +240,18 @@ export function createRateLimiter(options: {
     bucket.hits = bucket.hits.filter((ts) => ts > cutoff);
     if (bucket.hits.length >= max) {
       const oldest = bucket.hits[0] || now;
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      const resetAt = oldest + windowMs;
+      const retryAfterSec = Math.max(1, Math.ceil((resetAt - now) / 1000));
+      const totalMinutes = Math.ceil(Math.max(0, resetAt - now) / 60_000);
+      const hours = Math.floor(totalMinutes / 60);
+      const minutes = totalMinutes % 60;
       res.setHeader("Retry-After", String(retryAfterSec));
       res.status(429).json({
         error:
           message ||
-          `Terlalu banyak permintaan. Silakan coba lagi dalam ${retryAfterSec} detik.`,
+          `Anda sudah mencapai batas limit tunggu ( ${hours} jam ${minutes} menit) tunggu sampai selesai untuk melanjutkan`,
+        code: "RATE_LIMIT_LOCKED",
+        resetAt,
         retryAfterSec,
       });
       return;
@@ -331,4 +337,128 @@ export function verifyOrClaimWorkspaceOwner(
 export function getOwnerScopedMemoryGroupId(userUid: string): string {
   const safeUid = userUid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
   return `mem_u_${safeUid}`;
+}
+
+// -----------------------------------------------------------------------------
+// Server-side persistent per-UID usage limit lock (prevents spam/storage bypass)
+// -----------------------------------------------------------------------------
+const SERVER_MAX_CONTEXT_TOKENS = 1_000_000;
+const SERVER_RESET_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const USAGE_LIMITS_PATH = path.resolve(process.cwd(), "data", "usage_limits.json");
+
+interface ServerUsageRecord {
+  windowStart: number;
+  totalTokens: number;
+  lockedUntil?: number;
+}
+
+type ServerUsageStore = Record<string, ServerUsageRecord>;
+let usageStoreCache: ServerUsageStore | null = null;
+
+function loadUsageStore(): ServerUsageStore {
+  if (usageStoreCache) return usageStoreCache;
+  try {
+    if (fs.existsSync(USAGE_LIMITS_PATH)) {
+      const raw = fs.readFileSync(USAGE_LIMITS_PATH, "utf-8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        usageStoreCache = { ...(parsed as ServerUsageStore) };
+        return usageStoreCache;
+      }
+    }
+  } catch {
+    // Fall back to empty store
+  }
+  usageStoreCache = {};
+  return usageStoreCache;
+}
+
+function saveUsageStore(store: ServerUsageStore): void {
+  try {
+    const dir = path.dirname(USAGE_LIMITS_PATH);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(USAGE_LIMITS_PATH, JSON.stringify(store, null, 2), "utf-8");
+  } catch {
+    // Ignore disk write error in read-only env; memory cache still guards requests
+  }
+}
+
+export function formatServerLimitWaitMessage(ms: number): string {
+  const safeMs = Math.max(0, ms);
+  const totalMinutes = Math.ceil(safeMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `Anda sudah mencapai batas limit tunggu ( ${hours} jam ${minutes} menit) tunggu sampai selesai untuk melanjutkan`;
+}
+
+export function checkServerUsageLimit(
+  userUid: string,
+  now = Date.now()
+): { allowed: true } | { allowed: false; resetAt: number; retryAfterSec: number; message: string } {
+  const cleanUid = (userUid || "").trim();
+  if (!cleanUid) return { allowed: true };
+  const store = loadUsageStore();
+  const rec = store[cleanUid];
+  if (!rec) return { allowed: true };
+
+  // Strict lock: never unlock or reset early while lockedUntil is in the future
+  if (typeof rec.lockedUntil === "number" && Number.isFinite(rec.lockedUntil) && now < rec.lockedUntil) {
+    const remainingMs = rec.lockedUntil - now;
+    return {
+      allowed: false,
+      resetAt: rec.lockedUntil,
+      retryAfterSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+      message: formatServerLimitWaitMessage(remainingMs),
+    };
+  }
+
+  if (now - rec.windowStart >= SERVER_RESET_INTERVAL_MS) {
+    delete store[cleanUid];
+    saveUsageStore(store);
+    return { allowed: true };
+  }
+
+  if (rec.totalTokens >= SERVER_MAX_CONTEXT_TOKENS) {
+    const resetAt = rec.windowStart + SERVER_RESET_INTERVAL_MS;
+    rec.lockedUntil = resetAt;
+    store[cleanUid] = rec;
+    saveUsageStore(store);
+    const remainingMs = Math.max(0, resetAt - now);
+    return {
+      allowed: false,
+      resetAt,
+      retryAfterSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+      message: formatServerLimitWaitMessage(remainingMs),
+    };
+  }
+
+  return { allowed: true };
+}
+
+export function recordServerTokenUsage(
+  userUid: string,
+  tokens: number,
+  now = Date.now()
+): void {
+  const cleanUid = (userUid || "").trim();
+  const safeTokens = Number.isFinite(tokens) && tokens > 0 ? Math.round(tokens) : 0;
+  if (!cleanUid || safeTokens <= 0) return;
+
+  const store = loadUsageStore();
+  let rec = store[cleanUid];
+  if (rec && typeof rec.lockedUntil === "number" && now < rec.lockedUntil) {
+    // Already locked — preserve existing lock untouched
+    return;
+  }
+  if (!rec || now - rec.windowStart >= SERVER_RESET_INTERVAL_MS) {
+    rec = { windowStart: now, totalTokens: 0 };
+  }
+  rec.totalTokens += safeTokens;
+  if (rec.totalTokens >= SERVER_MAX_CONTEXT_TOKENS) {
+    rec.lockedUntil = rec.windowStart + SERVER_RESET_INTERVAL_MS;
+  }
+  store[cleanUid] = rec;
+  saveUsageStore(store);
 }
