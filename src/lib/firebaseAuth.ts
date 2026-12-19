@@ -37,16 +37,12 @@ let analyticsInitStarted = false;
 let persistenceInitStarted = false;
 
 function resolveEffectiveFirebaseConfig() {
-  if (typeof window === "undefined") {
-    return firebaseConfig;
-  }
-  const host = window.location.hostname.toLowerCase();
-  const isCustomProdHost = host === "clintai.biz.id" || host === "www.clintai.biz.id";
-  // Use custom authDomain only on clintai.biz.id (where /__/auth/* is same-origin proxied);
-  // on preview/dev hosts (run.app, onrender.com, localhost) use firebaseapp.com so OAuth handler always resolves.
-  const effectiveAuthDomain = isCustomProdHost
-    ? firebaseConfig.authDomain
-    : `${firebaseConfig.projectId}.firebaseapp.com`;
+  // Always use the default Firebase project authDomain (<projectId>.firebaseapp.com)
+  // so Google OAuth always receives the registered https://<projectId>.firebaseapp.com/__/auth/handler
+  // redirect_uri instead of triggering Error 400: redirect_uri_mismatch on custom domains.
+  const effectiveAuthDomain = firebaseConfig.projectId
+    ? `${firebaseConfig.projectId}.firebaseapp.com`
+    : firebaseConfig.authDomain;
 
   return {
     ...firebaseConfig,

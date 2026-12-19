@@ -28,7 +28,10 @@ let cachedGoogleUserEmail: string | null = null;
 
 function ensureFirebaseAuth(): Auth {
   if (!cachedApp) {
-    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    const effectiveConfig = firebaseConfig.projectId
+      ? { ...firebaseConfig, authDomain: `${firebaseConfig.projectId}.firebaseapp.com` }
+      : firebaseConfig;
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(effectiveConfig);
   }
   if (!cachedAuth) {
     cachedAuth = getAuth(cachedApp);
