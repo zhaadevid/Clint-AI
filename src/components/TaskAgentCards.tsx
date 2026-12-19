@@ -27,7 +27,7 @@ interface TaskAgentCardsProps {
   onOpenWorkspacePreview: (taskId: string, entryPath: string) => void;
 }
 
-function isMobileWorkspaceProject(params: {
+export function isMobileWorkspaceProject(params: {
   appType?: PromptAppType;
   files?: WorkspaceFileInfo[];
   title?: string;
@@ -38,14 +38,17 @@ function isMobileWorkspaceProject(params: {
       (f) =>
         /\.(dart|kt|kts|java|swift|gradle)$/i.test(f.path) ||
         f.path === "pubspec.yaml" ||
+        f.path.endsWith("/pubspec.yaml") ||
         f.path.startsWith("android/") ||
         f.path.startsWith("ios/") ||
-        f.path.endsWith(".apk")
+        f.path.endsWith(".apk") ||
+        /^res\/layout\/.+\.xml$/i.test(f.path) ||
+        /(?:^|\/)AndroidManifest\.xml$/i.test(f.path)
     )
   ) {
     return true;
   }
-  if (params.title && /\b(apk|flutter|android|mobile\s*app)\b/i.test(params.title)) {
+  if (params.title && /\b(apk|flutter|kotlin|java|compose|android|mobile\s*app)\b/i.test(params.title)) {
     return true;
   }
   return false;
@@ -210,17 +213,32 @@ const FinalReportView: React.FC<{
         {report.summary}
       </p>
 
-      {!isMobileProject && previewEntryPath && onOpenPreview && (
+      {isMobileProject && onOpenPreview ? (
         <div>
           <button
             type="button"
-            onClick={() => onOpenPreview(taskId, previewEntryPath)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white transition-colors whitespace-nowrap"
+            onClick={() => onOpenPreview(taskId, "__mobile__")}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white transition-colors whitespace-nowrap"
           >
             <FontAwesomeIcon icon={faEye} className="text-[11px]" />
-            <span>Buka Pratinjau</span>
+            <span>Pratinjau Aplikasi</span>
           </button>
         </div>
+      ) : (
+        !isMobileProject &&
+        previewEntryPath &&
+        onOpenPreview && (
+          <div>
+            <button
+              type="button"
+              onClick={() => onOpenPreview(taskId, previewEntryPath)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white transition-colors whitespace-nowrap"
+            >
+              <FontAwesomeIcon icon={faEye} className="text-[11px]" />
+              <span>Buka Pratinjau</span>
+            </button>
+          </div>
+        )
       )}
 
       {report.deliverables.length > 0 && (
@@ -265,11 +283,18 @@ export const TaskAgentCards: React.FC<TaskAgentCardsProps> = ({
     title: taskData.finalReport?.title || taskData.plan?.title,
   });
 
+  const showQuickMobilePreview =
+    isMobileProject &&
+    !taskData.finalReport &&
+    (taskData.workspaceFiles?.length ?? 0) > 0 &&
+    taskData.phase !== "error";
+
   const hasVisibleContent = Boolean(
     showResolvedClarification ||
       (taskData.installedSkills && taskData.installedSkills.length > 0) ||
       taskData.verification ||
-      taskData.finalReport
+      taskData.finalReport ||
+      showQuickMobilePreview
   );
 
   if (!hasVisibleContent) return null;
@@ -306,6 +331,19 @@ export const TaskAgentCards: React.FC<TaskAgentCardsProps> = ({
           report={taskData.finalReport}
           onOpenPreview={onOpenWorkspacePreview}
         />
+      )}
+
+      {showQuickMobilePreview && (
+        <div>
+          <button
+            type="button"
+            onClick={() => onOpenWorkspacePreview(taskData.taskId, "__mobile__")}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white transition-colors whitespace-nowrap"
+          >
+            <FontAwesomeIcon icon={faEye} className="text-[11px]" />
+            <span>Pratinjau Aplikasi</span>
+          </button>
+        </div>
       )}
     </div>
   );

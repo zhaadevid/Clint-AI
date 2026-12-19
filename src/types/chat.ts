@@ -209,7 +209,15 @@ export interface ArtifactItem {
   title: string;
   language: string;
   code: string;
+  kind?: "code" | "web" | "mobile";
+  taskId?: string;
+  workspaceFiles?: WorkspaceFileInfo[];
   previewUrl?: string;
+  siblingFiles?: Array<{
+    name?: string;
+    language: string;
+    code: string;
+  }>;
 }
 
 export type CallPace = "relaxed" | "normal" | "brisk";

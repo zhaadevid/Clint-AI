@@ -16,6 +16,7 @@ import { CodeEditorPane } from "./CodeEditorPane";
 import { LivePreviewPane } from "./LivePreviewPane";
 import { TerminalConsolePane } from "./TerminalConsolePane";
 import { IdeFileDocument, IdeTreeEntry, PreviewConsoleEntry } from "./types";
+import { isMobileWorkspaceFilePath } from "../../utils/projectReset";
 
 interface AgentIdePanelProps {
   taskId: string;
@@ -24,6 +25,7 @@ interface AgentIdePanelProps {
   appType?: PromptAppType;
   workflowPhase: AgentWorkflowPhase;
   syncSignal: number;
+  resetSignal?: number;
   previewUrlHint?: string;
   requestedFileOpen?: { path: string; seq: number } | null;
   requestedPreviewOpen?: { entryPath?: string; seq: number } | null;
@@ -56,6 +58,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
   appType,
   workflowPhase,
   syncSignal,
+  resetSignal = 0,
   previewUrlHint,
   requestedFileOpen,
   requestedPreviewOpen,
@@ -70,6 +73,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
   const docsRef = useRef(documentsByPath);
   docsRef.current = documentsByPath;
   const prevTaskIdRef = useRef(taskId);
+  const prevResetSignalRef = useRef(resetSignal);
   const activeTabRef = useRef(state.context.activeFilePath);
   activeTabRef.current = state.context.activeFilePath;
   const prevIsMobileRef = useRef(false);
@@ -192,10 +196,28 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
             .filter(
               (e) =>
                 e.type === "file" &&
-                (e.path === "pubspec.yaml" || /\.(dart|kt|kts|java|swift)$/i.test(e.path))
+                (isMobileWorkspaceFilePath(e.path) ||
+                  /^res\/.*\.xml$/i.test(e.path) ||
+                  /build\.gradle(\.kts)?$/i.test(e.path) ||
+                  e.path === "pubspec.yaml")
             )
-            .slice(0, 6);
+            .slice(0, 20);
           for (const target of preloadMobileTargets) {
+            if (!docsRef.current[target.path]) {
+              void loadFileContent(target.path, false);
+            }
+          }
+        } else {
+          const preloadWebTargets = nextEntries
+            .filter(
+              (e) =>
+                e.type === "file" &&
+                !e.path.startsWith("node_modules/") &&
+                !e.path.startsWith("dist/") &&
+                /\.(html|htm|css|scss|js|mjs|jsx|ts|tsx|json|svg)$/i.test(e.path)
+            )
+            .slice(0, 40);
+          for (const target of preloadWebTargets) {
             if (!docsRef.current[target.path]) {
               void loadFileContent(target.path, false);
             }
@@ -219,6 +241,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
   useEffect(() => {
     if (prevTaskIdRef.current !== taskId) {
       prevTaskIdRef.current = taskId;
+      prevIsMobileRef.current = false;
       setDocumentsByPath({});
       setEntries([]);
       setConsoleEntries([]);
@@ -227,6 +250,19 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
     }
     void refreshTree(true);
   }, [taskId, refreshTree, previewUrlHint, send]);
+
+  useEffect(() => {
+    if (resetSignal > 0 && resetSignal !== prevResetSignalRef.current) {
+      prevResetSignalRef.current = resetSignal;
+      prevIsMobileRef.current = false;
+      setDocumentsByPath({});
+      setEntries([]);
+      setConsoleEntries([]);
+      setServerPreviewUrl(undefined);
+      send({ type: "RESET_FOR_TASK" });
+      void refreshTree(true);
+    }
+  }, [resetSignal, refreshTree, send]);
 
   useEffect(() => {
     if (syncSignal > 0) {
@@ -428,14 +464,7 @@ export const AgentIdePanel: React.FC<AgentIdePanelProps> = ({
   const isMobileApp = useMemo(
     () =>
       appType === "Mobile App" ||
-      allFilePaths.some(
-        (p) =>
-          /\.(dart|kt|kts|java|swift|gradle)$/i.test(p) ||
-          p === "pubspec.yaml" ||
-          p.startsWith("android/") ||
-          p.startsWith("ios/") ||
-          p.endsWith(".apk")
-      ),
+      allFilePaths.some((p) => isMobileWorkspaceFilePath(p)),
     [appType, allFilePaths]
   );
 

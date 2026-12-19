@@ -385,6 +385,42 @@ export function resolveTaskIdBySlug(slug: string): string | null {
   return null;
 }
 
+export function clearProjectSlug(taskId: string): void {
+  const trimmed = taskId.trim();
+  if (!trimmed) return;
+  const safeTaskId = sanitizeId(trimmed);
+  try {
+    const reg = readSlugRegistry();
+    let changed = false;
+    for (const [slug, mapped] of Object.entries(reg)) {
+      if (mapped === safeTaskId || mapped === trimmed) {
+        delete reg[slug];
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeSlugRegistry(reg);
+    }
+  } catch {
+    // Non-fatal registry cleanup failure
+  }
+}
+
+export function workspaceResetProject(taskId: string): number {
+  clearProjectSlug(taskId);
+  const rootDir = getSafeTaskDir(taskId, false);
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    return 0;
+  }
+  let removed = 0;
+  for (const entry of fs.readdirSync(rootDir)) {
+    const full = path.join(rootDir, entry);
+    fs.rmSync(full, { recursive: true, force: true });
+    removed += 1;
+  }
+  return removed;
+}
+
 export function resolveSafeWorkspacePath(
   taskId: string,
   relPath: string,

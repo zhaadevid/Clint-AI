@@ -652,20 +652,28 @@ class GraphitiTemporalGraph {
       recency: Math.max(0, 1 - idx * 0.03),
     }));
 
+    const rawQuery = (params.query || "").trim();
+    const explicitCrossChatRef =
+      /\b(ingat|inget|kemarin|kemaren|sebelumnya|lalu|tadi\s+di\s+chat|chat\s+(lain|sebelumnya|kemarin|lama)|obrolan\s+(lain|sebelumnya)|percakapan\s+(lain|sebelumnya)|topik\s+lain|proyek\s+(tadi|kemarin|sebelumnya)|pernah\s+(saya|aku|ku|kita)\s+(bahas|bilang|tanya)|memori|preferensi\s+(saya|ku|aku))\b/i.test(
+        rawQuery
+      );
+
     const selectedFacts: GraphitiEdge[] = [];
     const seenFactIds = new Set<string>();
     for (const item of [...scoredFacts].sort((a, b) => b.match - a.match || b.recency - a.recency)) {
-      if (selectedFacts.length >= 6) break;
-      if (item.match > 0) {
+      if (selectedFacts.length >= (explicitCrossChatRef ? 6 : 3)) break;
+      if (item.match >= (explicitCrossChatRef ? 0.2 : 0.45)) {
         selectedFacts.push(item.edge);
         seenFactIds.add(item.edge.uuid);
       }
     }
-    for (const item of scoredFacts) {
-      if (selectedFacts.length >= 12) break;
-      if (!seenFactIds.has(item.edge.uuid)) {
-        selectedFacts.push(item.edge);
-        seenFactIds.add(item.edge.uuid);
+    if (explicitCrossChatRef) {
+      for (const item of scoredFacts) {
+        if (selectedFacts.length >= 8) break;
+        if (!seenFactIds.has(item.edge.uuid)) {
+          selectedFacts.push(item.edge);
+          seenFactIds.add(item.edge.uuid);
+        }
       }
     }
 
@@ -726,18 +734,22 @@ class GraphitiTemporalGraph {
 
     const selectedChats: CandidateChat[] = [];
     const seenChatKeys = new Set<string>();
+    const minChatMatch = explicitCrossChatRef ? 0.15 : 0.45;
+    const maxMatchedChats = explicitCrossChatRef ? 3 : 2;
     for (const item of [...scoredChats].sort((a, b) => b.match - a.match || b.recency - a.recency)) {
-      if (selectedChats.length >= 3) break;
-      if (item.match > 0) {
+      if (selectedChats.length >= maxMatchedChats) break;
+      if (item.match >= minChatMatch) {
         selectedChats.push(item.chat);
         seenChatKeys.add(item.chat.key);
       }
     }
-    for (const item of scoredChats) {
-      if (selectedChats.length >= 6) break;
-      if (!seenChatKeys.has(item.chat.key)) {
-        selectedChats.push(item.chat);
-        seenChatKeys.add(item.chat.key);
+    if (explicitCrossChatRef || !rawQuery) {
+      for (const item of scoredChats) {
+        if (selectedChats.length >= 4) break;
+        if (!seenChatKeys.has(item.chat.key)) {
+          selectedChats.push(item.chat);
+          seenChatKeys.add(item.chat.key);
+        }
       }
     }
 
@@ -754,7 +766,7 @@ class GraphitiTemporalGraph {
 
     const sections: string[] = [];
     sections.push(
-      "MEMORI & KONTEKS PERCAKAPAN SEBELUMNYA (gunakan secara alami bila relevan atau ditanyakan; jangan mengarang detail yang tidak tertulis di sini dan jangan menyebut istilah teknis penyimpanan):"
+      "REFERENSI LATAR BELAKANG DIAM-DIAM (OPSIONAL): DILARANG sering-sering mengungkit, menyinggung, atau membahas topik dari halaman/sesi chat lain. Hanya rujuk riwayat chat lain jika pengguna sendiri secara eksplisit menanyakannya atau benar-benar krusial untuk menjawab pertanyaan saat ini. Fokus utama 100% pada percakapan sekarang."
     );
 
     if (cleanUserName) {

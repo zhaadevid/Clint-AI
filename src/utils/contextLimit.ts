@@ -1,6 +1,12 @@
+import { sanitizeAccountScope } from "./storage";
+
 export const MAX_CONTEXT_TOKENS = 1_000_000;
 export const CONTEXT_RESET_INTERVAL_MS = 12 * 60 * 60 * 1000;
-const CONTEXT_USAGE_STORAGE_KEY = "clint_context_usage_v1";
+const CONTEXT_USAGE_STORAGE_KEY_PREFIX = "clint_context_usage_v1";
+
+function getContextUsageKey(accountUid?: string | null): string {
+  return `${CONTEXT_USAGE_STORAGE_KEY_PREFIX}:${sanitizeAccountScope(accountUid)}`;
+}
 
 export interface ContextUsageState {
   windowStart: number;
@@ -119,9 +125,12 @@ function sanitizeNumber(raw: unknown): number {
   return Math.round(raw);
 }
 
-export function loadContextUsage(now = Date.now()): ContextUsageState {
+export function loadContextUsage(
+  now = Date.now(),
+  accountUid?: string | null
+): ContextUsageState {
   try {
-    const raw = localStorage.getItem(CONTEXT_USAGE_STORAGE_KEY);
+    const raw = localStorage.getItem(getContextUsageKey(accountUid));
     if (!raw) return createEmptyContextUsage(now);
     const parsed = JSON.parse(raw) as Partial<ContextUsageState>;
     const lockedUntil =
@@ -145,7 +154,7 @@ export function loadContextUsage(now = Date.now()): ContextUsageState {
     };
     const normalized = resetContextUsageIfExpired(candidate, now);
     if (normalized !== candidate) {
-      saveContextUsage(normalized);
+      saveContextUsage(normalized, accountUid);
     }
     return normalized;
   } catch {
@@ -153,9 +162,12 @@ export function loadContextUsage(now = Date.now()): ContextUsageState {
   }
 }
 
-export function saveContextUsage(usage: ContextUsageState): void {
+export function saveContextUsage(
+  usage: ContextUsageState,
+  accountUid?: string | null
+): void {
   try {
-    localStorage.setItem(CONTEXT_USAGE_STORAGE_KEY, JSON.stringify(usage));
+    localStorage.setItem(getContextUsageKey(accountUid), JSON.stringify(usage));
   } catch {
     // Ignore storage quota / private browsing errors
   }

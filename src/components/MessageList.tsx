@@ -188,8 +188,16 @@ function deriveLiveActivityLabel(params: {
 
 function cleanThoughtNoise(raw: string): string {
   return raw
+    .replace(/<\/?think>/gi, "")
+    .replace(/<\/?thought>/gi, "")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1")
+    .replace(/```[a-zA-Z0-9_-]*\s*/g, "")
     .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/__(.*?)__/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
+    .replace(/~~(.*?)~~/g, "$1")
+    .replace(/(?:^|\s)#{1,6}\s*/g, " ")
+    .replace(/[*`~]+/g, "")
     .replace(
       /\b(createTaskPlan|askClarification|requestApproval|updatePlanStep|workspaceWriteFile|workspaceEditFile|workspaceReadFile|verifyWorkspace|runTestScript|submitFinalReport|installSkill|executeSkill|installWorkspacePackages|runWorkspaceCommand|inspectWebViewport|antiSlopAudit|devtoolsOpenPage|devtoolsInspect|devtoolsInteract|graphitiAddEpisode|graphitiSearch|gptResearcher|webSearch|scrapeApp|anti[- ]?slop|antislop|chrome\s*devtools(\s*mcp)?|devtools\s*mcp|droid\s*lab\s*mcp|graphiti|firecrawl)\b/gi,
       ""
@@ -201,6 +209,8 @@ function cleanThoughtNoise(raw: string): string {
 function extractConciseThoughtSteps(thoughtText?: string): string[] {
   if (!thoughtText || !thoughtText.trim()) return [];
   const rawChunks = thoughtText
+    .replace(/<\/?think>/gi, "")
+    .replace(/<\/?thought>/gi, "")
     .split(/(?<=[.!?])\s+|\n+/)
     .map((line) => line.replace(/^[-*#>\d.)\s]+/, "").trim())
     .filter((line) => line.length >= 10);

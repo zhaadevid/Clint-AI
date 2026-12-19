@@ -85,9 +85,19 @@ export function applySecurityHeaders(req: Request, res: Response, next: NextFunc
     );
   }
 
-  // Avoid blocking embedded project previews (/p/<slug>/) or API responses with page CSP
+  // Avoid blocking embedded project previews (/p/<slug>/ and /preview/<taskId>/) or API responses with page CSP
   const isApi = reqPath.startsWith("/api/") || reqPath === "/api";
-  const isProjectPreview = reqPath.startsWith("/p/") || reqPath === "/p";
+  const isProjectPreview =
+    reqPath.startsWith("/p/") ||
+    reqPath === "/p" ||
+    reqPath.startsWith("/preview/") ||
+    reqPath === "/preview";
+
+  if (isProjectPreview) {
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  }
 
   if (!isApi && !isProjectPreview) {
     const frameAncestors = prodMain

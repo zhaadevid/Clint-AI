@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronUp } from "lucide-react";
 
 export type PromptAgentId = "qwen" | "gemini" | "meta";
 export type PromptAppType = "Web App" | "Mobile App";
@@ -9,37 +9,66 @@ export interface PromptAgentOption {
   id: PromptAgentId;
   name: string;
   modelId: string;
+  description: string;
   icon: React.ReactNode;
 }
 
+export const GEMINI_VARIANT_OPTIONS = [
+  {
+    id: "gemini",
+    label: "Gemini Otomatis",
+    description: "Hydrogen untuk bangun proyek, Flash Lite untuk chat cepat",
+  },
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    description: "Penalaran mendalam & arsitektur kode lengkap",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash Lite",
+    description: "Respons cepat, hemat, dan multimodal",
+  },
+] as const;
+
 export const QwenIcon: React.FC<{ className?: string }> = ({ className = "size-5" }) => (
-  <img
-    src="/assets/aistudio/qwen_140b7d8b.jpg"
-    alt=""
-    aria-hidden="true"
-    draggable={false}
-    className={`rounded-full object-cover select-none ${className}`}
-  />
+  <span className={`inline-flex items-center justify-center overflow-hidden rounded-full shrink-0 ${className}`}>
+    <img
+      src="/assets/aistudio/qwen_140b7d8b.jpg"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="h-full w-full object-cover select-none"
+    />
+  </span>
 );
 
 export const GeminiIcon: React.FC<{ className?: string }> = ({ className = "size-5" }) => (
-  <img
-    src="/assets/aistudio/gemini_ee522449.jpg"
-    alt=""
-    aria-hidden="true"
-    draggable={false}
-    className={`rounded-full object-cover bg-white p-[1px] select-none ${className}`}
-  />
+  <span
+    className={`inline-flex items-center justify-center overflow-hidden rounded-full bg-white shrink-0 ${className}`}
+  >
+    <img
+      src="/assets/aistudio/gemini_ee522449.jpg"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="h-full w-full object-contain scale-[1.46] select-none"
+    />
+  </span>
 );
 
 export const MetaIcon: React.FC<{ className?: string }> = ({ className = "size-5" }) => (
-  <img
-    src="/assets/aistudio/meta_83a35dac.jpg"
-    alt=""
-    aria-hidden="true"
-    draggable={false}
-    className={`rounded-full object-cover bg-white p-[1px] select-none ${className}`}
-  />
+  <span
+    className={`inline-flex items-center justify-center overflow-hidden rounded-full bg-white shrink-0 ${className}`}
+  >
+    <img
+      src="/assets/aistudio/meta_83a35dac.jpg"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="h-full w-full object-cover scale-[1.08] select-none"
+    />
+  </span>
 );
 
 export const PROMPT_AGENTS: PromptAgentOption[] = [
@@ -47,18 +76,21 @@ export const PROMPT_AGENTS: PromptAgentOption[] = [
     id: "qwen",
     name: "Qwen",
     modelId: "qwen",
+    description: "Serbaguna untuk analisis & pemrograman",
     icon: <QwenIcon className="size-5" />,
   },
   {
     id: "gemini",
     name: "Gemini",
     modelId: "gemini",
+    description: "Multimodal, cepat, dan penalaran kode",
     icon: <GeminiIcon className="size-5" />,
   },
   {
     id: "meta",
     name: "Meta",
     modelId: "meta",
+    description: "Konteks panjang & reasoning terarah",
     icon: <MetaIcon className="size-5" />,
   },
 ];
@@ -71,7 +103,17 @@ export function getAgentByModelId(modelId: string): PromptAgentOption {
   if (lower === "meta" || lower.includes("meta") || lower.includes("muse") || lower.includes("llama")) {
     return PROMPT_AGENTS[2];
   }
-  return PROMPT_AGENTS[0];
+  if (lower === "qwen" || lower.includes("qwen")) {
+    return PROMPT_AGENTS[0];
+  }
+  return PROMPT_AGENTS[1];
+}
+
+export function getSelectedModelDisplayLabel(modelId?: string): string {
+  const lower = (modelId || "").trim().toLowerCase();
+  const geminiVariant = GEMINI_VARIANT_OPTIONS.find((v) => v.id === lower);
+  if (geminiVariant) return geminiVariant.label;
+  return getAgentByModelId(lower).name;
 }
 
 const APP_TYPE_ORDER: PromptAppType[] = ["Web App", "Mobile App"];
@@ -102,19 +144,18 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
   onSelectModel,
   onSubmit,
   isDark = false,
-  placeholder = "Bangun web app, aplikasi mobile Flutter, atau tulis tugas...",
+  placeholder = "Bangun web app, aplikasi mobile Flutter/Kotlin/Java, atau tulis tugas...",
   className = "",
 }) => {
-  const [internalAgent, setInternalAgent] = useState<PromptAgentOption>(
-    () => (controlledModel ? getAgentByModelId(controlledModel) : PROMPT_AGENTS[0])
+  const [internalModel, setInternalModel] = useState<string>(
+    () => controlledModel || "gemini"
   );
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [internalAppType, setInternalAppType] = useState<PromptAppType>("Web App");
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const selectedAgent = controlledModel
-    ? getAgentByModelId(controlledModel)
-    : internalAgent;
+  const activeModelId = controlledModel || internalModel;
+  const selectedAgent = getAgentByModelId(activeModelId);
   const appType = controlledAppType ?? internalAppType;
 
   useEffect(() => {
@@ -147,11 +188,11 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
     }
   };
 
-  const handleChooseAgent = (agent: PromptAgentOption) => {
+  const handleChooseModelId = (modelId: string) => {
     if (onSelectModel) {
-      onSelectModel(agent.modelId);
+      onSelectModel(modelId);
     } else {
-      setInternalAgent(agent);
+      setInternalModel(modelId);
     }
     setIsMenuOpen(false);
   };
@@ -159,10 +200,12 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
   const triggerSubmit = () => {
     onSubmit({
       message: value,
-      agent: selectedAgent,
+      agent: { ...selectedAgent, modelId: activeModelId },
       appType,
     });
   };
+
+  const normalizedActiveModel = activeModelId.toLowerCase();
 
   return (
     <div
@@ -174,51 +217,120 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
           <AnimatePresence>
             {isMenuOpen && (
               <motion.div
-                initial={{ opacity: 0, y: 10, filter: "blur(8px)" }}
-                animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                exit={{ opacity: 0, y: 16, filter: "blur(8px)" }}
-                transition={{
-                  type: "spring",
-                  stiffness: 400,
-                  damping: 30,
-                  mass: 0.8,
-                }}
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                transition={{ duration: 0.16, ease: "easeOut" }}
                 role="listbox"
-                aria-label="Pilih penyedia model AI"
-                className={`absolute -top-16 left-0 z-30 flex w-fit origin-bottom-left items-center gap-1.5 rounded-full border p-1.5 backdrop-blur-xl shadow-lg ${
+                aria-label="Pilih model AI"
+                className={`absolute bottom-full left-0 mb-2.5 z-40 w-[min(320px,calc(100vw-2rem))] origin-bottom-left rounded-2xl border p-1.5 shadow-xl backdrop-blur-xl ${
                   isDark
-                    ? "border-[#3E3E3A] bg-[#1F1E1C]/95"
-                    : "border-[#E4E1D8] bg-[#FAF9F5]/95"
+                    ? "border-[#3E3E3A] bg-[#1F1E1C]/98 text-[#ECEAE4]"
+                    : "border-[#E4E1D8] bg-[#FFFFFF]/98 text-[#1F1E1C]"
                 }`}
               >
-                {PROMPT_AGENTS.map((agent) => {
-                  const active = selectedAgent.id === agent.id;
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      aria-label={agent.name}
-                      title={agent.name}
-                      onClick={() => handleChooseAgent(agent)}
-                      className={`flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3 transition-all active:scale-95 sm:h-11 ${
-                        active
-                          ? isDark
-                            ? "border border-[#D97757]/60 bg-[#2D2B28] text-[#D97757] shadow-xs"
-                            : "border border-[#C25A38]/40 bg-[#FFFFFF] text-[#C25A38] shadow-xs"
-                          : isDark
-                            ? "text-[#B6B4AC] hover:bg-white/[0.06] hover:text-[#ECEAE4]"
-                            : "text-[#5E5B54] hover:bg-[#EFECE6] hover:text-[#1F1E1C]"
-                      }`}
-                    >
-                      <span className="shrink-0">{agent.icon}</span>
-                      <span className="text-[12.5px] font-medium whitespace-nowrap">
-                        {agent.name}
-                      </span>
-                    </button>
-                  );
-                })}
+                <div
+                  className={`px-2.5 py-1.5 text-[11px] font-medium ${
+                    isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                  }`}
+                >
+                  Pilih Model AI
+                </div>
+
+                <div className="space-y-0.5">
+                  {PROMPT_AGENTS.map((agent) => {
+                    const active = selectedAgent.id === agent.id;
+                    return (
+                      <div key={agent.id}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => handleChooseModelId(agent.modelId)}
+                          className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            active
+                              ? isDark
+                                ? "bg-[#2D2B28] text-[#ECEAE4]"
+                                : "bg-[#F6F3EC] text-[#1F1E1C]"
+                              : isDark
+                                ? "text-[#C5C2B8] hover:bg-white/[0.05] hover:text-[#ECEAE4]"
+                                : "text-[#4A4741] hover:bg-[#FAF9F5] hover:text-[#1F1E1C]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {agent.icon}
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium leading-tight">
+                                {agent.name}
+                              </div>
+                              <div
+                                className={`text-[11px] truncate ${
+                                  isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                                }`}
+                              >
+                                {agent.description}
+                              </div>
+                            </div>
+                          </div>
+                          {active && (
+                            <Check
+                              className={`size-3.5 shrink-0 ${
+                                isDark ? "text-[#D97757]" : "text-[#C25A38]"
+                              }`}
+                            />
+                          )}
+                        </button>
+
+                        {agent.id === "gemini" && (
+                          <div
+                            className={`mt-0.5 mb-1 ml-3 pl-2.5 border-l space-y-0.5 ${
+                              isDark ? "border-[#383632]" : "border-[#E4E1D8]"
+                            }`}
+                          >
+                            {GEMINI_VARIANT_OPTIONS.map((variant) => {
+                              const isVariantActive =
+                                normalizedActiveModel === variant.id;
+                              return (
+                                <button
+                                  key={variant.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isVariantActive}
+                                  onClick={() => handleChooseModelId(variant.id)}
+                                  className={`w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                                    isVariantActive
+                                      ? isDark
+                                        ? "bg-[#D97757]/16 text-[#D97757]"
+                                        : "bg-[#C25A38]/10 text-[#C25A38]"
+                                      : isDark
+                                        ? "text-[#B6B4AC] hover:bg-white/[0.04]"
+                                        : "text-[#5E5B54] hover:bg-[#FAF9F5]"
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-[12px] font-medium leading-tight truncate">
+                                      {variant.label}
+                                    </div>
+                                    <div
+                                      className={`text-[10.5px] truncate ${
+                                        isDark ? "text-[#8E8C85]" : "text-[#7A766D]"
+                                      }`}
+                                    >
+                                      {variant.description}
+                                    </div>
+                                  </div>
+                                  {isVariantActive && (
+                                    <Check className="size-3 shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
@@ -237,8 +349,8 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
                 layoutId={`landing-agent-${selectedAgent.id}`}
                 onClick={() => setIsMenuOpen((prev) => !prev)}
                 aria-expanded={isMenuOpen}
-                aria-label={`Model aktif: ${selectedAgent.name}. Klik untuk mengganti`}
-                title={`Model aktif: ${selectedAgent.name}`}
+                aria-label={`Model aktif: ${getSelectedModelDisplayLabel(activeModelId)}. Klik untuk mengganti`}
+                title={`Model aktif: ${getSelectedModelDisplayLabel(activeModelId)}`}
                 className={`mt-0.5 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-[#D97757] ${
                   isDark
                     ? "border-[#3E3E3A] bg-[#2D2B28] hover:border-[#D97757]"

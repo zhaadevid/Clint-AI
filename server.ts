@@ -59,6 +59,15 @@ import {
 } from "./server/securityMiddleware.ts";
 import { classifyPromptIntent } from "./src/utils/intentClassifier.ts";
 import {
+  detectNewDistinctProjectBuild,
+  isMobileWorkspaceFilePath,
+} from "./src/utils/projectReset.ts";
+import {
+  createBackgroundJob,
+  getBackgroundJob,
+  listBackgroundJobsForUser,
+} from "./server/backgroundJobs.ts";
+import {
   graphitiMemory,
   normalizeMemoryGroupId,
   shouldExtractFactsFromTurn,
@@ -111,6 +120,7 @@ import {
   workspaceListEntries,
   workspaceCreateFolder,
   workspaceRenameEntry,
+  workspaceResetProject,
   runWorkspacePlugin,
   runWorkspaceCommand,
   installWorkspacePackages,
@@ -130,6 +140,7 @@ import {
   workspaceApplyPatch,
   setWorkspaceTodos,
   getWorkspaceTodos,
+  clearWorkspaceTodos,
 } from "./server/opencodeBase.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -365,17 +376,53 @@ function serveTaskWorkspaceFile(
     }
 
     if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      const candidateFallbacks = [
+        `public/${baseTargetRel}`,
+        `src/${baseTargetRel}`,
+        `dist/${baseTargetRel}`,
+      ];
+      for (const relCandidate of candidateFallbacks) {
+        try {
+          const fallbackPath = resolveSafeWorkspacePath(taskId, relCandidate, {
+            create: false,
+            allowHidden: false,
+          }).fullPath;
+          if (fs.existsSync(fallbackPath) && fs.statSync(fallbackPath).isFile()) {
+            fullPath = fallbackPath;
+            break;
+          }
+        } catch {
+          // Ignore invalid fallback path
+        }
+      }
+    }
+
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
       const hasExtension = Boolean(path.extname(baseTargetRel));
       const acceptsHtml = String(req.headers.accept || "").includes("text/html");
       if (!hasExtension && acceptsHtml && baseTargetRel !== "index.html") {
-        const spaIndex = hasDistBuild
-          ? distIndex
-          : resolveSafeWorkspacePath(taskId, "index.html", {
+        const spaCandidates = [
+          hasDistBuild ? "dist/index.html" : "index.html",
+          "public/index.html",
+          "src/index.html",
+        ];
+        let matchedSpa = "";
+        for (const cand of spaCandidates) {
+          try {
+            const p = resolveSafeWorkspacePath(taskId, cand, {
               create: false,
               allowHidden: false,
             }).fullPath;
-        if (fs.existsSync(spaIndex) && fs.statSync(spaIndex).isFile()) {
-          fullPath = spaIndex;
+            if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+              matchedSpa = p;
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (matchedSpa) {
+          fullPath = matchedSpa;
         } else {
           sendPreviewNotFound(req, res, "Halaman proyek tidak ditemukan", "File index.html proyek tidak ditemukan.");
           return;
@@ -393,6 +440,9 @@ function serveTaskWorkspaceFile(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
     res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
 
     const hostname = getRequestHostname(req);
     const ext = path.extname(fullPath).toLowerCase();
@@ -413,13 +463,35 @@ function serveTaskWorkspaceFile(
       );
     }
 
-    // Rewrite root-relative `/assets/...` or `/src/...` links in HTML so subpath `/p/<slug>/` renders cleanly
+    // Rewrite root-relative `/styles.css`, `/app.js`, `/assets/...` links in HTML to the preview mount prefix
+    // so both root `index.html` and nested `.html` pages load CSS, JS, and assets cleanly together.
     if (ext === ".html" || ext === ".htm") {
       let html = fs.readFileSync(fullPath, "utf-8");
+      const reqPathMatch = (req.path || "").match(/^\/(p|preview)\/([^/]+)/i);
+      const mountPrefix = reqPathMatch
+        ? `/${reqPathMatch[1].toLowerCase()}/${encodeURIComponent(decodeURIComponent(reqPathMatch[2]))}/`
+        : "./";
       html = html.replace(
-        /\b(src|href)=("|\')\/(?!\/)([^"\']*)\2/gi,
-        (_m, attr: string, quote: string, rest: string) => `${attr}=${quote}./${rest}${quote}`
+        /\b(src|href|action)=("|\')\/(?!\/|(?:p|preview)\/)([^"\']*)\2/gi,
+        (_m, attr: string, quote: string, rest: string) =>
+          `${attr}=${quote}${mountPrefix}${rest}${quote}`
       );
+      html = html.replace(
+        /url\(\s*("|\')?\/(?!\/|(?:p|preview)\/)([^)"\']+)\1?\s*\)/gi,
+        (_m, quote: string | undefined, rest: string) =>
+          `url(${quote || ""}${mountPrefix}${rest}${quote || ""})`
+      );
+
+      // Provide a safe in-memory fallback for localStorage/sessionStorage inside opaque sandboxed previews
+      const storageShim = `<script>(function(){try{var k="__clint_ls_probe";window.localStorage.setItem(k,"1");window.localStorage.removeItem(k);}catch(e){var mem=function(){var s={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(s,k)?s[k]:null;},setItem:function(k,v){s[String(k)]=String(v);},removeItem:function(k){delete s[String(k)];},clear:function(){s={};},key:function(i){return Object.keys(s)[i]||null;},get length(){return Object.keys(s).length;}};};try{Object.defineProperty(window,"localStorage",{value:mem(),configurable:true});}catch(_){}try{Object.defineProperty(window,"sessionStorage",{value:mem(),configurable:true});}catch(_){}}})();</script>`;
+      if (/<head\b[^>]*>/i.test(html)) {
+        html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${storageShim}`);
+      } else if (/<html\b[^>]*>/i.test(html)) {
+        html = html.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${storageShim}</head>`);
+      } else {
+        html = `${storageShim}\n${html}`;
+      }
+
       res.send(html);
       return;
     }
@@ -1002,13 +1074,13 @@ interface ChatHistoryMessage {
 
 const STYLE_INSTRUCTIONS: Record<string, string> = {
   normal:
-    "Berikan jawaban yang seimbang, jelas, terstruktur rapi, dan mudah dipahami.",
+    "Gunakan bahasa yang santai, natural, hangat, mengalir seperti ngobrol dengan rekan yang paham bidangnya, tidak kaku, tidak seperti robot atau laporan formal kecuali konteksnya memang formal.",
   concise:
-    "Berikan jawaban yang sangat ringkas, langsung pada inti persoalan, dan padat informasi tanpa basa-basi.",
+    "Berikan jawaban yang singkat, padat, natural, dan langsung ke inti tanpa basa-basi.",
   formal:
     "Gunakan bahasa yang formal, profesional, sistematis, dan sesuai untuk dokumen atau komunikasi bisnis.",
   explanatory:
-    "Berikan penjelasan yang mendalam, edukatif, bertahap, lengkap dengan contoh dan analogi yang membantu pemahaman.",
+    "Berikan penjelasan yang mendalam, edukatif, bertahap, dengan bahasa yang enak dibaca serta contoh atau analogi yang mudah dipahami.",
 };
 
 function buildSystemInstruction(
@@ -1020,12 +1092,12 @@ function buildSystemInstruction(
 ): string {
   const styleNote = STYLE_INSTRUCTIONS[style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
-    "Anda adalah asisten AI yang cerdas, teliti, jujur, dan rapi dalam menyajikan informasi.",
-    "Gunakan bahasa yang sama dengan bahasa pengguna (jika pengguna menulis dalam Bahasa Indonesia, balas dalam Bahasa Indonesia yang natural dan baik).",
+    "Anda adalah asisten AI yang cerdas, jujur, nyambung diajak ngobrol, dan langsung membantu.",
+    "Gunakan bahasa yang sama dengan pengguna. Untuk Bahasa Indonesia, gunakan gaya bahasa sehari-hari yang natural, luwes, enak dibaca, dan tidak kaku (hindari kalimat pembuka klise atau gaya laporan birokratis seperti 'Tentu, dengan senang hati saya bantu...' atau 'Berikut adalah penjelasan mengenai...'). Ikuti nada bicara pengguna: kalau pengguna santai, balas dengan santai tapi tetap jelas dan akurat.",
     deepResearch
       ? "TERAPKAN PENALARAN MENDALAM & KOMPLEKS: uraikan masalah menjadi komponen inti, verifikasi fakta lintas sumber, pertimbangkan sudut pandang alternatif, lalu sintesiskan jawaban paling akurat dan terstruktur."
-      : "Berikan jawaban yang akurat, langsung pada inti, dan tetap teliti.",
-    "Format jawaban dengan Markdown yang bersih dan terstruktur (judul seperlunya, daftar poin rapi, tabel bila membandingkan data, dan blok kode berlabel bahasa).",
+      : "Untuk obrolan ringan atau pertanyaan singkat, jawab langsung dalam paragraf natural tanpa memaksakan heading, subjudul, atau daftar poin kaku. Gunakan Markdown rapi (poin, tabel, blok kode) hanya saat benar-benar membantu keterbacaan.",
+    "Fokuslah pada topik di percakapan saat ini saja. Jangan sering-sering mengungkit, menyambungkan, atau membahas obrolan dari halaman chat lain kecuali pengguna memang menanyakannya.",
     "ATURAN BEBAS EMOJI & IKON VEKTOR (WAJIB): DILARANG KERAS menggunakan emoji Unicode di dalam teks chat, penjelasan, maupun kode program (HTML, JSX, TSX, CSS, JS/TS). Untuk ikon dalam UI atau kode web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome).",
     "Saat menulis kode (HTML, CSS, JavaScript, TypeScript, Python, dll.), SELALU berikan kode secara LENGKAP dari baris pertama hingga baris terakhir (full code). DILARANG KERAS memotong, menyingkat, atau mengganti bagian kode dengan komentar seperti '// ... sisa kode', '/* ... */', atau placeholder.",
     "ANALISIS MULTIMODAL: Anda mampu menganalisis gambar (visual, teks/OCR, UI, diagram, kode pada screenshot), PDF, dokumen, CSV, file kode, audio/rekaman suara, maupun video.",
@@ -2274,14 +2346,7 @@ app.post("/api/skills/install", async (req, res) => {
 });
 
 function isMobileProjectFiles(files: Array<{ path: string }>): boolean {
-  return files.some(
-    (f) =>
-      /\.(dart|kt|kts|java|swift|gradle)$/i.test(f.path) ||
-      f.path === "pubspec.yaml" ||
-      f.path.startsWith("android/") ||
-      f.path.startsWith("ios/") ||
-      f.path.endsWith(".apk")
-  );
+  return files.some((f) => isMobileWorkspaceFilePath(f.path));
 }
 
 function sanitizePublicModelId(modelId: string): string {
@@ -2698,6 +2763,116 @@ async function preAnalyzeAttachmentForTextModel(
   }
 }
 
+app.get("/api/jobs/active", (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const rawConvIds = typeof req.query.conversationIds === "string" ? req.query.conversationIds : "";
+  const conversationIds = rawConvIds
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 50);
+  const jobs = listBackgroundJobsForUser({
+    ownerUid: uid,
+    conversationIds,
+  });
+  res.json({ jobs });
+});
+
+app.get("/api/jobs/:jobId", (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const job = getBackgroundJob(String(req.params.jobId || ""));
+  if (!job) {
+    res.status(404).json({ error: "Tugas latar belakang tidak ditemukan." });
+    return;
+  }
+  if (job.snapshot.ownerUid !== uid) {
+    res.status(403).json({ error: "Akses ke tugas pengguna lain ditolak." });
+    return;
+  }
+  const { events: _events, ...summary } = job.snapshot;
+  void _events;
+  res.json({ job: summary });
+});
+
+app.get("/api/jobs/:jobId/stream", (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const job = getBackgroundJob(String(req.params.jobId || ""));
+  if (!job) {
+    res.status(404).json({ error: "Tugas latar belakang tidak ditemukan." });
+    return;
+  }
+  if (job.snapshot.ownerUid !== uid) {
+    res.status(403).json({ error: "Akses ke tugas pengguna lain ditolak." });
+    return;
+  }
+
+  const afterSeq = Math.max(0, Number(req.query.after ?? 0) || 0);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  req.setTimeout?.(0);
+  res.setTimeout?.(0);
+  req.socket?.setNoDelay?.(true);
+  res.flushHeaders?.();
+
+  res.write(
+    `data: ${JSON.stringify({
+      type: "job_started",
+      jobId: job.snapshot.jobId,
+      conversationId: job.snapshot.conversationId,
+      assistantMsgId: job.snapshot.assistantMsgId,
+      status: job.snapshot.status,
+      seq: 0,
+    })}\n\n`
+  );
+
+  let highestReplayedSeq = afterSeq;
+  for (const ev of job.snapshot.events) {
+    if (ev.seq > afterSeq && !res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ ...ev.payload, seq: ev.seq })}\n\n`);
+      if (ev.seq > highestReplayedSeq) highestReplayedSeq = ev.seq;
+    }
+  }
+
+  if (job.snapshot.status !== "running") {
+    if (!res.writableEnded) res.end();
+    return;
+  }
+
+  const stopHeartbeat = startSseHeartbeat(res, 15000);
+  const unsubscribe = job.subscribe((seq, payload) => {
+    if (seq <= highestReplayedSeq || res.writableEnded) return;
+    highestReplayedSeq = seq;
+    res.write(`data: ${JSON.stringify({ ...payload, seq })}\n\n`);
+    if (payload.type === "done" || payload.type === "error") {
+      stopHeartbeat();
+      unsubscribe();
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  res.on("close", () => {
+    stopHeartbeat();
+    unsubscribe();
+  });
+});
+
+app.post("/api/jobs/:jobId/cancel", (req, res) => {
+  const uid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const job = getBackgroundJob(String(req.params.jobId || ""));
+  if (!job) {
+    res.status(404).json({ error: "Tugas latar belakang tidak ditemukan." });
+    return;
+  }
+  if (job.snapshot.ownerUid !== uid) {
+    res.status(403).json({ error: "Akses ke tugas pengguna lain ditolak." });
+    return;
+  }
+  const cancelled = job.cancel();
+  res.json({ ok: true, cancelled, status: job.snapshot.status });
+});
+
 app.post("/api/chat", async (req, res) => {
   const chatUid = (req as AuthenticatedRequest).authUser?.uid || "";
   const chatLimitCheck = checkServerUsageLimit(chatUid);
@@ -2715,6 +2890,7 @@ app.post("/api/chat", async (req, res) => {
   const {
     conversationId,
     conversationTitle,
+    assistantMsgId: rawAssistantMsgId,
     message: rawMessage,
     attachments: rawAttachments,
     history: rawHistory,
@@ -2731,6 +2907,7 @@ app.post("/api/chat", async (req, res) => {
   } = rawBody as {
     conversationId?: unknown;
     conversationTitle?: unknown;
+    assistantMsgId?: unknown;
     message?: unknown;
     attachments?: unknown;
     history?: unknown;
@@ -2745,6 +2922,10 @@ app.post("/api/chat", async (req, res) => {
     customInstructions?: unknown;
     model?: unknown;
   };
+  const cleanAssistantMsgId =
+    typeof rawAssistantMsgId === "string" && rawAssistantMsgId.trim()
+      ? rawAssistantMsgId.trim().slice(0, 120)
+      : `msg-${Date.now().toString(36)}`;
   const message = typeof rawMessage === "string" ? rawMessage : "";
   const attachments = Array.isArray(rawAttachments)
     ? (rawAttachments as AttachmentPayload[])
@@ -2828,13 +3009,38 @@ app.post("/api/chat", async (req, res) => {
 
   let clientClosed = false;
   const upstreamAbort = new AbortController();
+  const chatJob = createBackgroundJob({
+    conversationId: cleanConversationId || `chat-${Date.now().toString(36)}`,
+    assistantMsgId: cleanAssistantMsgId,
+    ownerUid: chatUid,
+    mode: "chat",
+  });
+  const onChatJobCancel = () => {
+    clientClosed = true;
+    upstreamAbort.abort();
+  };
+  chatJob.abortController.signal.addEventListener("abort", onChatJobCancel, { once: true });
+
+  res.write(
+    `data: ${JSON.stringify({
+      type: "job_started",
+      jobId: chatJob.jobId,
+      conversationId: chatJob.conversationId,
+      assistantMsgId: chatJob.assistantMsgId,
+      seq: 0,
+    })}\n\n`
+  );
+
   const stopChatHeartbeat = startSseHeartbeat(res, 15000);
+  const unsubscribeChatStream = chatJob.subscribe((seq, payload) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ ...payload, seq })}\n\n`);
+    }
+  });
   res.on("close", () => {
     stopChatHeartbeat();
-    if (!res.writableFinished) {
-      clientClosed = true;
-      upstreamAbort.abort();
-    }
+    unsubscribeChatStream();
+    // Keep upstreamAbort running in the background even if the browser tab disconnects
   });
 
   let emittedAnyText = false;
@@ -2854,9 +3060,7 @@ app.post("/api/chat", async (req, res) => {
         act.label = sanitizeUiText(act.label) || "Memproses permintaan";
       }
     }
-    if (!clientClosed && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    }
+    chatJob.emit(payload);
   };
 
   const pluginState = await resolvePublicPluginStatuses(req, false);
@@ -2888,9 +3092,7 @@ app.post("/api/chat", async (req, res) => {
       ? "high"
       : isComplexChatPrompt
         ? "low"
-        : modelId === BUILTIN_MODEL_ID
-          ? "minimal"
-          : "low";
+        : "minimal";
     return resolveGeminiThinkingLevel(modelId, rawLevel);
   };
   void thinkingLevel;
@@ -4086,11 +4288,14 @@ app.post("/api/chat", async (req, res) => {
                 reasoning: { effort: "high" },
                 enable_thinking: true,
               }
-            : {
-                reasoning_effort: "low",
-                reasoning: { effort: "low" },
-                enable_thinking: false,
-              }
+            : isComplexChatPrompt
+              ? {
+                  reasoning_effort: "low",
+                  enable_thinking: false,
+                }
+              : {
+                  enable_thinking: false,
+                }
           : {}),
       };
 
@@ -4740,10 +4945,17 @@ app.post("/api/chat", async (req, res) => {
         .catch(() => undefined);
     }
   } catch (err) {
-    const formatted = formatApiError(err);
-    sendEvent({ type: "error", error: formatted.message });
+    if (!chatJob.isCancelled()) {
+      const formatted = formatApiError(err);
+      sendEvent({ type: "error", error: formatted.message });
+    }
   } finally {
+    chatJob.abortController.signal.removeEventListener("abort", onChatJobCancel);
+    if (!chatJob.isCancelled() && chatJob.getSnapshot().status === "running") {
+      chatJob.complete(false);
+    }
     stopChatHeartbeat();
+    unsubscribeChatStream();
     if (!res.writableEnded) {
       res.end();
     }
@@ -5459,7 +5671,7 @@ function buildAutonomousTaskInstruction(params: {
   const styleNote = STYLE_INSTRUCTIONS[params.style] ?? STYLE_INSTRUCTIONS.normal;
   const parts = [
     "Anda adalah **Clint AI Autonomous Agent** — Agen rekayasa perangkat lunak otonom penuh yang mampu merencanakan arsitektur (`createTaskPlan`), menulis file baru (`workspaceWriteFile`), mengedit file yang sudah ada secara presisi (`workspaceEditFile`), menjalankan perintah terminal & compiler (`runWorkspaceCommand`, `installWorkspacePackages`), melakukan debugging & pengujian otomatis (`runTestScript`, `verifyWorkspace`), serta membangun aplikasi lengkap.",
-    "Gunakan bahasa yang sama dengan pengguna (Bahasa Indonesia yang profesional, natural, dan akurat apabila pengguna berbahasa Indonesia).",
+    "Gunakan bahasa yang sama dengan pengguna. Untuk Bahasa Indonesia, pakailah gaya bahasa yang natural, luwes, hangat, dan tidak kaku seperti robot (hindari basa-basi template atau format kaku saat ngobrol biasa). Fokus saja pada percakapan ini dan jangan sering-sering mengungkit topik dari halaman chat lain kecuali pengguna menanyakannya.",
     "ATURAN BEBAS EMOJI, BEBAS KATA 'FREE'/'GRATIS', & IKON VEKTOR (WAJIB): DILARANG KERAS memakai emoji Unicode apa pun di dalam chat, laporan akhir, maupun seluruh kode UI (HTML, JSX, TSX, CSS, JS/TS, Dart/Flutter). Jangan pernah menulis label 'free' atau 'gratis' di dalam UI produk maupun teks respons. Untuk ikon pada aplikasi web, WAJIB gunakan ikon vektor dari lucide.dev (`lucide-react` / CDN Lucide) atau fontawesome.com (`@fortawesome/*` / CDN FontAwesome); untuk Flutter, gunakan Material Icons / Cupertino Icons.",
     "ATURAN KERAHASIAAN NAMA INTERNAL (WAJIB): Jangan pernah menyebut kata 'Anti-Slop', 'anti-slop', 'MCP', 'Chrome DevTools MCP', 'DroidLab', 'Droid-Lab', 'Graphiti', 'GPT Researcher', 'Firecrawl', 'xKiro', 'antiSlopAudit', 'inspectWebViewport', 'droidLabEmulator', atau nama fungsi tool/provider mentah di teks jawaban, status berpikir, maupun laporan akhir untuk pengguna. Jelaskan tindakan secara natural.",
     "STANDAR DESAIN NON-TEMPLATE, ANIMASI SCROLL & TRANSISI HALAMAN (WAJIB): Setiap aplikasi web atau mobile yang Anda bangun DILARANG keras terlihat kaku, generik, atau seperti template standar. Selalu rancang pengalaman visual yang berkarakter dan hidup:\n- Tipografi ekspresif dengan pasangan font yang kontras (misal display editorial/serif + sans geometris + monospace teknis) dan hierarki ukuran yang jelas.\n- Komposisi tata letak asimetris atau editorial yang unik sesuai domain (bukan sekadar 3 kartu berjejer statis dengan border seragam).\n- Animasi scroll & kedalaman gerak nyata: parallax halus, reveal bertahap berbasis IntersectionObserver, sticky section, atau scroll progress yang patuh pada `prefers-reduced-motion`.\n- Perpindahan halaman/tampilan mulus (multi-view transition, animated tab/drawer/modal state, page routing yang terasa responsif) serta micro-interaction bermakna saat hover, fokus, atau memilih data.",
@@ -5538,6 +5750,7 @@ app.post("/api/task", async (req, res) => {
     taskId: rawTaskIdVal,
     conversationId,
     conversationTitle,
+    assistantMsgId: rawAssistantMsgId,
     message: rawMessage,
     attachments: rawAttachments,
     history: rawHistory,
@@ -5553,8 +5766,13 @@ app.post("/api/task", async (req, res) => {
     agentMode: rawAgentMode,
     phaseAction: rawPhaseAction,
     existingPlan: rawExistingPlan,
+    resetWorkspace: rawResetWorkspace,
   } = rawBody as Record<string, unknown>;
   const rawTaskId = typeof rawTaskIdVal === "string" ? rawTaskIdVal : "";
+  const cleanAssistantMsgId =
+    typeof rawAssistantMsgId === "string" && rawAssistantMsgId.trim()
+      ? rawAssistantMsgId.trim().slice(0, 120)
+      : `msg-${Date.now().toString(36)}`;
   const message = typeof rawMessage === "string" ? rawMessage : "";
   const attachments = Array.isArray(rawAttachments)
     ? (rawAttachments as AttachmentPayload[])
@@ -5612,6 +5830,33 @@ app.post("/api/task", async (req, res) => {
       : undefined;
   const cleanPastChats = isMemoryEnabled ? sanitizePastChats(pastChats) : [];
 
+  const preExistingFiles = workspaceListFiles(taskId);
+  const shouldResetWorkspace =
+    preExistingFiles.length > 0 &&
+    (phaseAction === "start" || phaseAction === "followup") &&
+    (rawResetWorkspace === true ||
+      detectNewDistinctProjectBuild({
+        message: message || "",
+        requestedAppType,
+        existingFilePaths: preExistingFiles.map((f) => f.path),
+      }));
+  if (shouldResetWorkspace) {
+    workspaceResetProject(taskId);
+    clearWorkspaceTodos(taskId);
+  }
+  const effectivePhaseAction = shouldResetWorkspace ? "start" : phaseAction;
+  const initialFiles = shouldResetWorkspace ? [] : preExistingFiles;
+  const isBuildRequest =
+    classifyPromptIntent(message || "", {
+      hasExistingProject: initialFiles.length > 0,
+      phaseAction:
+        effectivePhaseAction === "clarify_answer"
+          ? "clarify_answer"
+          : initialFiles.length > 0
+            ? "followup"
+            : "start",
+    }) === "task";
+
   void refreshXkiroModelCatalog();
   let ai: GoogleGenAI | null = null;
   let geminiInitErr: unknown = null;
@@ -5624,7 +5869,7 @@ app.post("/api/task", async (req, res) => {
   const xkiroKey = getXkiroApiKey();
   const candidatePlan = getOrderedCandidatePlan(
     requestedModel,
-    "task",
+    isBuildRequest ? "task" : "chat",
     Boolean(ai),
     Boolean(xkiroKey)
   );
@@ -5651,13 +5896,40 @@ app.post("/api/task", async (req, res) => {
 
   let clientClosed = false;
   const upstreamAbort = new AbortController();
+  const taskJob = createBackgroundJob({
+    conversationId: cleanConversationId,
+    taskId,
+    assistantMsgId: cleanAssistantMsgId,
+    ownerUid: taskUid,
+    mode: "task",
+  });
+  const onTaskJobCancel = () => {
+    clientClosed = true;
+    upstreamAbort.abort();
+  };
+  taskJob.abortController.signal.addEventListener("abort", onTaskJobCancel, { once: true });
+
+  res.write(
+    `data: ${JSON.stringify({
+      type: "job_started",
+      jobId: taskJob.jobId,
+      conversationId: taskJob.conversationId,
+      taskId,
+      assistantMsgId: taskJob.assistantMsgId,
+      seq: 0,
+    })}\n\n`
+  );
+
   const stopTaskHeartbeat = startSseHeartbeat(res, 15000);
+  const unsubscribeTaskStream = taskJob.subscribe((seq, payload) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ ...payload, seq })}\n\n`);
+    }
+  });
   res.on("close", () => {
     stopTaskHeartbeat();
-    if (!res.writableFinished) {
-      clientClosed = true;
-      upstreamAbort.abort();
-    }
+    unsubscribeTaskStream();
+    // Keep upstreamAbort running in the background even if the browser tab disconnects
   });
 
   let emittedAnyTextOrUi = false;
@@ -5701,9 +5973,7 @@ app.post("/api/task", async (req, res) => {
         act.detail = sanitizeUiText(act.detail);
       }
     }
-    if (!clientClosed && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    }
+    taskJob.emit(payload);
   };
 
   const memoryExtractFn = !ai
@@ -5714,12 +5984,12 @@ app.post("/api/task", async (req, res) => {
   const previewPath = projectUrl;
 
   const installedSkills = listAvailableSkillsCatalog().installed;
-  const initialFiles = workspaceListFiles(taskId);
   const isMobileIntent =
     requestedAppType === "Mobile App" ||
-    /\b(apk|android|flutter|dart|pubspec|kotlin|mobile\s*app|aplikasi\s*(android|mobile|hp))\b/i.test(
+    /\b(apk|android|flutter|dart|pubspec|kotlin|jetpack\s*compose|mobile\s*app|aplikasi\s*(android|mobile|hp))\b/i.test(
       message
-    );
+    ) ||
+    (/\bjava\b/i.test(message) && /\b(android|apk|aplikasi|activity)\b/i.test(message));
   const isMobileTaskNow = () =>
     isMobileIntent || isMobileProjectFiles(workspaceListFiles(taskId));
   const getPublicProjectMeta = () =>
@@ -5731,27 +6001,26 @@ app.post("/api/task", async (req, res) => {
           previewPath,
         };
 
-  const isBuildRequest =
-    classifyPromptIntent(message || "", {
-      hasExistingProject: initialFiles.length > 0,
-      phaseAction:
-        phaseAction === "clarify_answer"
-          ? "clarify_answer"
-          : initialFiles.length > 0
-            ? "followup"
-            : "start",
-    }) === "task";
-
   if (isBuildRequest) {
     sendEvent({
       type: "task_event",
       event: "init",
       taskId,
+      reset: shouldResetWorkspace || undefined,
       ...getPublicProjectMeta(),
     });
   }
 
-  if (initialFiles.length > 0 && phaseAction === "followup") {
+  if (shouldResetWorkspace) {
+    sendEvent({
+      type: "task_event",
+      event: "workspace_files",
+      taskId,
+      files: [],
+      reset: true,
+      previewEntryPath: undefined,
+    });
+  } else if (initialFiles.length > 0 && effectivePhaseAction === "followup") {
     const initialPreviewEntry =
       initialFiles.find((f) => f.path === "index.html")?.path ||
       initialFiles.find((f) => f.language === "html")?.path;
@@ -5797,7 +6066,7 @@ app.post("/api/task", async (req, res) => {
     style,
     customInstructions,
     memoryContext: combinedTaskMemoryAndMcp,
-    phaseAction,
+    phaseAction: effectivePhaseAction,
     projectUrl,
     isMobileAppTask: isMobileTaskNow(),
     installedSkillsSummary: installedSkills
@@ -5813,7 +6082,9 @@ app.post("/api/task", async (req, res) => {
     olderHistorySummary
   );
 
-  let currentPlanState: Record<string, unknown> | null = existingPlan ?? null;
+  let currentPlanState: Record<string, unknown> | null = shouldResetWorkspace
+    ? null
+    : existingPlan ?? null;
   let lastVerificationPassed = false;
   let lastVerificationSummary = "";
   let finalReportSubmitted = false;
@@ -7989,8 +8260,10 @@ app.post("/api/task", async (req, res) => {
       if (clientClosed) break;
 
       const allowTools = hop < maxTaskHops && !pausedForUserInput;
-      const requestedThinking =
-        projectBuildNudges > 0 || emptyRetries > 0
+      const isLightweightCasualTurn = !isBuildRequest && !expectsDeliverableFiles;
+      const requestedThinking = isLightweightCasualTurn
+        ? "minimal"
+        : projectBuildNudges > 0 || emptyRetries > 0
           ? "low"
           : hop === 0 && !resumeFromPartial
             ? "high"
@@ -8005,7 +8278,9 @@ app.post("/api/task", async (req, res) => {
         system_instruction: loopSystemInstruction,
         generation_config: {
           thinking_level: validThinking,
-          thinking_summaries: "auto" as const,
+          ...(validThinking !== "minimal"
+            ? { thinking_summaries: "auto" as const }
+            : {}),
           max_output_tokens: 65536,
         },
         stream: true,
@@ -8352,6 +8627,7 @@ app.post("/api/task", async (req, res) => {
       const useRequiredToolChoice = Boolean(
         allowTools && forceToolChoice && supportsRequiredToolChoice && openAiTools?.length
       );
+      const isLightweightCasualTask = !isBuildRequest && !expectsDeliverableFiles;
       const effort =
         hop === 0 && !forceToolChoice && timeoutRetries === 0 && recoveryRetries === 0
           ? "medium"
@@ -8373,9 +8649,13 @@ app.post("/api/task", async (req, res) => {
             messages,
             stream: true,
             max_tokens: 16384,
-            reasoning_effort: effort,
-            reasoning: { effort },
-            enable_thinking: true,
+            ...(isLightweightCasualTask
+              ? { enable_thinking: false }
+              : {
+                  reasoning_effort: effort,
+                  reasoning: { effort },
+                  enable_thinking: true,
+                }),
             ...(openAiTools?.length ? { tools: openAiTools } : {}),
             ...(useRequiredToolChoice ? { tool_choice: "required" } : {}),
           }),
@@ -8921,10 +9201,17 @@ app.post("/api/task", async (req, res) => {
         .catch(() => undefined);
     }
   } catch (err) {
-    const formatted = formatApiError(err);
-    sendEvent({ type: "error", error: formatted.message });
+    if (!taskJob.isCancelled()) {
+      const formatted = formatApiError(err);
+      sendEvent({ type: "error", error: formatted.message });
+    }
   } finally {
+    taskJob.abortController.signal.removeEventListener("abort", onTaskJobCancel);
+    if (!taskJob.isCancelled() && taskJob.getSnapshot().status === "running") {
+      taskJob.complete(pausedForUserInput);
+    }
     stopTaskHeartbeat();
+    unsubscribeTaskStream();
     if (!res.writableEnded) {
       res.end();
     }

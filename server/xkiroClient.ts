@@ -262,11 +262,11 @@ export function getOrderedCandidatePlan(
           "qwen/qwen3.7-flash:free",
         ]
       : [
-          "qwen/qwen3.8-max:free",
-          "qwen/qwen3-coder-plus:free",
-          "qwen/qwen3.7-max:free",
-          "qwen/qwen3.7-plus:free",
           "qwen/qwen3.7-flash:free",
+          "qwen/qwen3.7-plus:free",
+          "qwen/qwen3.8-max:free",
+          "qwen/qwen3.7-max:free",
+          "qwen/qwen3-coder-plus:free",
         ];
 
   const qwenPool = uniqueStrings([...qwenBase, ...discoveredXkiroQwenIds])
@@ -292,18 +292,32 @@ export function getOrderedCandidatePlan(
       })
     );
 
-  const geminiPool: CandidateRoute[] = [
-    {
-      backend: "gemini",
-      modelId: DEEP_REASONING_MODEL_ID,
-      providerGroup: "gemini",
-    },
-    {
-      backend: "gemini",
-      modelId: BUILTIN_MODEL_ID,
-      providerGroup: "gemini",
-    },
-  ];
+  const geminiPool: CandidateRoute[] =
+    mode === "task"
+      ? [
+          {
+            backend: "gemini",
+            modelId: DEEP_REASONING_MODEL_ID,
+            providerGroup: "gemini",
+          },
+          {
+            backend: "gemini",
+            modelId: BUILTIN_MODEL_ID,
+            providerGroup: "gemini",
+          },
+        ]
+      : [
+          {
+            backend: "gemini",
+            modelId: BUILTIN_MODEL_ID,
+            providerGroup: "gemini",
+          },
+          {
+            backend: "gemini",
+            modelId: DEEP_REASONING_MODEL_ID,
+            providerGroup: "gemini",
+          },
+        ];
 
   // Respect explicit legacy sub-model ID if someone sends one, putting it first in its group
   const explicit = (requestedModel || "").trim();
@@ -373,7 +387,35 @@ export function buildMergedModelCatalog(): {
       featured: true,
       requiresKey: false,
       available: anyAvailable,
-      description: "Model Gemini cepat untuk riset, kode, dan tugas multimodal",
+      description: "Model Gemini otomatis untuk riset, kode, dan tugas multimodal",
+    },
+    {
+      id: DEEP_REASONING_MODEL_ID,
+      label: "Gemini 4 Hydrogen",
+      provider: "built-in",
+      ownedBy: "google",
+      vision: true,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: anyAvailable,
+      description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen",
+    },
+    {
+      id: BUILTIN_MODEL_ID,
+      label: "Gemini 3.5 Flash Lite",
+      provider: "built-in",
+      ownedBy: "google",
+      vision: true,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: anyAvailable,
+      description: "Respons cepat, hemat, dan multimodal penuh",
     },
     {
       id: "meta",

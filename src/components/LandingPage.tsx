@@ -163,10 +163,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     let finalPrompt: string | undefined = clean || undefined;
     if (submittedAppType === "Mobile App") {
       if (!clean) {
-        finalPrompt =
-          "Buat aplikasi mobile Flutter dengan arsitektur Riverpod, Material 3, transisi halaman halus, dan file proyek lengkap.";
-      } else if (!/\b(flutter|android|mobile|apk|dart)\b/i.test(clean)) {
-        finalPrompt = `${clean} (Bangun sebagai aplikasi mobile Flutter & Android lengkap beserta struktur file proyeknya)`;
+        finalPrompt = "Buat Aplikasi";
+      } else if (!/\b(flutter|android|mobile|apk|dart|kotlin|java|buat\s+aplikasi)\b/i.test(clean)) {
+        finalPrompt = `${clean} — Buat Aplikasi`;
       }
     }
 

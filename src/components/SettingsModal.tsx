@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "../lib/firebaseAuth";
+import { apiFetch, type AuthUserSummary } from "../lib/firebaseAuth";
 import {
   ArrowLeft,
   Brain,
@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   FileText,
+  LogOut,
   Moon,
   PhoneCall,
   RotateCcw,
@@ -32,6 +33,8 @@ type SettingsPageId = "umum" | "personalisasi" | "suara" | "memori" | "data";
 interface SettingsModalProps {
   preferences: UserPreferences;
   conversations: Conversation[];
+  authUser?: AuthUserSummary | null;
+  onSignOut?: () => void;
   onSave: (updated: UserPreferences) => void;
   onClearAllChats: () => void;
   onResetPreferences: () => void;
@@ -193,6 +196,8 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   preferences,
   conversations,
+  authUser,
+  onSignOut,
   onSave,
   onClearAllChats,
   onResetPreferences,
@@ -235,6 +240,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     () => conversations.reduce((sum, c) => sum + (c.messages?.length || 0), 0),
     [conversations]
   );
+
+  useEffect(() => {
+    setUserName(preferences.userName);
+    setReadingFont(preferences.readingFont);
+    setTheme(preferences.theme);
+    setDefaultStyle(preferences.defaultStyle || "normal");
+    setCustomInstructions(preferences.customInstructions);
+    setMemoryEnabled(preferences.memoryEnabled !== false);
+    setCallVoiceId(preferences.callVoiceId || "gadis");
+    setCallCustomStyle(preferences.callCustomStyle || "");
+    setCallMood(preferences.callMood || "auto");
+    setCallPace(preferences.callPace || "normal");
+    setCallVoiceEngine(preferences.callVoiceEngine || "auto");
+    setCallCfgValue(typeof preferences.callCfgValue === "number" ? preferences.callCfgValue : 2.0);
+    setMemorySummary(null);
+  }, [preferences]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -528,6 +549,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <h2 className="text-sm font-semibold text-[var(--claude-text)]">
                   Umum
                 </h2>
+
+                {authUser && (
+                  <div className="rounded-xl border border-[var(--claude-border)] bg-[var(--claude-surface)] p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="block text-[11px] font-medium text-[var(--claude-text-muted)]">
+                        Akun Aktif
+                      </span>
+                      <div className="text-sm font-medium text-[var(--claude-text)] truncate">
+                        {authUser.email || authUser.displayName || authUser.uid}
+                      </div>
+                    </div>
+                    {onSignOut && (
+                      <button
+                        type="button"
+                        onClick={onSignOut}
+                        className="h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400 border border-red-500/30 hover:bg-red-500/10 transition-colors shrink-0"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Keluar</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-[var(--claude-border)] bg-[var(--claude-surface)] p-4 space-y-4">
                   <div className="space-y-1.5">

@@ -109,6 +109,10 @@ export function getWorkspaceTodos(taskId: string): OpenCodeTodoItem[] {
   return [...(todoSessions.get(taskId) || [])];
 }
 
+export function clearWorkspaceTodos(taskId: string): void {
+  todoSessions.delete(taskId);
+}
+
 export function resolveOpenCodeAgentMode(params: {
   requestedMode?: unknown;
   message?: string;

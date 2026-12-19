@@ -35,10 +35,15 @@ import {
 } from "./types/chat";
 import {
   DEFAULT_PREFERENCES,
+  clearPendingJobs,
   loadConversations,
-  saveConversations,
+  loadPendingJobs,
   loadPreferences,
+  removePendingJob,
+  sanitizeAccountScope,
+  saveConversations,
   savePreferences,
+  upsertPendingJob,
 } from "./utils/storage";
 import { Sidebar } from "./components/Sidebar";
 import { Composer } from "./components/Composer";
@@ -62,6 +67,7 @@ import { McpConfirmationModal } from "./components/McpConfirmationModal";
 import {
   apiFetch,
   consumeRedirectAuthResult,
+  signOutUser,
   subscribeAuthState,
   syncAuthenticatedProfile,
   type AuthUserSummary,
@@ -89,6 +95,11 @@ import {
   saveContextUsage,
 } from "./utils/contextLimit";
 import { classifyPromptIntent } from "./utils/intentClassifier";
+import {
+  detectNewDistinctProjectBuild,
+  isMobileWorkspaceFilePath,
+} from "./utils/projectReset";
+import { isMobileWorkspaceProject } from "./components/TaskAgentCards";
 
 function normalizePathname(raw: string): string {
   const clean = (raw || "/").split("?")[0].split("#")[0];
@@ -124,7 +135,7 @@ const INITIAL_MODELS: ModelOption[] = [
   },
   {
     id: "gemini",
-    label: "Gemini",
+    label: "Gemini Otomatis",
     provider: "built-in",
     ownedBy: "google",
     vision: true,
@@ -134,7 +145,35 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
-    description: "Gemini 4 Hydrogen via Gemini API dengan failover otomatis",
+    description: "Pemilihan otomatis model Gemini terbaik sesuai kompleksitas tugas",
+  },
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    provider: "built-in",
+    ownedBy: "google",
+    vision: true,
+    tools: true,
+    reasoning: true,
+    webSearch: true,
+    featured: true,
+    requiresKey: false,
+    available: true,
+    description: "Penalaran mendalam untuk arsitektur kode dan proyek kompleks",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash Lite",
+    provider: "built-in",
+    ownedBy: "google",
+    vision: true,
+    tools: true,
+    reasoning: false,
+    webSearch: true,
+    featured: true,
+    requiresKey: false,
+    available: true,
+    description: "Respons super cepat untuk percakapan harian dan iterasi ringan",
   },
   {
     id: "meta",
@@ -391,24 +430,33 @@ function buildPastChatsContext(
     };
   });
 
+  const explicitCrossChatRef =
+    /\b(ingat|inget|kemarin|kemaren|sebelumnya|lalu|tadi\s+di\s+chat|chat\s+(lain|sebelumnya|kemarin|lama)|obrolan\s+(lain|sebelumnya)|percakapan\s+(lain|sebelumnya)|topik\s+lain|proyek\s+(tadi|kemarin|sebelumnya)|pernah\s+(saya|aku|ku|kita)\s+(bahas|bilang|tanya)|memori|preferensi\s+(saya|ku|aku))\b/i.test(
+      queryText || ""
+    );
+
   const picked: typeof scored = [];
   const seen = new Set<string>();
+  const minMatch = explicitCrossChatRef ? 0.15 : 0.45;
+  const maxMatched = explicitCrossChatRef ? 3 : 2;
   for (const item of [...scored].sort((a, b) => b.match - a.match || a.recencyIdx - b.recencyIdx)) {
-    if (picked.length >= 3) break;
-    if (item.match > 0) {
+    if (picked.length >= maxMatched) break;
+    if (item.match >= minMatch) {
       picked.push(item);
       seen.add(item.conv.id);
     }
   }
-  for (const item of scored) {
-    if (picked.length >= 6) break;
-    if (!seen.has(item.conv.id)) {
-      picked.push(item);
-      seen.add(item.conv.id);
+  if (explicitCrossChatRef || !(queryText || "").trim()) {
+    for (const item of scored) {
+      if (picked.length >= 4) break;
+      if (!seen.has(item.conv.id)) {
+        picked.push(item);
+        seen.add(item.conv.id);
+      }
     }
   }
 
-  let totalBudget = 4800;
+  let totalBudget = explicitCrossChatRef ? 2400 : 1200;
   const result: Array<{
     id: string;
     title: string;
@@ -483,6 +531,7 @@ export default function App() {
   );
   const [isIdeOpen, setIsIdeOpen] = useState<boolean>(false);
   const [ideSyncSignal, setIdeSyncSignal] = useState<number>(0);
+  const [ideResetSignal, setIdeResetSignal] = useState<number>(0);
   const [ideFileOpenRequest, setIdeFileOpenRequest] = useState<{
     path: string;
     seq: number;
@@ -527,6 +576,9 @@ export default function App() {
     typeof window !== "undefined" ? normalizePathname(window.location.pathname) : "/"
   );
   const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
+  const authUidRef = useRef<string | null>(null);
+  authUidRef.current = authUser?.uid ?? null;
+  const loadedAccountScopeRef = useRef<string>(sanitizeAccountScope(null));
   const [pendingLandingSend, setPendingLandingSend] = useState<{
     prompt: string;
     mode: WorkspaceMode;
@@ -536,6 +588,8 @@ export default function App() {
 
   const callAudioCtxRef = useRef<AudioContext | null>(null);
   const activeStreamsRef = useRef<Map<string, AbortController>>(new Map());
+  const activeJobIdsRef = useRef<Map<string, string>>(new Map());
+  const reattachedJobKeysRef = useRef<Set<string>>(new Set());
   const userRenamedIdsRef = useRef<Set<string>>(new Set());
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
@@ -572,7 +626,7 @@ export default function App() {
       const next = resetContextUsageIfExpired(prev);
       if (next !== prev) {
         contextUsageRef.current = next;
-        saveContextUsage(next);
+        saveContextUsage(next, authUidRef.current);
       }
       return next;
     });
@@ -593,7 +647,7 @@ export default function App() {
       }
       contextUsageRef.current = baseUsage;
       setContextUsage(baseUsage);
-      saveContextUsage(baseUsage);
+      saveContextUsage(baseUsage, authUidRef.current);
 
       const resetAt = getLimitResetTimestamp(baseUsage, now);
       const noticeText = formatLimitWaitMessage(Math.max(0, resetAt - now));
@@ -682,7 +736,7 @@ export default function App() {
       const next = applyContextTokenDelta(contextUsageRef.current, delta);
       contextUsageRef.current = next;
       setContextUsage(next);
-      saveContextUsage(next);
+      saveContextUsage(next, authUidRef.current);
       if (isContextLimitReached(next)) {
         enforceContextLimitNotice(getLimitResetTimestamp(next));
       }
@@ -722,13 +776,6 @@ export default function App() {
         }
         setShowAuth(false);
       }
-      if (user?.displayName) {
-        setPreferences((prev) =>
-          prev.userName === "Pengguna" || !prev.userName
-            ? { ...prev, userName: user.displayName || prev.userName }
-            : prev
-        );
-      }
     });
 
     return () => {
@@ -736,6 +783,44 @@ export default function App() {
       unsub();
     };
   }, []);
+
+  useEffect(() => {
+    const nextUid = authUser?.uid ?? null;
+    const nextScope = sanitizeAccountScope(nextUid);
+    if (loadedAccountScopeRef.current === nextScope) return;
+
+    for (const ctrl of activeStreamsRef.current.values()) {
+      ctrl.abort();
+    }
+    activeStreamsRef.current.clear();
+    activeJobIdsRef.current.clear();
+    reattachedJobKeysRef.current.clear();
+    userRenamedIdsRef.current.clear();
+
+    const nextPrefs = loadPreferences(nextUid, authUser?.displayName);
+    const nextConvs = loadConversations(nextUid);
+    const nextUsage = resetContextUsageIfExpired(
+      loadContextUsage(Date.now(), nextUid)
+    );
+
+    loadedAccountScopeRef.current = nextScope;
+    preferencesRef.current = nextPrefs;
+    conversationsRef.current = nextConvs;
+    contextUsageRef.current = nextUsage;
+
+    setStreamingConvIds({});
+    setActiveId(null);
+    setDraftTaskId(makeId());
+    setActiveArtifact(null);
+    setIsIdeOpen(false);
+    setIdeResetSignal((n) => n + 1);
+    setComposerValue("");
+    setAttachments([]);
+    setPendingMcpConfirmation(null);
+    setPreferences(nextPrefs);
+    setConversations(nextConvs);
+    setContextUsage(nextUsage);
+  }, [authUser?.uid, authUser?.displayName]);
 
   useEffect(() => {
     let active = true;
@@ -967,15 +1052,21 @@ export default function App() {
     } else {
       root.classList.remove("dark");
     }
-    savePreferences(preferences);
-  }, [preferences]);
+    const uid = authUser?.uid ?? null;
+    if (loadedAccountScopeRef.current !== sanitizeAccountScope(uid)) return;
+    savePreferences(preferences, uid);
+  }, [preferences, authUser?.uid]);
 
   useEffect(() => {
+    const uidSnapshot = authUser?.uid ?? null;
+    const scopeSnapshot = sanitizeAccountScope(uidSnapshot);
+    if (loadedAccountScopeRef.current !== scopeSnapshot) return;
     const timer = window.setTimeout(() => {
-      saveConversations(conversations);
+      if (loadedAccountScopeRef.current !== scopeSnapshot) return;
+      saveConversations(conversations, uidSnapshot);
     }, anyGenerating ? 500 : 120);
     return () => window.clearTimeout(timer);
-  }, [conversations, anyGenerating]);
+  }, [conversations, anyGenerating, authUser?.uid]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1157,19 +1248,43 @@ export default function App() {
     setActiveArtifact(null);
     setDraftMode("task");
     const target = conversationsRef.current.find((c) => c.id === id);
-    const targetHasProject = Boolean(
-      target?.messages.some(
-        (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
-      )
-    );
+    const targetFiles = (() => {
+      for (let i = (target?.messages.length || 0) - 1; i >= 0; i--) {
+        const wf = target?.messages[i]?.taskData?.workspaceFiles;
+        if (wf && wf.length > 0) return wf;
+      }
+      return [] as WorkspaceFileInfo[];
+    })();
+    const targetHasProject = targetFiles.length > 0;
+    const targetIsMobile = isMobileWorkspaceProject({
+      appType: target?.appType,
+      files: targetFiles,
+      title: target?.title,
+    });
     const isDesktop =
       typeof window !== "undefined" ? window.innerWidth >= 1024 : false;
-    setIsIdeOpen(targetHasProject && isDesktop);
+    setIsIdeOpen(targetHasProject && !targetIsMobile && isDesktop);
   };
+
+  const cancelServerJobForConv = useCallback((convId: string) => {
+    const uid = authUidRef.current;
+    const knownJobId =
+      activeJobIdsRef.current.get(convId) ||
+      loadPendingJobs(uid).find((j) => j.convId === convId)?.jobId;
+    activeJobIdsRef.current.delete(convId);
+    removePendingJob(convId, undefined, uid);
+    if (knownJobId) {
+      apiFetch(`/api/jobs/${encodeURIComponent(knownJobId)}/cancel`, {
+        method: "POST",
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+  }, []);
 
   const handleDeleteConversation = (id: string) => {
     activeStreamsRef.current.get(id)?.abort();
     activeStreamsRef.current.delete(id);
+    cancelServerJobForConv(id);
     userRenamedIdsRef.current.delete(id);
     setStreamingConvIds((prev) => {
       if (!prev[id]) return prev;
@@ -1192,16 +1307,29 @@ export default function App() {
   };
 
   const handleClearAllChats = () => {
-    for (const ctrl of activeStreamsRef.current.values()) {
+    const uid = authUidRef.current;
+    for (const [convId, ctrl] of activeStreamsRef.current.entries()) {
       ctrl.abort();
+      cancelServerJobForConv(convId);
+    }
+    for (const pending of loadPendingJobs(uid)) {
+      if (pending.jobId) {
+        apiFetch(`/api/jobs/${encodeURIComponent(pending.jobId)}/cancel`, {
+          method: "POST",
+          keepalive: true,
+        }).catch(() => undefined);
+      }
     }
     activeStreamsRef.current.clear();
+    activeJobIdsRef.current.clear();
+    clearPendingJobs(uid);
     userRenamedIdsRef.current.clear();
     setStreamingConvIds({});
     setConversations([]);
     setActiveId(null);
     setActiveArtifact(null);
-    saveConversations([]);
+    setIsIdeOpen(false);
+    saveConversations([], uid);
   };
 
   const handleResetPreferences = () => {
@@ -1230,245 +1358,183 @@ export default function App() {
     }
   };
 
-  const streamAssistantTurn = async ({
-    convId,
-    conversationTitle,
-    mode,
-    appType,
-    taskId,
-    phaseAction = "start",
-    existingPlan,
-    userText,
-    userAttachments,
-    priorHistory,
-    previousInteractionId,
-    assistantMsgId,
-    turnThinking,
-    turnStyle,
-    turnModel,
-  }: {
+  const stripStaleProjectMeta = (msgs: ChatMessage[]): ChatMessage[] =>
+    msgs.map((m) => {
+      if (!m.taskData) return m;
+      return {
+        ...m,
+        taskData: {
+          ...m.taskData,
+          workspaceFiles: undefined,
+          previewEntryPath: undefined,
+          projectSlug: undefined,
+          projectUrl: undefined,
+          previewPath: undefined,
+          finalReport: m.taskData.finalReport
+            ? {
+                ...m.taskData.finalReport,
+                projectSlug: undefined,
+                projectUrl: undefined,
+                previewPath: undefined,
+              }
+            : undefined,
+        },
+      };
+    });
+
+  const getLatestWorkspacePaths = (msgs: ChatMessage[] | undefined): string[] => {
+    if (!msgs || msgs.length === 0) return [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const wf = msgs[i]?.taskData?.workspaceFiles;
+      if (wf && wf.length > 0) return wf.map((f) => f.path);
+    }
+    return [];
+  };
+
+  const finalizeRunningActivities = (
+    activities: SearchActivity[] | undefined,
+    nextStatus: "done" | "error"
+  ): SearchActivity[] | undefined => {
+    if (!activities || activities.length === 0) return activities;
+    if (!activities.some((a) => a.status === "running")) return activities;
+    return activities.map((a) =>
+      a.status === "running" ? { ...a, status: nextStatus } : a
+    );
+  };
+
+  const consumeJobSseResponse = async (params: {
+    response: Response;
+    controller: AbortController;
     convId: string;
-    conversationTitle?: string;
-    mode: WorkspaceMode;
-    appType?: PromptAppType;
     taskId?: string;
-    phaseAction?: "start" | "clarify_answer" | "followup";
-    existingPlan?: TaskPlan;
-    userText: string;
-    userAttachments: AttachmentItem[];
-    priorHistory: ChatMessage[];
-    previousInteractionId?: string;
+    mode: WorkspaceMode;
+    resolvedAppType: PromptAppType;
     assistantMsgId: string;
-    turnThinking: ThinkingLevel;
-    turnStyle: WritingStyle;
-    turnModel?: string;
-  }) => {
-    activeStreamsRef.current.get(convId)?.abort();
-    const controller = new AbortController();
-    activeStreamsRef.current.set(convId, controller);
-    setStreamingConvIds((prev) => ({ ...prev, [convId]: true }));
-    shouldAutoScrollRef.current = true;
+    effectiveModel: string;
+    userText?: string;
+    serializedHistory?: Array<{ role: string; content: string; attachments?: unknown[] }>;
+    userAttachments?: AttachmentItem[];
+    isReplay?: boolean;
+  }): Promise<string> => {
+    const {
+      response,
+      controller,
+      convId,
+      taskId,
+      mode,
+      resolvedAppType,
+      assistantMsgId,
+      effectiveModel,
+      userText = "",
+      serializedHistory = [],
+      userAttachments = [],
+      isReplay = false,
+    } = params;
 
-    const currentPrefs = preferencesRef.current;
-    const effectiveModel = turnModel || currentPrefs.selectedModel;
-    const resolvedAppType: PromptAppType =
-      appType ??
-      conversationsRef.current.find((c) => c.id === convId)?.appType ??
-      draftAppType;
-    const memoryEnabled = currentPrefs.memoryEnabled !== false;
-    const pastChats = memoryEnabled
-      ? buildPastChatsContext(conversationsRef.current, convId, userText)
-      : [];
-    const serializedHistory = priorHistory
-      .filter((m) => !m.isError)
-      .map((m) => ({
-        role: m.role,
-        content: formatHistoryMessageContent(m),
-        attachments: m.attachments
-          ?.filter((a) => Boolean(a.data))
-          .map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            data: a.data,
-            isText: a.isText,
-          })),
-      }))
-      .filter((m) => m.content.length > 0 || (m.attachments?.length ?? 0) > 0);
-
-    const endpoint = mode === "task" ? "/api/task" : "/api/chat";
     let collectedAssistantText = "";
     let collectedThoughtText = "";
     let pendingText = "";
     let pendingThought = "";
     let flushTimer: number | null = null;
-    const finalizeRunningActivities = (
-      activities: SearchActivity[] | undefined,
-      nextStatus: "done" | "error"
-    ): SearchActivity[] | undefined => {
-      if (!activities || activities.length === 0) return activities;
-      if (!activities.some((a) => a.status === "running")) return activities;
-      return activities.map((a) =>
-        a.status === "running" ? { ...a, status: nextStatus } : a
+    let settledCleanly = false;
+
+    const updateTaskData = (
+      updater: (prev: TaskExecutionData) => TaskExecutionData,
+      markVisible = true
+    ) => {
+      if (markVisible) {
+        receivedAnyTextOrTaskUi = true;
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) => {
+                  if (m.id !== assistantMsgId) return m;
+                  const base: TaskExecutionData = m.taskData || {
+                    taskId: taskId || convId,
+                    phase: "analyzing",
+                  };
+                  return {
+                    ...m,
+                    taskData: updater(base),
+                  };
+                }),
+              }
+            : c
+        )
       );
     };
 
-    try {
-      const googleToken = getGoogleWorkspaceToken();
-      const response = await apiFetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(googleToken ? { "X-Google-Access-Token": googleToken } : {}),
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          ...(mode === "task"
-            ? { taskId: taskId || convId, phaseAction, existingPlan, appType: resolvedAppType }
-            : {}),
-          conversationId: convId,
-          conversationTitle,
-          message: userText,
-          attachments: userAttachments.map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            data: a.data,
-            isText: a.isText,
-          })),
-          history: serializedHistory,
-          previousInteractionId,
-          memoryEnabled,
-          memoryGroupId: currentPrefs.memoryGroupId,
-          userName: currentPrefs.userName,
-          pastChats,
-          thinkingLevel: turnThinking,
-          style: turnStyle,
-          deepResearch,
-          customInstructions: currentPrefs.customInstructions,
-          model: effectiveModel,
-        }),
-      });
-
-      if (!response.ok || !response.body) {
-        const errData = (await response.json().catch(() => ({}))) as {
-          error?: string;
-          code?: string;
-          resetAt?: number;
-          retryAfterSec?: number;
-        };
-        if (response.status === 429) {
-          const fallbackResetAt =
-            Date.now() +
-            (typeof errData.retryAfterSec === "number" && errData.retryAfterSec > 0
-              ? errData.retryAfterSec * 1000
-              : 60_000);
-          const resetAt =
-            typeof errData.resetAt === "number" && Number.isFinite(errData.resetAt)
-              ? errData.resetAt
-              : fallbackResetAt;
-          const limitErr = new Error(
-            errData.error || formatLimitWaitMessage(Math.max(0, resetAt - Date.now()))
-          ) as Error & { isRateLimit?: boolean; resetAt?: number };
-          limitErr.isRateLimit = true;
-          limitErr.resetAt = resetAt;
-          throw limitErr;
-        }
-        throw new Error(
-          errData.error || `Gagal menghubungi server (${response.status}).`
-        );
+    const flushBufferedDeltas = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (!pendingText && !pendingThought) return;
+      const textChunk = pendingText;
+      const thoughtChunk = pendingThought;
+      pendingText = "";
+      pendingThought = "";
+      if (textChunk) {
+        collectedAssistantText += textChunk;
+      }
+      if (thoughtChunk) {
+        collectedThoughtText += thoughtChunk;
       }
 
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: c.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        content: textChunk ? m.content + textChunk : m.content,
+                        thought: thoughtChunk
+                          ? (m.thought || "") + thoughtChunk
+                          : m.thought,
+                      }
+                    : m
+                ),
+              }
+            : c
+        )
+      );
+    };
+
+    let hasFlushedFirstDelta = false;
+    const scheduleFlush = () => {
+      if (!hasFlushedFirstDelta) {
+        hasFlushedFirstDelta = true;
+        flushBufferedDeltas();
+        return;
+      }
+      if (flushTimer === null) {
+        flushTimer = window.setTimeout(flushBufferedDeltas, 16);
+      }
+    };
+
+    let receivedAnyTextOrTaskUi = false;
+    let receivedDoneEvent = false;
+    const existingAssistantMsg = conversationsRef.current
+      .find((c) => c.id === convId)
+      ?.messages.find((m) => m.id === assistantMsgId);
+    let latestWorkspaceFileCount =
+      existingAssistantMsg?.taskData?.workspaceFiles?.length ?? 0;
+
+    try {
+      if (!response.body) {
+        throw new Error("Respons stream tidak tersedia.");
+      }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let receivedAnyTextOrTaskUi = false;
-      let receivedDoneEvent = false;
-      const existingAssistantMsg = conversationsRef.current
-        .find((c) => c.id === convId)
-        ?.messages.find((m) => m.id === assistantMsgId);
-      let latestWorkspaceFileCount =
-        existingAssistantMsg?.taskData?.workspaceFiles?.length ?? 0;
-      let hasFlushedFirstDelta = false;
-
-      const updateTaskData = (
-        updater: (prev: TaskExecutionData) => TaskExecutionData,
-        markVisible = true
-      ) => {
-        if (markVisible) {
-          receivedAnyTextOrTaskUi = true;
-        }
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id === convId
-              ? {
-                  ...c,
-                  updatedAt: Date.now(),
-                  messages: c.messages.map((m) => {
-                    if (m.id !== assistantMsgId) return m;
-                    const base: TaskExecutionData = m.taskData || {
-                      taskId: taskId || convId,
-                      phase: "analyzing",
-                    };
-                    return {
-                      ...m,
-                      taskData: updater(base),
-                    };
-                  }),
-                }
-              : c
-          )
-        );
-      };
-
-      const flushBufferedDeltas = () => {
-        if (flushTimer !== null) {
-          window.clearTimeout(flushTimer);
-          flushTimer = null;
-        }
-        if (!pendingText && !pendingThought) return;
-        const textChunk = pendingText;
-        const thoughtChunk = pendingThought;
-        pendingText = "";
-        pendingThought = "";
-        if (textChunk) {
-          collectedAssistantText += textChunk;
-        }
-        if (thoughtChunk) {
-          collectedThoughtText += thoughtChunk;
-        }
-
-        setConversations((prev) =>
-          prev.map((c) =>
-            c.id === convId
-              ? {
-                  ...c,
-                  updatedAt: Date.now(),
-                  messages: c.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          content: textChunk ? m.content + textChunk : m.content,
-                          thought: thoughtChunk
-                            ? (m.thought || "") + thoughtChunk
-                            : m.thought,
-                        }
-                      : m
-                  ),
-                }
-              : c
-          )
-        );
-      };
-
-      const scheduleFlush = () => {
-        if (!hasFlushedFirstDelta) {
-          hasFlushedFirstDelta = true;
-          flushBufferedDeltas();
-          return;
-        }
-        if (flushTimer === null) {
-          flushTimer = window.setTimeout(flushBufferedDeltas, 16);
-        }
-      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -1492,6 +1558,7 @@ export default function App() {
           for (const jsonStr of dataLines) {
             let payload: {
               type:
+                | "job_started"
                 | "meta"
                 | "text"
                 | "thought"
@@ -1499,6 +1566,7 @@ export default function App() {
                 | "task_event"
                 | "done"
                 | "error";
+              jobId?: string;
               interactionId?: string;
               text?: string;
               activity?: SearchActivity;
@@ -1511,6 +1579,7 @@ export default function App() {
               clarification?: ClarificationRequest;
               skill?: InstalledSkill;
               files?: WorkspaceFileInfo[];
+              reset?: boolean;
               previewEntryPath?: string;
               projectSlug?: string;
               projectUrl?: string;
@@ -1530,7 +1599,21 @@ export default function App() {
 
             if (!payload) continue;
 
-            if (payload.type === "meta" && payload.interactionId) {
+            if (payload.type === "job_started" && payload.jobId) {
+              activeJobIdsRef.current.set(convId, payload.jobId);
+              upsertPendingJob(
+                {
+                  jobId: payload.jobId,
+                  convId,
+                  assistantMsgId,
+                  taskId: taskId || convId,
+                  mode,
+                  appType: resolvedAppType,
+                  startedAt: Date.now(),
+                },
+                authUidRef.current
+              );
+            } else if (payload.type === "meta" && payload.interactionId) {
               setConversations((prev) =>
                 prev.map((c) =>
                   c.id === convId
@@ -1649,18 +1732,35 @@ export default function App() {
                 });
               } else if (payload.event === "workspace_files" && payload.files) {
                 const files = payload.files;
+                if (payload.reset) {
+                  latestWorkspaceFileCount = 0;
+                  setActiveArtifact(null);
+                  setIsIdeOpen(false);
+                  setIdeResetSignal((n) => n + 1);
+                  setConversations((prev) =>
+                    prev.map((c) => {
+                      if (c.id !== convId) return c;
+                      const targetIndex = c.messages.findIndex(
+                        (m) => m.id === assistantMsgId
+                      );
+                      const cutoff = targetIndex >= 0 ? targetIndex : c.messages.length;
+                      return {
+                        ...c,
+                        messages: [
+                          ...stripStaleProjectMeta(c.messages.slice(0, cutoff)),
+                          ...c.messages.slice(cutoff),
+                        ],
+                      };
+                    })
+                  );
+                }
                 const hadNoFilesYet = latestWorkspaceFileCount === 0;
                 latestWorkspaceFileCount = files.length;
                 const hasPreviewEntry = "previewEntryPath" in payload;
                 const previewEntryPath = payload.previewEntryPath;
                 const isMobileFiles =
                   resolvedAppType === "Mobile App" ||
-                  files.some(
-                    (f) =>
-                      /\.(dart|kt|kts|java|swift|gradle)$/i.test(f.path) ||
-                      f.path === "pubspec.yaml" ||
-                      f.path.startsWith("android/")
-                  );
+                  files.some((f) => isMobileWorkspaceFilePath(f.path));
                 const pSlug = isMobileFiles ? undefined : payload.projectSlug;
                 const pUrl = isMobileFiles ? undefined : payload.projectUrl;
                 const pPath = isMobileFiles ? undefined : payload.previewPath;
@@ -1675,10 +1775,33 @@ export default function App() {
                   projectUrl: isMobileFiles ? undefined : pUrl || prev.projectUrl,
                   previewPath: isMobileFiles ? undefined : pPath || prev.previewPath,
                 }));
+                if (isMobileFiles || payload.reset) {
+                  setConversations((prev) =>
+                    prev.map((c) =>
+                      c.id === convId
+                        ? {
+                            ...c,
+                            appType: isMobileFiles
+                              ? "Mobile App"
+                              : resolvedAppType,
+                          }
+                        : c
+                    )
+                  );
+                }
                 setIdeSyncSignal((n) => n + 1);
+                if (isMobileFiles && files.length > 0) {
+                  const targetTaskId = payload.taskId || taskId || convId;
+                  setActiveArtifact((prev) =>
+                    prev && prev.kind === "mobile" && prev.taskId === targetTaskId
+                      ? { ...prev, workspaceFiles: files }
+                      : prev
+                  );
+                }
                 if (
                   hadNoFilesYet &&
                   files.length > 0 &&
+                  !isMobileFiles &&
                   activeIdRef.current === convId &&
                   typeof window !== "undefined" &&
                   window.innerWidth >= 1024
@@ -1731,10 +1854,12 @@ export default function App() {
               scheduleFlush();
             } else if (payload.type === "error") {
               flushBufferedDeltas();
+              settledCleanly = true;
               throw new Error(payload.error || "Terjadi kesalahan pada AI.");
             } else if (payload.type === "done") {
               flushBufferedDeltas();
               receivedDoneEvent = true;
+              settledCleanly = true;
               if (payload.pausedForUserInput) {
                 receivedAnyTextOrTaskUi = true;
               }
@@ -1759,13 +1884,14 @@ export default function App() {
       }
 
       const hadValidPriorContent = Boolean(
-        existingAssistantMsg?.content && !existingAssistantMsg.isError
+        !isReplay && existingAssistantMsg?.content && !existingAssistantMsg.isError
       );
-      if (!receivedAnyTextOrTaskUi && !hadValidPriorContent) {
+      if (!receivedAnyTextOrTaskUi && !hadValidPriorContent && !isReplay) {
         throw new Error(
           "Tidak ada respons yang diterima dari server. Silakan coba lagi."
         );
       }
+      settledCleanly = true;
     } catch (err) {
       if (flushTimer !== null) {
         window.clearTimeout(flushTimer);
@@ -1803,6 +1929,7 @@ export default function App() {
       } else {
         const typedErr = err as Error & { isRateLimit?: boolean; resetAt?: number };
         if (typedErr?.isRateLimit) {
+          settledCleanly = true;
           const now = Date.now();
           const resetAt =
             typeof typedErr.resetAt === "number" && Number.isFinite(typedErr.resetAt)
@@ -1815,7 +1942,7 @@ export default function App() {
           );
           contextUsageRef.current = lockedUsage;
           setContextUsage(lockedUsage);
-          saveContextUsage(lockedUsage);
+          saveContextUsage(lockedUsage, authUidRef.current);
           const effectiveResetAt = getLimitResetTimestamp(lockedUsage, now);
           const limitText = formatLimitWaitMessage(
             Math.max(0, effectiveResetAt - now)
@@ -1887,6 +2014,10 @@ export default function App() {
         window.clearTimeout(flushTimer);
         flushTimer = null;
       }
+      if (settledCleanly || controller.signal.aborted) {
+        activeJobIdsRef.current.delete(convId);
+        removePendingJob(convId, assistantMsgId, authUidRef.current);
+      }
       if (pendingText || pendingThought) {
         const tailText = pendingText;
         const tailThought = pendingThought;
@@ -1948,32 +2079,510 @@ export default function App() {
         });
       }
 
-      const estimatedInputTokens =
-        estimateTokensFromText(userText) +
-        serializedHistory.reduce(
-          (sum, msg) => sum + estimateTokensFromText(msg.content),
-          0
-        ) +
-        userAttachments.reduce(
-          (sum, att) =>
-            sum + (att.isText && att.data ? estimateTokensFromText(att.data) : 256),
-          0
-        );
-      const estimatedOutputTokens = estimateTokensFromText(collectedAssistantText);
-      const estimatedReasoningTokens = estimateTokensFromText(collectedThoughtText);
-      if (
-        estimatedInputTokens > 0 ||
-        estimatedOutputTokens > 0 ||
-        estimatedReasoningTokens > 0
-      ) {
-        recordTurnContextTokens({
-          inputTokens: estimatedInputTokens,
-          outputTokens: estimatedOutputTokens,
-          reasoningTokens: estimatedReasoningTokens,
-        });
+      if (!isReplay && userText) {
+        const estimatedInputTokens =
+          estimateTokensFromText(userText) +
+          serializedHistory.reduce(
+            (sum, msg) => sum + estimateTokensFromText(msg.content),
+            0
+          ) +
+          userAttachments.reduce(
+            (sum, att) =>
+              sum + (att.isText && att.data ? estimateTokensFromText(att.data) : 256),
+            0
+          );
+        const estimatedOutputTokens = estimateTokensFromText(collectedAssistantText);
+        const estimatedReasoningTokens = estimateTokensFromText(collectedThoughtText);
+        if (
+          estimatedInputTokens > 0 ||
+          estimatedOutputTokens > 0 ||
+          estimatedReasoningTokens > 0
+        ) {
+          recordTurnContextTokens({
+            inputTokens: estimatedInputTokens,
+            outputTokens: estimatedOutputTokens,
+            reasoningTokens: estimatedReasoningTokens,
+          });
+        }
       }
     }
+
     return collectedAssistantText;
+  };
+
+  const reattachBackgroundJob = useCallback(
+    async (jobInfo: {
+      jobId: string;
+      convId: string;
+      assistantMsgId: string;
+      taskId?: string;
+      mode: "chat" | "task";
+      appType?: PromptAppType;
+    }) => {
+      const key = `${jobInfo.jobId}:${jobInfo.assistantMsgId}`;
+      if (reattachedJobKeysRef.current.has(key)) return;
+      if (activeStreamsRef.current.has(jobInfo.convId)) return;
+
+      const convExists = conversationsRef.current.some(
+        (c) =>
+          c.id === jobInfo.convId &&
+          c.messages.some((m) => m.id === jobInfo.assistantMsgId)
+      );
+      if (!convExists) {
+        removePendingJob(jobInfo.convId, jobInfo.assistantMsgId, authUidRef.current);
+        return;
+      }
+
+      reattachedJobKeysRef.current.add(key);
+      const controller = new AbortController();
+      activeStreamsRef.current.set(jobInfo.convId, controller);
+      activeJobIdsRef.current.set(jobInfo.convId, jobInfo.jobId);
+      setStreamingConvIds((prev) => ({ ...prev, [jobInfo.convId]: true }));
+
+      // Reset the target assistant message cleanly before replaying coalesced events from seq=0
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === jobInfo.convId
+            ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === jobInfo.assistantMsgId
+                    ? {
+                        ...m,
+                        content: "",
+                        thought: "",
+                        activities: [],
+                        isError: false,
+                        streamError: undefined,
+                        isStreaming: true,
+                      }
+                    : m
+                ),
+              }
+            : c
+        )
+      );
+
+      try {
+        const res = await apiFetch(
+          `/api/jobs/${encodeURIComponent(jobInfo.jobId)}/stream?after=0`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) {
+          removePendingJob(jobInfo.convId, jobInfo.assistantMsgId, authUidRef.current);
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === jobInfo.convId
+                ? {
+                    ...c,
+                    messages: c.messages.map((m) =>
+                      m.id === jobInfo.assistantMsgId
+                        ? { ...m, isStreaming: false }
+                        : m
+                    ),
+                  }
+                : c
+            )
+          );
+          if (activeStreamsRef.current.get(jobInfo.convId) === controller) {
+            activeStreamsRef.current.delete(jobInfo.convId);
+            setStreamingConvIds((prev) => {
+              if (!prev[jobInfo.convId]) return prev;
+              const next = { ...prev };
+              delete next[jobInfo.convId];
+              return next;
+            });
+          }
+          return;
+        }
+        await consumeJobSseResponse({
+          response: res,
+          controller,
+          convId: jobInfo.convId,
+          taskId: jobInfo.taskId || jobInfo.convId,
+          mode: jobInfo.mode,
+          resolvedAppType: jobInfo.appType || "Web App",
+          assistantMsgId: jobInfo.assistantMsgId,
+          effectiveModel: preferencesRef.current.selectedModel,
+          isReplay: true,
+        });
+      } catch {
+        removePendingJob(jobInfo.convId, jobInfo.assistantMsgId, authUidRef.current);
+        if (activeStreamsRef.current.get(jobInfo.convId) === controller) {
+          activeStreamsRef.current.delete(jobInfo.convId);
+          setStreamingConvIds((prev) => {
+            if (!prev[jobInfo.convId]) return prev;
+            const next = { ...prev };
+            delete next[jobInfo.convId];
+            return next;
+          });
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!authUser) return;
+    const uidSnapshot = authUser.uid;
+    const scopeSnapshot = sanitizeAccountScope(uidSnapshot);
+    if (loadedAccountScopeRef.current !== scopeSnapshot) return;
+
+    let active = true;
+    const localPending = loadPendingJobs(uidSnapshot);
+    const convIds = Array.from(
+      new Set([
+        ...localPending.map((j) => j.convId),
+        ...conversationsRef.current.slice(0, 12).map((c) => c.id),
+      ])
+    ).filter(Boolean);
+
+    if (convIds.length === 0) return;
+
+    const queryParam = encodeURIComponent(convIds.join(","));
+    apiFetch(`/api/jobs/active?conversationIds=${queryParam}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            jobs?: Array<{
+              jobId: string;
+              conversationId: string;
+              taskId?: string;
+              assistantMsgId: string;
+              mode: "chat" | "task";
+              status: "running" | "done" | "error";
+              createdAt: number;
+            }>;
+          } | null
+        ) => {
+          if (!active || !data?.jobs) return;
+          if (loadedAccountScopeRef.current !== scopeSnapshot) return;
+          const localMap = new Map(
+            localPending.map((p) => [`${p.convId}:${p.assistantMsgId}`, p])
+          );
+          const matchedServerJobs = data.jobs.filter((job) => {
+            const hasLocalMsg = conversationsRef.current.some(
+              (c) =>
+                c.id === job.conversationId &&
+                c.messages.some((m) => m.id === job.assistantMsgId)
+            );
+            if (!hasLocalMsg) return false;
+            const isTrackedPending = localMap.has(
+              `${job.conversationId}:${job.assistantMsgId}`
+            );
+            return job.status === "running" || isTrackedPending;
+          });
+
+          // Clean up stale local pending markers that no longer exist on the server
+          const serverKeys = new Set(
+            matchedServerJobs.map((j) => `${j.conversationId}:${j.assistantMsgId}`)
+          );
+          for (const p of localPending) {
+            if (!serverKeys.has(`${p.convId}:${p.assistantMsgId}`)) {
+              removePendingJob(p.convId, p.assistantMsgId, uidSnapshot);
+            }
+          }
+
+          if (matchedServerJobs.length > 0) {
+            const firstTarget = matchedServerJobs[0];
+            if (currentPath === "/") {
+              setActiveId((prev) => prev || firstTarget.conversationId);
+              setShowLanding(false);
+            }
+            for (const job of matchedServerJobs) {
+              const localMeta = localMap.get(
+                `${job.conversationId}:${job.assistantMsgId}`
+              );
+              void reattachBackgroundJob({
+                jobId: job.jobId,
+                convId: job.conversationId,
+                assistantMsgId: job.assistantMsgId,
+                taskId: job.taskId || localMeta?.taskId,
+                mode: job.mode || localMeta?.mode || "task",
+                appType:
+                  localMeta?.appType ||
+                  conversationsRef.current.find((c) => c.id === job.conversationId)
+                    ?.appType ||
+                  "Web App",
+              });
+            }
+          }
+        }
+      )
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [authUser, currentPath, reattachBackgroundJob]);
+
+  const streamAssistantTurn = async ({
+    convId,
+    conversationTitle,
+    mode,
+    appType,
+    taskId,
+    phaseAction = "start",
+    resetWorkspace = false,
+    existingPlan,
+    userText,
+    userAttachments,
+    priorHistory,
+    previousInteractionId,
+    assistantMsgId,
+    turnThinking,
+    turnStyle,
+    turnModel,
+  }: {
+    convId: string;
+    conversationTitle?: string;
+    mode: WorkspaceMode;
+    appType?: PromptAppType;
+    taskId?: string;
+    phaseAction?: "start" | "clarify_answer" | "followup";
+    resetWorkspace?: boolean;
+    existingPlan?: TaskPlan;
+    userText: string;
+    userAttachments: AttachmentItem[];
+    priorHistory: ChatMessage[];
+    previousInteractionId?: string;
+    assistantMsgId: string;
+    turnThinking: ThinkingLevel;
+    turnStyle: WritingStyle;
+    turnModel?: string;
+  }) => {
+    activeStreamsRef.current.get(convId)?.abort();
+    const controller = new AbortController();
+    activeStreamsRef.current.set(convId, controller);
+    setStreamingConvIds((prev) => ({ ...prev, [convId]: true }));
+    shouldAutoScrollRef.current = true;
+
+    const currentPrefs = preferencesRef.current;
+    const effectiveModel = turnModel || currentPrefs.selectedModel;
+    const resolvedAppType: PromptAppType =
+      appType ??
+      conversationsRef.current.find((c) => c.id === convId)?.appType ??
+      draftAppType;
+    upsertPendingJob(
+      {
+        convId,
+        assistantMsgId,
+        taskId: taskId || convId,
+        mode,
+        appType: resolvedAppType,
+        startedAt: Date.now(),
+      },
+      authUidRef.current
+    );
+    const memoryEnabled = currentPrefs.memoryEnabled !== false;
+    const pastChats = memoryEnabled
+      ? buildPastChatsContext(conversationsRef.current, convId, userText)
+      : [];
+    const serializedHistory = priorHistory
+      .filter((m) => !m.isError)
+      .map((m) => ({
+        role: m.role,
+        content: formatHistoryMessageContent(m),
+        attachments: m.attachments
+          ?.filter((a) => Boolean(a.data))
+          .map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            data: a.data,
+            isText: a.isText,
+          })),
+      }))
+      .filter((m) => m.content.length > 0 || (m.attachments?.length ?? 0) > 0);
+
+    const endpoint = mode === "task" ? "/api/task" : "/api/chat";
+
+    try {
+      const googleToken = getGoogleWorkspaceToken();
+      const response = await apiFetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(googleToken ? { "X-Google-Access-Token": googleToken } : {}),
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...(mode === "task"
+            ? {
+                taskId: taskId || convId,
+                phaseAction,
+                resetWorkspace: Boolean(resetWorkspace),
+                existingPlan,
+                appType: resolvedAppType,
+              }
+            : {}),
+          conversationId: convId,
+          conversationTitle,
+          assistantMsgId,
+          message: userText,
+          attachments: userAttachments.map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            data: a.data,
+            isText: a.isText,
+          })),
+          history: serializedHistory,
+          previousInteractionId,
+          memoryEnabled,
+          memoryGroupId: currentPrefs.memoryGroupId,
+          userName: currentPrefs.userName,
+          pastChats,
+          thinkingLevel: turnThinking,
+          style: turnStyle,
+          deepResearch,
+          customInstructions: currentPrefs.customInstructions,
+          model: effectiveModel,
+        }),
+      });
+
+      if (!response.ok || !response.body) {
+        const errData = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          resetAt?: number;
+          retryAfterSec?: number;
+        };
+        if (response.status === 429) {
+          const fallbackResetAt =
+            Date.now() +
+            (typeof errData.retryAfterSec === "number" && errData.retryAfterSec > 0
+              ? errData.retryAfterSec * 1000
+              : 60_000);
+          const resetAt =
+            typeof errData.resetAt === "number" && Number.isFinite(errData.resetAt)
+              ? errData.resetAt
+              : fallbackResetAt;
+          const limitErr = new Error(
+            errData.error || formatLimitWaitMessage(Math.max(0, resetAt - Date.now()))
+          ) as Error & { isRateLimit?: boolean; resetAt?: number };
+          limitErr.isRateLimit = true;
+          limitErr.resetAt = resetAt;
+          throw limitErr;
+        }
+        throw new Error(
+          errData.error || `Gagal menghubungi server (${response.status}).`
+        );
+      }
+
+      return await consumeJobSseResponse({
+        response,
+        controller,
+        convId,
+        taskId: taskId || convId,
+        mode,
+        resolvedAppType,
+        assistantMsgId,
+        effectiveModel,
+        userText,
+        serializedHistory,
+        userAttachments,
+      });
+    } catch (err) {
+      if ((err as Error)?.name !== "AbortError") {
+        removePendingJob(convId, assistantMsgId, authUidRef.current);
+      }
+      const typedErr = err as Error & { isRateLimit?: boolean; resetAt?: number };
+      if (typedErr?.isRateLimit) {
+        const now = Date.now();
+        const resetAt =
+          typeof typedErr.resetAt === "number" && Number.isFinite(typedErr.resetAt)
+            ? typedErr.resetAt
+            : now + 60_000;
+        const lockedUsage = applyExternalLimitLock(
+          contextUsageRef.current,
+          resetAt,
+          now
+        );
+        contextUsageRef.current = lockedUsage;
+        setContextUsage(lockedUsage);
+        saveContextUsage(lockedUsage, authUidRef.current);
+        const effectiveResetAt = getLimitResetTimestamp(lockedUsage, now);
+        const limitText = formatLimitWaitMessage(
+          Math.max(0, effectiveResetAt - now)
+        );
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  updatedAt: now,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: limitText,
+                          activities: finalizeRunningActivities(m.activities, "done"),
+                          isError: false,
+                          streamError: undefined,
+                          isStreaming: false,
+                          limitNotice: { resetAt: effectiveResetAt },
+                        }
+                      : m
+                  ),
+                }
+              : c
+          )
+        );
+      } else if ((err as Error)?.name === "AbortError") {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          activities: finalizeRunningActivities(m.activities, "done"),
+                          isStreaming: false,
+                        }
+                      : m
+                  ),
+                }
+              : c
+          )
+        );
+      } else {
+        const message =
+          err instanceof Error ? err.message : "Terjadi kesalahan tak terduga.";
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: m.content.trim().length > 0 ? m.content : message,
+                          activities: finalizeRunningActivities(m.activities, "error"),
+                          isError: m.content.trim().length === 0,
+                          streamError: m.content.trim().length > 0 ? message : undefined,
+                          isStreaming: false,
+                        }
+                      : m
+                  ),
+                }
+              : c
+          )
+        );
+      }
+      if (activeStreamsRef.current.get(convId) === controller) {
+        activeStreamsRef.current.delete(convId);
+        setStreamingConvIds((prev) => {
+          if (!prev[convId]) return prev;
+          const next = { ...prev };
+          delete next[convId];
+          return next;
+        });
+      }
+      return "";
+    }
   };
 
   const generateAutoTitle = async (
@@ -2042,7 +2651,7 @@ export default function App() {
     if (latestUsage !== contextUsageRef.current) {
       contextUsageRef.current = latestUsage;
       setContextUsage(latestUsage);
-      saveContextUsage(latestUsage);
+      saveContextUsage(latestUsage, authUidRef.current);
     }
     if (isContextLimitReached(latestUsage)) {
       setComposerValue("");
@@ -2055,20 +2664,37 @@ export default function App() {
     const existingConvForTurn = !isNewConv
       ? conversationsRef.current.find((c) => c.id === targetConvId)
       : undefined;
-    const hasExistingProject = Boolean(
-      existingConvForTurn?.messages.some(
-        (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
-      )
+    const existingProjectPaths = getLatestWorkspacePaths(
+      existingConvForTurn?.messages
     );
+    const hasExistingProject = existingProjectPaths.length > 0;
+    const turnAppType: PromptAppType =
+      explicitAppType ?? existingConvForTurn?.appType ?? draftAppType;
+    const shouldResetWorkspace =
+      !isNewConv &&
+      explicitMode !== "chat" &&
+      detectNewDistinctProjectBuild({
+        message: text,
+        requestedAppType: turnAppType,
+        existingFilePaths: existingProjectPaths,
+      });
+    const effectiveHasExistingProject =
+      hasExistingProject && !shouldResetWorkspace;
     const effectiveMode: WorkspaceMode =
       explicitMode === "chat"
         ? "chat"
-        : classifyPromptIntent(text, {
-            hasExistingProject,
-            phaseAction: isNewConv ? "start" : "followup",
-          });
-    const turnAppType: PromptAppType =
-      explicitAppType ?? existingConvForTurn?.appType ?? draftAppType;
+        : shouldResetWorkspace
+          ? "task"
+          : classifyPromptIntent(text, {
+              hasExistingProject: effectiveHasExistingProject,
+              phaseAction: isNewConv ? "start" : "followup",
+            });
+
+    if (shouldResetWorkspace) {
+      setActiveArtifact(null);
+      setIsIdeOpen(false);
+      setIdeResetSignal((n) => n + 1);
+    }
 
     const now = Date.now();
     const userMsg: ChatMessage = {
@@ -2126,7 +2752,9 @@ export default function App() {
       if (!isFirstTurn && existing?.title) {
         convTitle = existing.title;
       }
-      prevInteractionId = getValidPreviousInteractionId(priorHistory, turnModel);
+      prevInteractionId = shouldResetWorkspace
+        ? undefined
+        : getValidPreviousInteractionId(priorHistory, turnModel);
 
       setConversations((prev) =>
         prev.map((c) =>
@@ -2139,7 +2767,13 @@ export default function App() {
                 updatedAt: now,
                 thinkingLevel,
                 style,
-                messages: [...c.messages, userMsg, assistantPlaceholder],
+                messages: [
+                  ...(shouldResetWorkspace
+                    ? stripStaleProjectMeta(c.messages)
+                    : c.messages),
+                  userMsg,
+                  assistantPlaceholder,
+                ],
               }
             : c
         )
@@ -2157,7 +2791,8 @@ export default function App() {
       mode: effectiveMode,
       appType: turnAppType,
       taskId: targetConvId,
-      phaseAction: !hasExistingProject ? "start" : "followup",
+      phaseAction: !effectiveHasExistingProject ? "start" : "followup",
+      resetWorkspace: shouldResetWorkspace,
       userText: text,
       userAttachments: currentAttachments,
       priorHistory,
@@ -2306,8 +2941,23 @@ export default function App() {
           const projectSlug = td.finalReport?.projectSlug || td.projectSlug;
           const projectUrl = td.finalReport?.projectUrl || td.projectUrl;
           const previewPath = td.finalReport?.previewPath || td.previewPath;
-          if (projectSlug || projectUrl || previewPath) {
-            return { projectSlug, projectUrl, previewPath };
+          const workspaceFiles = td.workspaceFiles;
+          const appType = td.appType || conv.appType;
+          const title = td.finalReport?.title || td.plan?.title || conv.title;
+          if (
+            projectSlug ||
+            projectUrl ||
+            previewPath ||
+            (workspaceFiles && workspaceFiles.length > 0)
+          ) {
+            return {
+              projectSlug,
+              projectUrl,
+              previewPath,
+              workspaceFiles,
+              appType,
+              title,
+            };
           }
         }
       }
@@ -2326,9 +2976,85 @@ export default function App() {
   };
 
   const handleOpenWorkspacePreview = async (
-    _taskId: string,
+    taskId: string,
     entryPath: string
   ) => {
+    const meta = findKnownProjectMeta(taskId);
+    const isMobile =
+      entryPath === "__mobile__" ||
+      isMobileWorkspaceProject({
+        appType: meta.appType,
+        files: meta.workspaceFiles,
+        title: meta.title,
+      });
+
+    if (isMobile) {
+      setIsIdeOpen(false);
+      setActiveArtifact({
+        id: `mobile-preview-${taskId}`,
+        kind: "mobile",
+        taskId,
+        title: meta.title || "Pratinjau Aplikasi",
+        language: "dart",
+        code: "",
+        workspaceFiles: meta.workspaceFiles || [],
+      });
+      return;
+    }
+
+    const isSmallScreen =
+      typeof window !== "undefined" && window.innerWidth < 1024;
+    if (isSmallScreen) {
+      const cleanEntry = (entryPath || "index.html").replace(/^\/+/, "");
+      const liveUrl =
+        resolveProjectLiveUrl({
+          projectSlug: meta.projectSlug,
+          projectUrl: meta.projectUrl,
+          previewPath: meta.previewPath,
+          entryPath: cleanEntry,
+        }) ||
+        `/preview/${encodeURIComponent(taskId)}/${
+          cleanEntry && cleanEntry.toLowerCase() !== "index.html" ? cleanEntry : ""
+        }`;
+      const artifactId = `preview-${taskId}-${cleanEntry}`;
+      setIsIdeOpen(false);
+      setActiveArtifact({
+        id: artifactId,
+        kind: "web",
+        taskId,
+        title: cleanEntry || "Pratinjau Proyek",
+        language: "html",
+        code: "",
+        previewUrl: liveUrl,
+      });
+      try {
+        const res = await apiFetch(
+          `/api/workspace/${encodeURIComponent(taskId)}/files?path=${encodeURIComponent(cleanEntry)}`
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            content?: string;
+            language?: string;
+            previewUrl?: string;
+            projectUrl?: string;
+          };
+          setActiveArtifact((prev) =>
+            prev && prev.id === artifactId
+              ? {
+                  ...prev,
+                  code: typeof data.content === "string" ? data.content : prev.code,
+                  language: data.language || prev.language,
+                  previewUrl: data.previewUrl || prev.previewUrl,
+                }
+              : prev
+          );
+        }
+      } catch {
+        // Preview URL still works cleanly without source fetch
+      }
+      return;
+    }
+
     setActiveArtifact(null);
     setIsIdeOpen(true);
     setIdePreviewOpenRequest({ entryPath, seq: Date.now() });
@@ -2351,7 +3077,24 @@ export default function App() {
 
     const priorHistory = activeConversation.messages.slice(0, idx - 1);
     const turnModel = preferencesRef.current.selectedModel;
-    const prevInteractionId = getValidPreviousInteractionId(priorHistory, turnModel);
+    const priorProjectPaths = getLatestWorkspacePaths(priorHistory);
+    const hasPriorProject = priorProjectPaths.length > 0;
+    const regenAppType: PromptAppType = activeConversation.appType ?? draftAppType;
+    const shouldResetOnRegen = detectNewDistinctProjectBuild({
+      message: userMsg.content,
+      requestedAppType: regenAppType,
+      existingFilePaths: priorProjectPaths,
+    });
+    const effectiveHasPrior = hasPriorProject && !shouldResetOnRegen;
+    const prevInteractionId = shouldResetOnRegen
+      ? undefined
+      : getValidPreviousInteractionId(priorHistory, turnModel);
+
+    if (shouldResetOnRegen) {
+      setActiveArtifact(null);
+      setIsIdeOpen(false);
+      setIdeResetSignal((n) => n + 1);
+    }
 
     const newAssistantId = makeId();
     const freshPlaceholder: ChatMessage = {
@@ -2361,16 +3104,18 @@ export default function App() {
       thought: "",
       createdAt: Date.now(),
       isStreaming: true,
-      ...(activeConversation.mode === "task"
+      ...(activeConversation.mode === "task" || shouldResetOnRegen
         ? {
             taskData: {
               taskId: activeConversation.id,
               phase: "analyzing" as const,
+              appType: regenAppType,
             },
           }
         : {}),
     };
 
+    const updatedMsgs = activeConversation.messages.slice(0, idx);
     setConversations((prev) =>
       prev.map((c) =>
         c.id === activeConversation.id
@@ -2378,7 +3123,9 @@ export default function App() {
               ...c,
               updatedAt: Date.now(),
               messages: [
-                ...activeConversation.messages.slice(0, idx),
+                ...(shouldResetOnRegen
+                  ? stripStaleProjectMeta(updatedMsgs)
+                  : updatedMsgs),
                 freshPlaceholder,
               ],
             }
@@ -2386,24 +3133,25 @@ export default function App() {
       )
     );
 
-    const existingPlan = [...priorHistory]
-      .reverse()
-      .find((m) => m.taskData?.plan)?.taskData?.plan;
+    const existingPlan = shouldResetOnRegen
+      ? undefined
+      : [...priorHistory].reverse().find((m) => m.taskData?.plan)?.taskData?.plan;
 
-    const hasPriorProject = priorHistory.some(
-      (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
-    );
-    const regenMode: WorkspaceMode = classifyPromptIntent(userMsg.content, {
-      hasExistingProject: hasPriorProject,
-      phaseAction: hasPriorProject ? "followup" : "start",
-    });
+    const regenMode: WorkspaceMode = shouldResetOnRegen
+      ? "task"
+      : classifyPromptIntent(userMsg.content, {
+          hasExistingProject: effectiveHasPrior,
+          phaseAction: effectiveHasPrior ? "followup" : "start",
+        });
 
     await streamAssistantTurn({
       convId: activeConversation.id,
       conversationTitle: activeConversation.title,
       mode: regenMode,
+      appType: regenAppType,
       taskId: activeConversation.id,
-      phaseAction: !hasPriorProject ? "start" : "followup",
+      phaseAction: !effectiveHasPrior ? "start" : "followup",
+      resetWorkspace: shouldResetOnRegen,
       existingPlan,
       userText: userMsg.content,
       userAttachments: userMsg.attachments || [],
@@ -2510,7 +3258,24 @@ export default function App() {
     const oldUserMsg = activeConversation.messages[idx];
     const priorHistory = activeConversation.messages.slice(0, idx);
     const turnModel = preferencesRef.current.selectedModel;
-    const prevInteractionId = getValidPreviousInteractionId(priorHistory, turnModel);
+    const priorPathsOnEdit = getLatestWorkspacePaths(priorHistory);
+    const hasPriorProjectOnEdit = priorPathsOnEdit.length > 0;
+    const editAppType: PromptAppType = activeConversation.appType ?? draftAppType;
+    const shouldResetOnEdit = detectNewDistinctProjectBuild({
+      message: newContent,
+      requestedAppType: editAppType,
+      existingFilePaths: priorPathsOnEdit,
+    });
+    const effectivePriorOnEdit = hasPriorProjectOnEdit && !shouldResetOnEdit;
+    const prevInteractionId = shouldResetOnEdit
+      ? undefined
+      : getValidPreviousInteractionId(priorHistory, turnModel);
+
+    if (shouldResetOnEdit) {
+      setActiveArtifact(null);
+      setIsIdeOpen(false);
+      setIdeResetSignal((n) => n + 1);
+    }
 
     const updatedUserMsg: ChatMessage = {
       ...oldUserMsg,
@@ -2528,6 +3293,7 @@ export default function App() {
       taskData: {
         taskId: activeConversation.id,
         phase: "analyzing" as const,
+        appType: editAppType,
       },
     };
 
@@ -2537,26 +3303,33 @@ export default function App() {
           ? {
               ...c,
               updatedAt: Date.now(),
-              messages: [...priorHistory, updatedUserMsg, freshPlaceholder],
+              messages: [
+                ...(shouldResetOnEdit
+                  ? stripStaleProjectMeta(priorHistory)
+                  : priorHistory),
+                updatedUserMsg,
+                freshPlaceholder,
+              ],
             }
           : c
       )
     );
 
-    const hasPriorProjectOnEdit = priorHistory.some(
-      (m) => (m.taskData?.workspaceFiles?.length ?? 0) > 0
-    );
-    const editMode: WorkspaceMode = classifyPromptIntent(newContent, {
-      hasExistingProject: hasPriorProjectOnEdit,
-      phaseAction: hasPriorProjectOnEdit ? "followup" : "start",
-    });
+    const editMode: WorkspaceMode = shouldResetOnEdit
+      ? "task"
+      : classifyPromptIntent(newContent, {
+          hasExistingProject: effectivePriorOnEdit,
+          phaseAction: effectivePriorOnEdit ? "followup" : "start",
+        });
 
     await streamAssistantTurn({
       convId: activeConversation.id,
       conversationTitle: activeConversation.title,
       mode: editMode,
+      appType: editAppType,
       taskId: activeConversation.id,
-      phaseAction: !hasPriorProjectOnEdit ? "start" : "followup",
+      phaseAction: !effectivePriorOnEdit ? "start" : "followup",
+      resetWorkspace: shouldResetOnEdit,
       userText: newContent,
       userAttachments: oldUserMsg.attachments || [],
       priorHistory,
@@ -2590,6 +3363,7 @@ export default function App() {
   const handleStop = () => {
     if (!activeId) return;
     activeStreamsRef.current.get(activeId)?.abort();
+    cancelServerJobForConv(activeId);
   };
 
   const handleOpenCall = () => {
@@ -3162,6 +3936,7 @@ export default function App() {
           <ArtifactPanel
             key={activeArtifact.id}
             artifact={activeArtifact}
+            theme={preferences.theme}
             onClose={() => setActiveArtifact(null)}
           />
         ) : (
@@ -3181,6 +3956,7 @@ export default function App() {
                   appType={activeAppType}
                   workflowPhase={latestIdePhase}
                   syncSignal={ideSyncSignal}
+                  resetSignal={ideResetSignal}
                   previewUrlHint={idePreviewUrlHint || undefined}
                   requestedFileOpen={ideFileOpenRequest}
                   requestedPreviewOpen={idePreviewOpenRequest}
@@ -3213,9 +3989,15 @@ export default function App() {
         <SettingsModal
           preferences={preferences}
           conversations={conversations}
+          authUser={authUser}
           onSave={setPreferences}
           onClearAllChats={handleClearAllChats}
           onResetPreferences={handleResetPreferences}
+          onSignOut={async () => {
+            await signOutUser();
+            setIsSettingsOpen(false);
+            setShowLanding(true);
+          }}
           onClose={() => setIsSettingsOpen(false)}
         />
       )}
