@@ -37,16 +37,9 @@ let analyticsInitStarted = false;
 let persistenceInitStarted = false;
 
 function resolveEffectiveFirebaseConfig() {
-  // Always use the default Firebase project authDomain (<projectId>.firebaseapp.com)
-  // so Google OAuth always receives the registered https://<projectId>.firebaseapp.com/__/auth/handler
-  // redirect_uri instead of triggering Error 400: redirect_uri_mismatch on custom domains.
-  const effectiveAuthDomain = firebaseConfig.projectId
-    ? `${firebaseConfig.projectId}.firebaseapp.com`
-    : firebaseConfig.authDomain;
-
   return {
     ...firebaseConfig,
-    authDomain: effectiveAuthDomain,
+    authDomain: "clintai.biz.id",
   };
 }
 

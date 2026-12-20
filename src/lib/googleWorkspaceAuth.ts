@@ -38,15 +38,7 @@ let cachedGoogleAccessToken: string | null = null;
 let cachedGoogleUserEmail: string | null = null;
 
 function resolveWorkspaceAuthDomain(): string {
-  if (typeof window !== "undefined") {
-    const host = window.location.hostname.toLowerCase();
-    if (host === "clintai.biz.id" || host === "www.clintai.biz.id") {
-      return "clintai.biz.id";
-    }
-  }
-  return firebaseConfig.projectId
-    ? `${firebaseConfig.projectId}.firebaseapp.com`
-    : firebaseConfig.authDomain;
+  return "clintai.biz.id";
 }
 
 function ensureFirebaseAuth(): Auth {
