@@ -374,3 +374,24 @@ create policy "user_subscriptions_select_own"
   to authenticated
   using (user_id = (auth.jwt() ->> 'sub'));
 
+-- -----------------------------------------------------------------------------
+-- 12. Explicit Server Role Privileges (Fixes 42501 for service_role ONLY)
+--     anon remains completely revoked; client writes remain blocked by RLS.
+-- -----------------------------------------------------------------------------
+grant usage on schema public to service_role;
+grant select, insert, update, delete on
+  public.profiles,
+  public.user_credentials,
+  public.user_resources,
+  public.conversations,
+  public.messages,
+  public.workspace_projects,
+  public.user_context_usage,
+  public.rate_limit_buckets,
+  public.security_audit_logs,
+  public.billing_orders,
+  public.user_subscriptions
+to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
+

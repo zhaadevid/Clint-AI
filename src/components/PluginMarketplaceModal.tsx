@@ -1,6 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Loader2, Plus, Search, Unplug } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  Plus,
+  Search,
+  Unplug,
+  X,
+} from "lucide-react";
 import type { McpPluginStatus, PluginId } from "../types/chat";
 import { PluginBrandIcon } from "./PluginIcons";
 
@@ -15,6 +25,7 @@ interface PluginMarketplaceModalProps {
   onConnectGoogleWorkspace: () => Promise<void>;
   onDisconnectGoogleWorkspace: () => Promise<void>;
   onConnectThirdPartyOAuth: (pluginId: PluginId) => Promise<void>;
+  onConnectPluginToken?: (pluginId: PluginId, accessToken: string) => Promise<boolean>;
   onDisconnectPlugin: (pluginId: PluginId) => Promise<void>;
   onInsertMention: (mention: string) => void;
 }
@@ -30,21 +41,29 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
   onConnectGoogleWorkspace,
   onDisconnectGoogleWorkspace,
   onConnectThirdPartyOAuth,
+  onConnectPluginToken,
   onDisconnectPlugin,
   onInsertMention,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
+  const [tokenPluginId, setTokenPluginId] = useState<PluginId | null>(null);
+  const [tokenValue, setTokenValue] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        if (tokenPluginId) {
+          setTokenPluginId(null);
+          setTokenValue("");
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", handleEsc);
     return () => window.removeEventListener("keydown", handleEsc);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, tokenPluginId]);
 
   const filteredPlugins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -58,6 +77,17 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
   }, [plugins, searchQuery]);
 
   if (!isOpen || typeof document === "undefined") return null;
+
+  const handleSubmitToken = async (e: React.FormEvent, pluginId: PluginId) => {
+    e.preventDefault();
+    const cleaned = tokenValue.trim();
+    if (!cleaned || !onConnectPluginToken) return;
+    const ok = await onConnectPluginToken(pluginId, cleaned);
+    if (ok) {
+      setTokenPluginId(null);
+      setTokenValue("");
+    }
+  };
 
   return createPortal(
     <div
@@ -161,95 +191,178 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
                   (plugin.authType === "google-workspace" &&
                     (actionPluginId === "google-drive" ||
                       actionPluginId === "google-calendar"));
+                const isTokenOpen = tokenPluginId === plugin.id;
 
                 return (
                   <article
                     key={plugin.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-surface)] px-4 py-3.5 transition-colors hover:border-[var(--claude-accent)]/40"
+                    className="flex flex-col gap-3 rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-surface)] px-4 py-3.5 transition-colors hover:border-[var(--claude-accent)]/40"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)]">
-                        <PluginBrandIcon
-                          pluginId={plugin.id}
-                          className="w-5 h-5"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <h2 className="text-[14.5px] font-semibold text-[var(--claude-text)] truncate">
-                          {plugin.name}
-                        </h2>
-                        <div className="font-mono text-[12px] text-[var(--claude-text-muted)] truncate">
-                          {plugin.connected && plugin.accountLabel
-                            ? plugin.accountLabel
-                            : plugin.mention}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)]">
+                          <PluginBrandIcon
+                            pluginId={plugin.id}
+                            className="w-5 h-5"
+                          />
                         </div>
+                        <div className="min-w-0">
+                          <h2 className="text-[14.5px] font-semibold text-[var(--claude-text)] truncate">
+                            {plugin.name}
+                          </h2>
+                          <div className="font-mono text-[12px] text-[var(--claude-text-muted)] truncate">
+                            {plugin.connected && plugin.accountLabel
+                              ? plugin.accountLabel
+                              : plugin.mention}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {plugin.connected ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onInsertMention(plugin.mention)}
+                              title={`Gunakan ${plugin.mention}`}
+                              aria-label={`Gunakan ${plugin.name}`}
+                              className="inline-flex size-9 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors"
+                            >
+                              <Check className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                if (plugin.authType === "google-workspace") {
+                                  void onDisconnectGoogleWorkspace();
+                                } else {
+                                  void onDisconnectPlugin(plugin.id);
+                                }
+                              }}
+                              title={`Putuskan ${plugin.name}`}
+                              aria-label={`Putuskan ${plugin.name}`}
+                              className="inline-flex size-9 items-center justify-center rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)] text-[var(--claude-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:border-red-500/40 transition-colors disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Unplug className="w-4 h-4" />
+                              )}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {plugin.authType === "oauth3p" && onConnectPluginToken && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  onClearError();
+                                  if (isTokenOpen) {
+                                    setTokenPluginId(null);
+                                    setTokenValue("");
+                                  } else {
+                                    setTokenPluginId(plugin.id);
+                                    setTokenValue("");
+                                  }
+                                }}
+                                title={`Hubungkan ${plugin.name} dengan Access Token`}
+                                aria-label={`Token ${plugin.name}`}
+                                className={`inline-flex size-9 items-center justify-center rounded-xl border transition-colors disabled:opacity-50 ${
+                                  isTokenOpen
+                                    ? "border-[var(--claude-accent)] bg-[var(--claude-accent)]/12 text-[var(--claude-accent)]"
+                                    : "border-[var(--claude-border)] bg-[var(--claude-bg)] text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:border-[var(--claude-accent)]/40"
+                                }`}
+                              >
+                                {isTokenOpen ? (
+                                  <X className="w-4 h-4" />
+                                ) : (
+                                  <KeyRound className="w-4 h-4" />
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                onClearError();
+                                if (plugin.authType === "google-workspace") {
+                                  void onConnectGoogleWorkspace();
+                                } else if (!plugin.oauthConfigured && onConnectPluginToken) {
+                                  setTokenPluginId(plugin.id);
+                                  setTokenValue("");
+                                } else {
+                                  void onConnectThirdPartyOAuth(plugin.id);
+                                }
+                              }}
+                              title={
+                                plugin.authType === "google-workspace"
+                                  ? `Sign in with Google (${plugin.name})`
+                                  : plugin.oauthConfigured
+                                    ? `Hubungkan ${plugin.name} (OAuth)`
+                                    : `Hubungkan ${plugin.name} (Access Token)`
+                              }
+                              aria-label={
+                                plugin.authType === "google-workspace"
+                                  ? `Sign in with Google (${plugin.name})`
+                                  : `Hubungkan ${plugin.name}`
+                              }
+                              className="inline-flex size-10 items-center justify-center rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)] text-[var(--claude-text)] hover:bg-[var(--claude-accent)] hover:text-white hover:border-[var(--claude-accent)] transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Plus className="w-4 h-4" />
+                              )}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {plugin.connected ? (
-                        <>
+                    {isTokenOpen && !plugin.connected && plugin.authType === "oauth3p" && (
+                      <form
+                        onSubmit={(e) => void handleSubmitToken(e, plugin.id)}
+                        className="border-t border-[var(--claude-border)] pt-3 space-y-2.5"
+                      >
+                        <p className="text-[12px] leading-relaxed text-[var(--claude-text-muted)]">
+                          {plugin.tokenHint}{" "}
+                          {plugin.tokenDocsUrl && (
+                            <a
+                              href={plugin.tokenDocsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[var(--claude-accent)] hover:underline"
+                            >
+                              Ambil token
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="password"
+                            value={tokenValue}
+                            onChange={(e) => setTokenValue(e.target.value)}
+                            placeholder={`Tempel token ${plugin.name}...`}
+                            autoComplete="off"
+                            className="flex-1 min-w-0 h-9 rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)] px-3 text-[12.5px] font-mono text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/70 focus:outline-none focus:border-[var(--claude-accent)]"
+                          />
                           <button
-                            type="button"
-                            onClick={() => onInsertMention(plugin.mention)}
-                            title={`Gunakan ${plugin.mention}`}
-                            aria-label={`Gunakan ${plugin.name}`}
-                            className="inline-flex size-9 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors"
-                          >
-                            <Check className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              if (plugin.authType === "google-workspace") {
-                                void onDisconnectGoogleWorkspace();
-                              } else {
-                                void onDisconnectPlugin(plugin.id);
-                              }
-                            }}
-                            title={`Putuskan ${plugin.name}`}
-                            aria-label={`Putuskan ${plugin.name}`}
-                            className="inline-flex size-9 items-center justify-center rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)] text-[var(--claude-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:border-red-500/40 transition-colors disabled:opacity-50"
+                            type="submit"
+                            disabled={isBusy || !tokenValue.trim()}
+                            className="h-9 px-3.5 rounded-xl bg-[var(--claude-accent)] text-white text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 shrink-0 transition-opacity"
                           >
                             {isBusy ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
-                              <Unplug className="w-4 h-4" />
+                              "Simpan"
                             )}
                           </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => {
-                            if (plugin.authType === "google-workspace") {
-                              void onConnectGoogleWorkspace();
-                            } else {
-                              void onConnectThirdPartyOAuth(plugin.id);
-                            }
-                          }}
-                          title={
-                            plugin.authType === "google-workspace"
-                              ? `Sign in with Google (${plugin.name})`
-                              : `Hubungkan ${plugin.name}`
-                          }
-                          aria-label={
-                            plugin.authType === "google-workspace"
-                              ? `Sign in with Google (${plugin.name})`
-                              : `Hubungkan ${plugin.name}`
-                          }
-                          className="inline-flex size-10 items-center justify-center rounded-xl border border-[var(--claude-border)] bg-[var(--claude-bg)] text-[var(--claude-text)] hover:bg-[var(--claude-accent)] hover:text-white hover:border-[var(--claude-accent)] transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Plus className="w-4 h-4" />
-                          )}
-                        </button>
-                      )}
-                    </div>
+                        </div>
+                      </form>
+                    )}
                   </article>
                 );
               })}
@@ -261,3 +374,4 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
     document.body
   );
 };
+

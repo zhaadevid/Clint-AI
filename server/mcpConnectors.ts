@@ -322,6 +322,23 @@ interface ThirdPartyOAuthEnvConfig {
 
 function getThirdPartyOAuthConfig(pluginId: PluginId): ThirdPartyOAuthEnvConfig | null {
   switch (pluginId) {
+    case "supabase":
+      return {
+        clientId: process.env.SUPABASE_CLIENT_ID?.trim(),
+        clientSecret: process.env.SUPABASE_CLIENT_SECRET?.trim(),
+        authUrl: "https://api.supabase.com/v1/oauth/authorize",
+        tokenUrl: "https://api.supabase.com/v1/oauth/token",
+        scopes: [],
+        usePkce: true,
+      };
+    case "vercel":
+      return {
+        clientId: process.env.VERCEL_CLIENT_ID?.trim(),
+        clientSecret: process.env.VERCEL_CLIENT_SECRET?.trim(),
+        authUrl: "https://vercel.com/oauth/authorize",
+        tokenUrl: "https://api.vercel.com/v2/oauth/access_token",
+        scopes: [],
+      };
     case "canva":
       return {
         clientId: process.env.CANVA_CLIENT_ID?.trim(),

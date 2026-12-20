@@ -1,6 +1,26 @@
 import type { VerifiedFirebaseToken } from "./firebaseVerify.ts";
 import { hashPassword, hashWithServerSalt, verifyPassword } from "./passwordCrypto.ts";
 
+function inspectSupabaseKeyRole(key: string): "service_role" | "anon" | "unknown" {
+  const clean = key.trim();
+  if (!clean) return "unknown";
+  if (clean.startsWith("sb_publishable_")) return "anon";
+  if (clean.startsWith("sb_secret_")) return "service_role";
+  const parts = clean.split(".");
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(
+        Buffer.from(parts[1], "base64url").toString("utf-8")
+      ) as { role?: unknown };
+      if (payload.role === "anon") return "anon";
+      if (payload.role === "service_role") return "service_role";
+    } catch {
+      // ignore malformed JWT payload
+    }
+  }
+  return "unknown";
+}
+
 function getSupabaseConfig(): { url: string; serviceRoleKey: string } | null {
   const url = (process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
@@ -28,6 +48,13 @@ export async function supabaseRequest<T>(
     throw new Error("Supabase belum dikonfigurasi pada server.");
   }
 
+  const keyRole = inspectSupabaseKeyRole(cfg.serviceRoleKey);
+  if (keyRole === "anon") {
+    throw new Error(
+      "SUPABASE_SERVICE_ROLE_KEY terdeteksi sebagai anon/publishable key. Ganti dengan service_role key (atau sb_secret_...) dari Supabase Dashboard > Settings > API."
+    );
+  }
+
   const headers: Record<string, string> = {
     apikey: cfg.serviceRoleKey,
     Authorization: `Bearer ${cfg.serviceRoleKey}`,
@@ -48,8 +75,13 @@ export async function supabaseRequest<T>(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
+    if (errText.includes('"42501"') || res.status === 403) {
+      throw new Error(
+        `Supabase request failed (${res.status}): ${errText.slice(0, 220)} — Pastikan SUPABASE_SERVICE_ROLE_KEY memakai service_role/secret key dan jalankan bagian GRANT ... TO service_role di schema.sql.`
+      );
+    }
     throw new Error(
-      `Supabase request failed (${res.status}): ${errText.slice(0, 200)}`
+      `Supabase request failed (${res.status}): ${errText.slice(0, 220)}`
     );
   }
 

@@ -62,6 +62,7 @@ import {
   BillingCheckoutPage,
   type BillingCheckoutStep,
 } from "./components/BillingCheckoutPage";
+import { AstroidIcon, UpgradePlanPage } from "./components/UpgradePlanPage";
 import {
   BlogDetailPage,
   BlogIndexPage,
@@ -577,6 +578,8 @@ export default function App() {
     order: BillingOrder;
     step: BillingCheckoutStep;
   } | null>(null);
+  const [showUpgradePage, setShowUpgradePage] = useState(false);
+  const [isStartingUpgrade, setIsStartingUpgrade] = useState(false);
   const pendingUpgradeAfterAuthRef = useRef(false);
   const isCreatingOrderRef = useRef(false);
   const [currentPath, setCurrentPath] = useState<string>(() =>
@@ -844,6 +847,7 @@ export default function App() {
     setSubscription(DEFAULT_SUBSCRIPTION);
     subscriptionRef.current = DEFAULT_SUBSCRIPTION;
     setBillingView(null);
+    setShowUpgradePage(false);
     setBillingError(null);
     setPreferences(nextPrefs);
     setConversations(nextConvs);
@@ -899,6 +903,7 @@ export default function App() {
     }
     if (isCreatingOrderRef.current) return;
     isCreatingOrderRef.current = true;
+    setIsStartingUpgrade(true);
     try {
       const res = await apiFetch("/api/billing/orders", {
         method: "POST",
@@ -918,6 +923,7 @@ export default function App() {
           data.error || `Gagal membuat pesanan pembayaran (HTTP ${res.status}).`
         );
       }
+      setShowUpgradePage(false);
       setBillingView({ order: data.order, step: "confirm" });
     } catch (err) {
       setBillingError(
@@ -927,6 +933,7 @@ export default function App() {
       );
     } finally {
       isCreatingOrderRef.current = false;
+      setIsStartingUpgrade(false);
     }
   }, []);
 
@@ -1134,6 +1141,44 @@ export default function App() {
         setPluginModalError(
           err instanceof Error ? err.message : "Koneksi OAuth gagal."
         );
+      } finally {
+        setPluginActionId(null);
+      }
+    },
+    [refreshMcpPlugins]
+  );
+
+  const handleConnectPluginToken = useCallback(
+    async (pluginId: PluginId, accessToken: string): Promise<boolean> => {
+      setPluginModalError(null);
+      setPluginActionId(pluginId);
+      try {
+        const res = await apiFetch(
+          `/api/mcp/plugins/${encodeURIComponent(pluginId)}/connect`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ accessToken }),
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          throw new Error(
+            data.error || `Gagal menghubungkan ${pluginId}.`
+          );
+        }
+        await refreshMcpPlugins();
+        return true;
+      } catch (err) {
+        setPluginModalError(
+          err instanceof Error
+            ? err.message
+            : `Gagal menghubungkan ${pluginId}.`
+        );
+        return false;
       } finally {
         setPluginActionId(null);
       }
@@ -3715,6 +3760,8 @@ export default function App() {
       const post = findBlogPostBySlug(slug);
       nextTitle = post ? `${post.title} — Clint AI` : "Blog — Clint AI";
       nextDescription = post ? post.summary : nextDescription;
+    } else if (showUpgradePage) {
+      nextTitle = "Tingkatkan — Clint AI";
     } else if (
       !showLanding &&
       !showAuth &&
@@ -3736,7 +3783,7 @@ export default function App() {
     updateMeta('meta[property="og:description"]', nextDescription);
     updateMeta('meta[name="twitter:title"]', nextTitle);
     updateMeta('meta[name="twitter:description"]', nextDescription);
-  }, [currentPath, showLanding, showAuth, billingView, activeConversation]);
+  }, [currentPath, showLanding, showAuth, billingView, showUpgradePage, activeConversation]);
 
   if (currentPath === "/terms-of-service") {
     return (
@@ -3813,7 +3860,10 @@ export default function App() {
           order={billingView.order}
           step={billingView.step}
           theme={preferences.theme}
-          onBack={() => setBillingView(null)}
+          onBack={() => {
+            setBillingView(null);
+            setShowUpgradePage(true);
+          }}
           onStepChange={(nextStep) =>
             setBillingView((prev) => (prev ? { ...prev, step: nextStep } : prev))
           }
@@ -3830,11 +3880,30 @@ export default function App() {
           }}
           onEnterWorkspace={() => {
             setBillingView(null);
+            setShowUpgradePage(false);
             setShowLanding(false);
             void refreshModelsAndSubscription();
           }}
         />
       </div>
+    );
+  }
+
+  if (showUpgradePage) {
+    return (
+      <UpgradePlanPage
+        theme={preferences.theme}
+        geminiLocked={subscription.geminiLocked}
+        subscriptionExpiresAt={subscription.expiresAt}
+        isLoading={isStartingUpgrade}
+        errorMessage={billingError}
+        onClearError={() => setBillingError(null)}
+        onBack={() => {
+          setBillingError(null);
+          setShowUpgradePage(false);
+        }}
+        onSubscribe={() => void handleStartUpgrade()}
+      />
     );
   }
 
@@ -3996,6 +4065,19 @@ export default function App() {
                   <span>Agent IDE</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setBillingError(null);
+                  setShowUpgradePage(true);
+                }}
+                className="inline-flex items-center justify-center gap-2 h-9 px-5 sm:px-6 rounded-full bg-[#C25A38] hover:bg-[#AE4D2D] text-white text-[13px] font-medium shadow-[0_2px_10px_rgba(194,90,56,0.25)] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                title="Tingkatkan ke Clint AI Plan"
+                aria-label="Tingkatkan"
+              >
+                <AstroidIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Tingkatkan</span>
+              </button>
               <button
                 type="button"
                 onClick={handleOpenCall}
@@ -4300,6 +4382,7 @@ export default function App() {
         onConnectGoogleWorkspace={handleConnectGoogleWorkspace}
         onDisconnectGoogleWorkspace={handleDisconnectGoogleWorkspace}
         onConnectThirdPartyOAuth={handleConnectThirdPartyOAuth}
+        onConnectPluginToken={handleConnectPluginToken}
         onDisconnectPlugin={handleDisconnectPlugin}
         onInsertMention={handleInsertPluginMention}
       />
