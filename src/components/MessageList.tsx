@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Clock } from "lucide-react";
 import { formatLimitWaitMessage } from "../utils/contextLimit";
+import { renderTextWithBlueMentions } from "../utils/mentionHighlight";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faCopy,
@@ -786,7 +787,9 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                 )}
 
                 {msg.content && (
-                  <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                  <div className="whitespace-pre-wrap break-words">
+                    {renderTextWithBlueMentions(msg.content, { medium: true })}
+                  </div>
                 )}
               </div>
             </div>

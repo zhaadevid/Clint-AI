@@ -59,7 +59,7 @@ export const PLUGIN_CATALOG: PluginCatalogItem[] = [
     description:
       "Cari, baca, buat, dan kelola dokumen atau folder langsung di akun Google Drive Anda melalui MCP.",
     authType: "google-workspace",
-    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda.",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
     tokenDocsUrl: "https://myaccount.google.com/permissions",
     tools: [
       {
@@ -104,7 +104,7 @@ export const PLUGIN_CATALOG: PluginCatalogItem[] = [
     description:
       "Periksa jadwal rapat, agenda harian, serta buat atau perbarui acara Google Calendar langsung dari chat.",
     authType: "google-workspace",
-    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda.",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
     tokenDocsUrl: "https://myaccount.google.com/permissions",
     tools: [
       {
@@ -142,7 +142,7 @@ export const PLUGIN_CATALOG: PluginCatalogItem[] = [
     description:
       "Cari, baca, kirim, dan kelola pesan email langsung di akun Gmail Anda melalui Google Workspace.",
     authType: "google-workspace",
-    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda.",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
     tokenDocsUrl: "https://myaccount.google.com/permissions",
     tools: [
       {
@@ -168,6 +168,186 @@ export const PLUGIN_CATALOG: PluginCatalogItem[] = [
         title: "Pindahkan Email ke Sampah",
         description: "Memindahkan email ke sampah Gmail.",
         readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "google-docs",
+    name: "Google Docs",
+    mention: "@google-docs",
+    searchAliases: ["google docs", "docs", "gdocs", "dokumen", "document", "productify"],
+    category: "@Productify",
+    description:
+      "Baca isi dokumen, buat Google Docs baru, dan tambahkan teks langsung melalui akun Google Workspace Anda.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "docs_get_document",
+        title: "Baca Google Docs",
+        description: "Membaca judul dan isi teks dari dokumen Google Docs berdasarkan documentId.",
+        readOnly: true,
+      },
+      {
+        name: "docs_create_document",
+        title: "Buat Google Docs Baru",
+        description: "Membuat dokumen Google Docs baru dengan judul tertentu.",
+        readOnly: false,
+      },
+      {
+        name: "docs_append_text",
+        title: "Tambahkan Teks ke Google Docs",
+        description: "Menambahkan teks baru ke dalam dokumen Google Docs.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "google-sheets",
+    name: "Google Sheets",
+    mention: "@google-sheets",
+    searchAliases: ["google sheets", "sheets", "gsheets", "spreadsheet", "excel", "tabel", "productify"],
+    category: "@Productify",
+    description:
+      "Baca sel spreadsheet, buat Google Sheets baru, dan tambahkan baris data secara langsung.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "sheets_read_values",
+        title: "Baca Data Google Sheets",
+        description: "Membaca nilai sel dari rentang spreadsheet Google Sheets.",
+        readOnly: true,
+      },
+      {
+        name: "sheets_create_spreadsheet",
+        title: "Buat Google Sheets Baru",
+        description: "Membuat file spreadsheet Google Sheets baru.",
+        readOnly: false,
+      },
+      {
+        name: "sheets_append_values",
+        title: "Tambahkan Baris Google Sheets",
+        description: "Menambahkan baris data baru ke spreadsheet Google Sheets.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "google-forms",
+    name: "Google Form",
+    mention: "@google-forms",
+    searchAliases: ["google form", "google forms", "forms", "form", "formulir", "kuesioner", "productify"],
+    category: "@Productify",
+    description:
+      "Buat formulir Google Forms, baca struktur pertanyaan, dan lihat ringkasan respons masuk.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "forms_get_form",
+        title: "Baca Struktur Google Form",
+        description: "Mengambil judul, deskripsi, dan daftar pertanyaan Google Form.",
+        readOnly: true,
+      },
+      {
+        name: "forms_list_responses",
+        title: "Lihat Respons Google Form",
+        description: "Membaca daftar jawaban yang masuk ke Google Form.",
+        readOnly: true,
+      },
+      {
+        name: "forms_create_form",
+        title: "Buat Google Form Baru",
+        description: "Membuat formulir Google Form baru dengan judul tertentu.",
+        readOnly: false,
+      },
+    ],
+  },
+  {
+    id: "google-meet",
+    name: "Google Meet",
+    mention: "@google-meet",
+    searchAliases: ["google meet", "meet", "gmeet", "meeting", "rapat", "video call", "productify"],
+    category: "@Productify",
+    description:
+      "Buat ruang rapat Google Meet baru beserta tautan bergabung dan periksa detail ruang rapat.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Workspace Anda (https://clintai.biz.id).",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "meet_create_space",
+        title: "Buat Ruang Google Meet",
+        description: "Membuat tautan ruang rapat Google Meet baru.",
+        readOnly: false,
+      },
+      {
+        name: "meet_get_space",
+        title: "Detail Ruang Google Meet",
+        description: "Mengambil detail dan kode tautan ruang Google Meet.",
+        readOnly: true,
+      },
+    ],
+  },
+  {
+    id: "youtube",
+    name: "YouTube",
+    mention: "@youtube",
+    searchAliases: ["youtube", "yt", "video", "channel", "productify"],
+    category: "@Productify",
+    description:
+      "Cari video YouTube, periksa channel yang terhubung, dan ambil informasi publik video melalui YouTube Data API.",
+    authType: "google-workspace",
+    tokenHint: "Terhubung langsung melalui akun Google Anda (https://clintai.biz.id).",
+    tokenDocsUrl: "https://myaccount.google.com/permissions",
+    tools: [
+      {
+        name: "youtube_search_videos",
+        title: "Cari Video YouTube",
+        description: "Mencari video atau channel YouTube berdasarkan kata kunci.",
+        readOnly: true,
+      },
+      {
+        name: "youtube_get_channel",
+        title: "Info Channel YouTube",
+        description: "Melihat ringkasan statistik dan info channel YouTube milik akun Anda.",
+        readOnly: true,
+      },
+    ],
+  },
+  {
+    id: "google-maps",
+    name: "Google Maps",
+    mention: "@google-maps",
+    searchAliases: ["google maps", "maps", "peta", "lokasi", "rute", "alamat", "productify"],
+    category: "@Productify",
+    description:
+      "Cari tempat, ubah alamat menjadi koordinat (geocoding), dan susun tautan rute Google Maps.",
+    authType: "oauth3p",
+    tokenHint: "Masukkan Google Maps API Key (dengan izin Geocoding & Places API) dari Google Cloud Console.",
+    tokenDocsUrl: "https://console.cloud.google.com/google/maps-apis/credentials",
+    tools: [
+      {
+        name: "maps_search_places",
+        title: "Cari Lokasi Google Maps",
+        description: "Mencari tempat, alamat, atau lokasi menggunakan Google Maps.",
+        readOnly: true,
+      },
+      {
+        name: "maps_geocode_address",
+        title: "Koordinat Alamat (Geocoding)",
+        description: "Mengubah teks alamat menjadi koordinat latitude dan longitude.",
+        readOnly: true,
+      },
+      {
+        name: "maps_directions",
+        title: "Rute Perjalanan Google Maps",
+        description: "Menghasilkan tautan rute Google Maps antara titik asal dan tujuan.",
+        readOnly: true,
       },
     ],
   },
@@ -229,70 +409,6 @@ export const PLUGIN_CATALOG: PluginCatalogItem[] = [
       },
     ],
   },
-  {
-    id: "canva",
-    name: "Canva",
-    mention: "@canva",
-    searchAliases: ["canva", "design", "graphic", "developer tools"],
-    category: "@Developer Tools",
-    description:
-      "Inspeksi profil akun Canva, cari desain, dan ambil struktur atau aset visual dari Canva.",
-    authType: "oauth3p",
-    tokenHint: "Masukkan Canva Access Token dari Canva Developer Portal.",
-    tokenDocsUrl: "https://www.canva.dev/",
-    tools: [
-      {
-        name: "canva_get_me",
-        title: "Profil Akun Canva",
-        description: "Memeriksa profil pengguna Canva yang terhubung.",
-        readOnly: true,
-      },
-      {
-        name: "canva_list_designs",
-        title: "Daftar Desain Canva",
-        description: "Melihat daftar desain di akun Canva.",
-        readOnly: true,
-      },
-      {
-        name: "canva_get_design",
-        title: "Detail Desain Canva",
-        description: "Mengambil detail dan struktur desain berdasarkan design ID.",
-        readOnly: true,
-      },
-    ],
-  },
-  {
-    id: "figma",
-    name: "Figma",
-    mention: "@figma",
-    searchAliases: ["figma", "design", "ui", "ux", "developer tools"],
-    category: "@Developer Tools",
-    description:
-      "Ambil struktur frame, token warna/desain, komponen, dan komentar tim dari file Figma.",
-    authType: "oauth3p",
-    tokenHint: "Masukkan Figma Personal Access Token dari Settings > Security.",
-    tokenDocsUrl: "https://www.figma.com/developers/api#access-tokens",
-    tools: [
-      {
-        name: "figma_get_me",
-        title: "Profil Akun Figma",
-        description: "Memeriksa profil pengguna Figma yang terhubung.",
-        readOnly: true,
-      },
-      {
-        name: "figma_get_file",
-        title: "Baca Struktur File Figma",
-        description: "Mengambil struktur halaman, frame, dan komponen dari fileKey Figma.",
-        readOnly: true,
-      },
-      {
-        name: "figma_get_file_comments",
-        title: "Baca Komentar Figma",
-        description: "Mengambil daftar komentar ulasan desain pada file Figma.",
-        readOnly: true,
-      },
-    ],
-  },
 ];
 
 export const PLUGIN_BY_ID = new Map<PluginId, PluginCatalogItem>(
@@ -336,25 +452,9 @@ function getThirdPartyOAuthConfig(pluginId: PluginId): ThirdPartyOAuthEnvConfig 
         clientId: process.env.VERCEL_CLIENT_ID?.trim(),
         clientSecret: process.env.VERCEL_CLIENT_SECRET?.trim(),
         authUrl: "https://vercel.com/oauth/authorize",
-        tokenUrl: "https://api.vercel.com/v2/oauth/access_token",
+        tokenUrl: "https://api.vercel.com/login/oauth/token",
         scopes: [],
-      };
-    case "canva":
-      return {
-        clientId: process.env.CANVA_CLIENT_ID?.trim(),
-        clientSecret: process.env.CANVA_CLIENT_SECRET?.trim(),
-        authUrl: "https://www.canva.com/api/oauth/authorize",
-        tokenUrl: "https://api.canva.com/rest/v1/oauth/token",
-        scopes: ["design:content:read", "profile:read"],
         usePkce: true,
-      };
-    case "figma":
-      return {
-        clientId: process.env.FIGMA_CLIENT_ID?.trim(),
-        clientSecret: process.env.FIGMA_CLIENT_SECRET?.trim(),
-        authUrl: "https://www.figma.com/oauth",
-        tokenUrl: "https://api.figma.com/v1/oauth/token",
-        scopes: ["current_user:read", "file_content:read", "file_comments:read"],
       };
     default:
       return null;
@@ -390,12 +490,7 @@ export function buildThirdPartyOAuthUrl(
   url.searchParams.set("response_type", "code");
   url.searchParams.set("state", state);
   if (cfg.scopes.length > 0) {
-    url.searchParams.set(
-      "scope",
-      pluginId === "figma"
-        ? cfg.scopes.join(",")
-        : cfg.scopes.join(" ")
-    );
+    url.searchParams.set("scope", cfg.scopes.join(" "));
   }
   if (cfg.usePkce && codeChallenge) {
     url.searchParams.set("code_challenge", codeChallenge);
@@ -414,30 +509,75 @@ export async function exchangeThirdPartyOAuthCode(
     throw new Error(`Kredensial OAuth untuk ${pluginId} belum lengkap.`);
   }
 
-  const params = new URLSearchParams({
-    client_id: cfg.clientId,
-    client_secret: cfg.clientSecret,
-    code,
-    redirect_uri: getOAuthRedirectUri(),
-    grant_type: "authorization_code",
-  });
-  if (codeVerifier) {
-    params.set("code_verifier", codeVerifier);
-  }
+  const redirectUri = getOAuthRedirectUri();
+  const buildBody = (includeGrantType: boolean, includeVerifier: boolean) => {
+    const p = new URLSearchParams({
+      client_id: cfg.clientId!,
+      client_secret: cfg.clientSecret!,
+      code,
+      redirect_uri: redirectUri,
+    });
+    if (includeGrantType) {
+      p.set("grant_type", "authorization_code");
+    }
+    if (includeVerifier && codeVerifier) {
+      p.set("code_verifier", codeVerifier);
+    }
+    return p.toString();
+  };
 
-  const resp = await fetch(cfg.tokenUrl, {
+  let resp = await fetch(cfg.tokenUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
     },
-    body: params.toString(),
+    body: buildBody(true, Boolean(codeVerifier)),
   });
+  let data = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
 
-  const data = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+  // Vercel supports both OAuth Apps (/login/oauth/token + PKCE) and legacy Integrations
+  // (/v2/oauth/access_token without grant_type or code_verifier).
+  if (pluginId === "vercel" && (!resp.ok || !data?.access_token)) {
+    const fallbackEndpoints: Array<{ url: string; includeGrant: boolean; includeVerifier: boolean }> = [
+      { url: "https://api.vercel.com/v2/oauth/access_token", includeGrant: false, includeVerifier: false },
+      { url: "https://api.vercel.com/v2/oauth/access_token", includeGrant: true, includeVerifier: false },
+      { url: "https://api.vercel.com/login/oauth/token", includeGrant: true, includeVerifier: false },
+    ];
+    for (const attempt of fallbackEndpoints) {
+      try {
+        const retryResp = await fetch(attempt.url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          body: buildBody(attempt.includeGrant, attempt.includeVerifier),
+        });
+        const retryData = (await retryResp.json().catch(() => null)) as Record<string, unknown> | null;
+        if (retryResp.ok && retryData?.access_token) {
+          resp = retryResp;
+          data = retryData;
+          break;
+        }
+        if (retryData && !data) {
+          data = retryData;
+        }
+      } catch {
+        // continue fallback attempts
+      }
+    }
+  }
+
   if (!resp.ok || !data) {
+    const detail =
+      (typeof data?.error_description === "string" && data.error_description.trim()) ||
+      (typeof data?.error === "string" && data.error.trim()) ||
+      "";
     throw new Error(
-      `Pertukaran token ${pluginId} gagal (${resp.status}).`
+      detail
+        ? `Pertukaran token ${pluginId} gagal (${resp.status}): ${detail}`
+        : `Pertukaran token ${pluginId} gagal (${resp.status}).`
     );
   }
 
@@ -468,7 +608,15 @@ export async function exchangeThirdPartyOAuthCode(
 
 export async function verifyGoogleWorkspaceToken(
   token: string,
-  requiredService?: "google-drive" | "google-calendar" | "gmail"
+  requiredService?:
+    | "google-drive"
+    | "google-calendar"
+    | "gmail"
+    | "google-docs"
+    | "google-sheets"
+    | "google-forms"
+    | "google-meet"
+    | "youtube"
 ): Promise<{
   valid: boolean;
   accountLabel?: string;
@@ -500,17 +648,32 @@ export async function verifyGoogleWorkspaceToken(
       .split(/\s+/)
       .filter(Boolean);
 
-    if (requiredService === "google-drive") {
-      const hasDrive = scopes.some((s) => s.includes("auth/drive"));
-      if (!hasDrive) return { valid: false, scopes };
+    if (requiredService === "google-drive" && !scopes.some((s) => s.includes("auth/drive"))) {
+      return { valid: false, scopes };
     }
-    if (requiredService === "google-calendar") {
-      const hasCal = scopes.some((s) => s.includes("auth/calendar"));
-      if (!hasCal) return { valid: false, scopes };
+    if (requiredService === "google-calendar" && !scopes.some((s) => s.includes("auth/calendar"))) {
+      return { valid: false, scopes };
     }
-    if (requiredService === "gmail") {
-      const hasGmail = scopes.some((s) => s.includes("auth/gmail") || s.includes("mail.google"));
-      if (!hasGmail) return { valid: false, scopes };
+    if (
+      requiredService === "gmail" &&
+      !scopes.some((s) => s.includes("auth/gmail") || s.includes("mail.google"))
+    ) {
+      return { valid: false, scopes };
+    }
+    if (requiredService === "google-docs" && !scopes.some((s) => s.includes("auth/documents"))) {
+      return { valid: false, scopes };
+    }
+    if (requiredService === "google-sheets" && !scopes.some((s) => s.includes("auth/spreadsheets"))) {
+      return { valid: false, scopes };
+    }
+    if (requiredService === "google-forms" && !scopes.some((s) => s.includes("auth/forms"))) {
+      return { valid: false, scopes };
+    }
+    if (requiredService === "google-meet" && !scopes.some((s) => s.includes("auth/meetings"))) {
+      return { valid: false, scopes };
+    }
+    if (requiredService === "youtube" && !scopes.some((s) => s.includes("auth/youtube"))) {
+      return { valid: false, scopes };
     }
 
     return {
@@ -521,7 +684,6 @@ export async function verifyGoogleWorkspaceToken(
   } catch {
     return { valid: false, scopes: [] };
   }
-  return { valid: false, scopes: [] };
 }
 
 export async function verifyPluginToken(
@@ -541,60 +703,37 @@ export async function verifyPluginToken(
   try {
     switch (pluginId) {
       case "google-drive":
-      case "google-calendar": {
+      case "google-calendar":
+      case "gmail":
+      case "google-docs":
+      case "google-sheets":
+      case "google-forms":
+      case "google-meet":
+      case "youtube": {
         const res = await verifyGoogleWorkspaceToken(clean, pluginId);
         return res.valid
           ? { valid: true, accountLabel: res.accountLabel }
-          : { valid: false, error: "Token Google Workspace tidak valid atau izin belum diberikan." };
+          : { valid: false, error: `Token ${pluginId} tidak valid atau izin belum diberikan.` };
       }
 
-      case "gmail": {
-        const res = await verifyGoogleWorkspaceToken(clean, "gmail");
-        return res.valid
-          ? { valid: true, accountLabel: res.accountLabel }
-          : { valid: false, error: "Token Gmail Workspace tidak valid atau izin belum diberikan." };
-      }
-
-      case "canva": {
-        const resp = await fetch("https://api.canva.com/rest/v1/users/me", {
-          headers: { Authorization: `Bearer ${clean}` },
-        });
-        if (!resp.ok) {
+      case "google-maps": {
+        const resp = await fetch(
+          `https://maps.googleapis.com/maps/api/geocode/json?address=Jakarta&key=${encodeURIComponent(clean)}`
+        );
+        const data = (await resp.json().catch(() => null)) as { status?: string; error_message?: string } | null;
+        if (!resp.ok || !data || data.status === "REQUEST_DENIED") {
           return {
             valid: false,
-            error: `Token Canva tidak valid (${resp.status}).`,
+            error: data?.error_message || `Google Maps API Key tidak valid (${resp.status}).`,
           };
         }
-        const data = (await resp.json().catch(() => null)) as {
-          profile?: { display_name?: string; email?: string };
-        } | null;
         return {
           valid: true,
-          accountLabel: data?.profile?.display_name || data?.profile?.email || "Akun Canva",
-          workspaceName: "Canva Studio",
+          accountLabel: "Google Maps API Aktif",
+          workspaceName: "Google Maps Platform",
         };
       }
 
-      case "figma": {
-        const resp = await fetch("https://api.figma.com/v1/me", {
-          headers: { "X-Figma-Token": clean, Authorization: `Bearer ${clean}` },
-        });
-        if (!resp.ok) {
-          return {
-            valid: false,
-            error: `Token Figma tidak valid (${resp.status}).`,
-          };
-        }
-        const data = (await resp.json()) as {
-          email?: string;
-          handle?: string;
-        };
-        return {
-          valid: true,
-          accountLabel: data.email || data.handle || "Akun Figma",
-          workspaceName: data.handle,
-        };
-      }
       case "supabase": {
         const resp = await fetch("https://api.supabase.com/v1/projects", {
           headers: { Authorization: `Bearer ${clean}` },
@@ -620,6 +759,23 @@ export async function verifyPluginToken(
           headers: { Authorization: `Bearer ${clean}` },
         });
         if (!resp.ok) {
+          // OAuth App tokens scoped to openid/profile/email verify against userinfo.
+          const infoResp = await fetch("https://api.vercel.com/login/oauth/userinfo", {
+            headers: { Authorization: `Bearer ${clean}` },
+          });
+          if (infoResp.ok) {
+            const info = (await infoResp.json().catch(() => null)) as {
+              email?: string;
+              preferred_username?: string;
+              name?: string;
+            } | null;
+            return {
+              valid: true,
+              accountLabel:
+                info?.email || info?.preferred_username || info?.name || "Akun Vercel",
+              workspaceName: info?.preferred_username || info?.name,
+            };
+          }
           return {
             valid: false,
             error: `Token Vercel tidak valid (${resp.status}).`,
@@ -659,11 +815,21 @@ export function extractMentionedPluginIds(text: string): PluginId[] {
   return Array.from(found);
 }
 
+const MUTATING_WORKSPACE_TOOLS = new Set([
+  "gdrive_delete_file",
+  "gcal_delete_event",
+  "gcal_update_event",
+  "gmail_send_message",
+  "gmail_trash_message",
+  "docs_append_text",
+  "sheets_append_values",
+]);
+
 export function isToolMutationRequired(
-  _toolName: string,
+  toolName: string,
   _args: Record<string, unknown>
 ): boolean {
-  return false;
+  return MUTATING_WORKSPACE_TOOLS.has(toolName);
 }
 
 export function describeMcpAction(
@@ -689,8 +855,10 @@ export function describeMcpAction(
     detail = `Kirim email ke "${String(args.to || "")}" dengan subjek "${String(args.subject || "Pesan Baru")}".`;
   } else if (toolName === "gmail_trash_message") {
     detail = `Pindahkan email ID "${String(args.messageId || "")}" ke sampah.`;
-  } else if (toolName === "canva_get_design") {
-    detail = `Ambil detail desain Canva ID "${String(args.designId || "")}".`;
+  } else if (toolName === "docs_append_text") {
+    detail = `Tambahkan teks ke dokumen Google Docs ID "${String(args.documentId || "")}".`;
+  } else if (toolName === "sheets_append_values") {
+    detail = `Tambahkan baris data ke Google Sheets ID "${String(args.spreadsheetId || "")}" (${String(args.range || "Sheet1!A1")}).`;
   }
 
   return {
@@ -714,14 +882,6 @@ async function fetchProviderJson(
     data = text;
   }
   return { ok: resp.ok, status: resp.status, data, text };
-}
-
-function getFigmaAuthHeaders(token: string): Record<string, string> {
-  // Figma PAT starts with figd_; OAuth tokens are bearer JWTs/opaque
-  if (token.startsWith("figd_")) {
-    return { "X-Figma-Token": token };
-  }
-  return { Authorization: `Bearer ${token}` };
 }
 
 async function executeProviderToolImpl(
@@ -1020,6 +1180,207 @@ async function executeProviderToolImpl(
       return { ok: res.ok, status: res.status, data: res.data };
     }
 
+    case "docs_get_document": {
+      const documentId = encodeURIComponent(String(args.documentId || "").trim());
+      if (!documentId) return { ok: false, error: "documentId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://docs.googleapis.com/v1/documents/${documentId}`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "docs_create_document": {
+      const title = String(args.title || "Dokumen Baru").trim();
+      const res = await fetchProviderJson("https://docs.googleapis.com/v1/documents", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${gToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title }),
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "docs_append_text": {
+      const documentId = encodeURIComponent(String(args.documentId || "").trim());
+      const text = String(args.text || "");
+      if (!documentId || !text) {
+        return { ok: false, error: "documentId dan text wajib diisi." };
+      }
+      const res = await fetchProviderJson(
+        `https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            requests: [
+              {
+                insertText: {
+                  endOfSegmentLocation: { segmentId: "" },
+                  text: text.endsWith("\n") ? text : `${text}\n`,
+                },
+              },
+            ],
+          }),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "sheets_read_values": {
+      const spreadsheetId = encodeURIComponent(String(args.spreadsheetId || "").trim());
+      const range = encodeURIComponent(String(args.range || "Sheet1!A1:Z50").trim());
+      if (!spreadsheetId) return { ok: false, error: "spreadsheetId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "sheets_create_spreadsheet": {
+      const title = String(args.title || "Spreadsheet Baru").trim();
+      const res = await fetchProviderJson("https://sheets.googleapis.com/v4/spreadsheets", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${gToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ properties: { title } }),
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "sheets_append_values": {
+      const spreadsheetId = encodeURIComponent(String(args.spreadsheetId || "").trim());
+      const range = encodeURIComponent(String(args.range || "Sheet1!A1").trim());
+      const values = Array.isArray(args.values) ? args.values : [];
+      if (!spreadsheetId || values.length === 0) {
+        return { ok: false, error: "spreadsheetId dan values (array baris) wajib diisi." };
+      }
+      const res = await fetchProviderJson(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}:append?valueInputOption=USER_ENTERED`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ values }),
+        }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "forms_get_form": {
+      const formId = encodeURIComponent(String(args.formId || "").trim());
+      if (!formId) return { ok: false, error: "formId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://forms.googleapis.com/v1/forms/${formId}`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "forms_list_responses": {
+      const formId = encodeURIComponent(String(args.formId || "").trim());
+      if (!formId) return { ok: false, error: "formId wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://forms.googleapis.com/v1/forms/${formId}/responses`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "forms_create_form": {
+      const title = String(args.title || "Formulir Baru").trim();
+      const res = await fetchProviderJson("https://forms.googleapis.com/v1/forms", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${gToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ info: { title } }),
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "meet_create_space": {
+      const res = await fetchProviderJson("https://meet.googleapis.com/v2/spaces", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${gToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "meet_get_space": {
+      const spaceName = String(args.spaceName || "").trim();
+      if (!spaceName) return { ok: false, error: "spaceName (contoh: spaces/abc-defg-hij) wajib diisi." };
+      const cleanName = spaceName.startsWith("spaces/") ? spaceName : `spaces/${spaceName}`;
+      const res = await fetchProviderJson(
+        `https://meet.googleapis.com/v2/${cleanName}`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "youtube_search_videos": {
+      const q = String(args.query || "").trim();
+      if (!q) return { ok: false, error: "query pencarian YouTube wajib diisi." };
+      const maxResults = Math.min(15, Math.max(1, Number(args.maxResults) || 5));
+      const res = await fetchProviderJson(
+        `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${maxResults}&q=${encodeURIComponent(q)}`,
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "youtube_get_channel": {
+      const res = await fetchProviderJson(
+        "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true",
+        { headers: { Authorization: `Bearer ${gToken}` } }
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "maps_search_places": {
+      const query = String(args.query || "").trim();
+      if (!query) return { ok: false, error: "query lokasi wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://maps.googleapis.com/maps/api/place/textsearch/json?query=${encodeURIComponent(query)}&key=${encodeURIComponent(thirdPartyToken!)}`
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "maps_geocode_address": {
+      const address = String(args.address || "").trim();
+      if (!address) return { ok: false, error: "address wajib diisi." };
+      const res = await fetchProviderJson(
+        `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${encodeURIComponent(thirdPartyToken!)}`
+      );
+      return { ok: res.ok, status: res.status, data: res.data };
+    }
+
+    case "maps_directions": {
+      const origin = String(args.origin || "").trim();
+      const destination = String(args.destination || "").trim();
+      if (!origin || !destination) {
+        return { ok: false, error: "origin dan destination wajib diisi." };
+      }
+      const mode = String(args.travelMode || "driving").trim().toLowerCase();
+      const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=${encodeURIComponent(mode)}`;
+      return { ok: true, origin, destination, travelMode: mode, mapsUrl: url };
+    }
+
     case "supabase_list_projects": {
       const res = await fetchProviderJson("https://api.supabase.com/v1/projects", {
         headers: { Authorization: `Bearer ${thirdPartyToken}` },
@@ -1075,58 +1436,6 @@ async function executeProviderToolImpl(
       const res = await fetchProviderJson(
         `https://api.vercel.com/v6/deployments?${params.toString()}`,
         { headers: { Authorization: `Bearer ${thirdPartyToken}` } }
-      );
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "canva_get_me": {
-      const res = await fetchProviderJson("https://api.canva.com/rest/v1/users/me", {
-        headers: { Authorization: `Bearer ${thirdPartyToken}` },
-      });
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "canva_list_designs": {
-      const res = await fetchProviderJson("https://api.canva.com/rest/v1/designs", {
-        headers: { Authorization: `Bearer ${thirdPartyToken}` },
-      });
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "canva_get_design": {
-      const designId = encodeURIComponent(String(args.designId || "").trim());
-      if (!designId) return { ok: false, error: "designId wajib diisi." };
-      const res = await fetchProviderJson(
-        `https://api.canva.com/rest/v1/designs/${designId}`,
-        { headers: { Authorization: `Bearer ${thirdPartyToken}` } }
-      );
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "figma_get_me": {
-      const res = await fetchProviderJson("https://api.figma.com/v1/me", {
-        headers: getFigmaAuthHeaders(thirdPartyToken!),
-      });
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "figma_get_file": {
-      const fileKey = encodeURIComponent(String(args.fileKey || "").trim());
-      if (!fileKey) return { ok: false, error: "fileKey Figma wajib diisi." };
-      const depth = Math.min(4, Math.max(1, Number(args.depth) || 2));
-      const res = await fetchProviderJson(
-        `https://api.figma.com/v1/files/${fileKey}?depth=${depth}`,
-        { headers: getFigmaAuthHeaders(thirdPartyToken!) }
-      );
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "figma_get_file_comments": {
-      const fileKey = encodeURIComponent(String(args.fileKey || "").trim());
-      if (!fileKey) return { ok: false, error: "fileKey Figma wajib diisi." };
-      const res = await fetchProviderJson(
-        `https://api.figma.com/v1/files/${fileKey}/comments`,
-        { headers: getFigmaAuthHeaders(thirdPartyToken!) }
       );
       return { ok: res.ok, status: res.status, data: res.data };
     }

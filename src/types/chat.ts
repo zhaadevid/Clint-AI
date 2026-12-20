@@ -347,10 +347,14 @@ export type PluginId =
   | "google-drive"
   | "google-calendar"
   | "gmail"
+  | "google-docs"
+  | "google-sheets"
+  | "youtube"
+  | "google-forms"
+  | "google-meet"
+  | "google-maps"
   | "supabase"
-  | "vercel"
-  | "canva"
-  | "figma";
+  | "vercel";
 
 export type PluginCategory = "@Productify" | "@Developer Tools";
 

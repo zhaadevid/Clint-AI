@@ -565,7 +565,16 @@ export default function App() {
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCallOpen, setIsCallOpen] = useState(false);
-  const [showLanding, setShowLanding] = useState(true);
+  const [showLanding, setShowLanding] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem("clint_entered_workspace_v1") === "1"
+        ? false
+        : true;
+    } catch {
+      return true;
+    }
+  });
+  const [authReady, setAuthReady] = useState(false);
   const [showAuth, setShowAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [billingError, setBillingError] = useState<string | null>(null);
@@ -777,10 +786,20 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const markWorkspaceEntered = () => {
+      try {
+        localStorage.setItem("clint_entered_workspace_v1", "1");
+      } catch {
+        // ignore storage restrictions
+      }
+    };
+
     void consumeRedirectAuthResult().then((redirectRes) => {
       if (!active) return;
       if (redirectRes.user) {
+        markWorkspaceEntered();
         setAuthUser(redirectRes.user);
+        setAuthReady(true);
         setAuthError(null);
         setShowAuth(false);
         setShowLanding(false);
@@ -791,14 +810,14 @@ export default function App() {
       }
     });
 
-    const unsub = subscribeAuthState((user) => {
+    const unsub = subscribeAuthState((user, ready) => {
       if (!active) return;
       setAuthUser(user);
+      if (ready) setAuthReady(true);
       if (user) {
+        markWorkspaceEntered();
         setAuthError(null);
-        if (showAuthRef.current) {
-          setShowLanding(false);
-        }
+        setShowLanding(false);
         setShowAuth(false);
       }
     });
@@ -1013,15 +1032,26 @@ export default function App() {
           headers["X-Google-Access-Token"] = token;
         }
         const res = await apiFetch("/api/mcp/plugins", { headers });
-        if (!res.ok) return;
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          if (res.status === 401) {
+            setPluginModalError("Sesi login belum aktif atau kedaluwarsa. Muat ulang halaman atau masuk kembali.");
+          } else {
+            setPluginModalError(errData.error || `Gagal memuat daftar plugin (HTTP ${res.status}).`);
+          }
+          return;
+        }
         const data = (await res.json()) as {
           plugins?: McpPluginStatus[];
         };
         if (Array.isArray(data.plugins)) {
           setMcpPlugins(data.plugins);
+          setPluginModalError(null);
         }
-      } catch {
-        // ignore network fetch failure during initial mount
+      } catch (err) {
+        setPluginModalError(
+          err instanceof Error ? err.message : "Gagal terhubung ke server plugin."
+        );
       } finally {
         setIsPluginsLoading(false);
       }
@@ -1036,6 +1066,32 @@ export default function App() {
       void refreshMcpPlugins();
     });
     return () => unsub();
+  }, [authUser, refreshMcpPlugins]);
+
+  useEffect(() => {
+    if (isPluginModalOpen && authUser) {
+      void refreshMcpPlugins();
+    }
+  }, [isPluginModalOpen, authUser, refreshMcpPlugins]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthConnected = params.get("oauth_connected");
+    const oauthError = params.get("oauth_error");
+    if (!oauthConnected && !oauthError) return;
+    params.delete("oauth_connected");
+    params.delete("oauth_error");
+    params.delete("oauth_provider");
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, "", nextUrl);
+    if (oauthError) {
+      setPluginModalError(oauthError);
+    }
+    if (authUser) {
+      void refreshMcpPlugins();
+    }
   }, [authUser, refreshMcpPlugins]);
 
   const handleConnectGoogleWorkspace = useCallback(async () => {
@@ -3695,6 +3751,11 @@ export default function App() {
         appType: options.appType ?? draftAppType,
       });
     }
+    try {
+      localStorage.setItem("clint_entered_workspace_v1", "1");
+    } catch {
+      // ignore storage restrictions
+    }
     setShowLanding(false);
     if (options?.openSettings) {
       setIsSettingsOpen(true);
@@ -3732,7 +3793,11 @@ export default function App() {
     setCurrentPath(normalized);
     if (normalized === "/") {
       setShowAuth(false);
-      setShowLanding(true);
+      if (!authUidRef.current) {
+        setShowLanding(true);
+      } else {
+        setShowLanding(false);
+      }
     }
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "auto" });
@@ -3844,12 +3909,24 @@ export default function App() {
           setShowAuth(false);
         }}
         onAuthenticated={(user) => {
+          try {
+            localStorage.setItem("clint_entered_workspace_v1", "1");
+          } catch {
+            // ignore storage restrictions
+          }
           setAuthError(null);
           setAuthUser(user);
+          setAuthReady(true);
           setShowAuth(false);
           setShowLanding(false);
         }}
       />
+    );
+  }
+
+  if (!authReady && currentPath === "/") {
+    return (
+      <div className="app-viewport-shell bg-[var(--claude-bg)]" />
     );
   }
 
@@ -4319,6 +4396,11 @@ export default function App() {
           onClearAllChats={handleClearAllChats}
           onResetPreferences={handleResetPreferences}
           onSignOut={async () => {
+            try {
+              localStorage.removeItem("clint_entered_workspace_v1");
+            } catch {
+              // ignore storage restrictions
+            }
             await signOutUser();
             setIsSettingsOpen(false);
             setShowLanding(true);

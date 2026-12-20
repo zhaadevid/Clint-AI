@@ -1,14 +1,20 @@
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import type express from "express";
 
 export type PluginId =
   | "google-drive"
   | "google-calendar"
   | "gmail"
+  | "google-docs"
+  | "google-sheets"
+  | "youtube"
+  | "google-forms"
+  | "google-meet"
+  | "google-maps"
   | "supabase"
-  | "vercel"
-  | "canva"
-  | "figma";
+  | "vercel";
 
 export interface StoredPluginToken {
   accessToken: string;
@@ -47,12 +53,91 @@ declare global {
   var __clintMcpSessions: Map<string, McpSessionData> | undefined;
 }
 
+const MCP_SESSIONS_FILE = path.resolve("data/mcp_sessions.enc.json");
+
+function getMcpSessionCipherKey(): Buffer {
+  const seed =
+    (process.env.BILLING_ENCRYPTION_SECRET || "").trim() ||
+    (process.env.AUDIT_HASH_SALT || "").trim() ||
+    (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim() ||
+    "clint-mcp-session-local-fallback";
+  return crypto.createHash("sha256").update(`mcp-sess:${seed}`).digest();
+}
+
+function loadPersistedMcpSessions(): Map<string, McpSessionData> {
+  const map = new Map<string, McpSessionData>();
+  try {
+    if (!fs.existsSync(MCP_SESSIONS_FILE)) return map;
+    const raw = JSON.parse(fs.readFileSync(MCP_SESSIONS_FILE, "utf-8")) as {
+      v?: number;
+      iv?: string;
+      tag?: string;
+      data?: string;
+    };
+    if (raw.v !== 1 || !raw.iv || !raw.tag || !raw.data) return map;
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      getMcpSessionCipherKey(),
+      Buffer.from(raw.iv, "hex")
+    );
+    decipher.setAuthTag(Buffer.from(raw.tag, "hex"));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(raw.data, "hex")),
+      decipher.final(),
+    ]).toString("utf-8");
+    const parsed = JSON.parse(plaintext) as Record<string, McpSessionData>;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === "object" && now - (v.updatedAt || 0) <= SESSION_TTL_MS) {
+        map.set(k, v);
+      }
+    }
+  } catch {
+    // ignore corrupted or rotated-key session file
+  }
+  return map;
+}
+
+function persistMcpSessions(map: Map<string, McpSessionData>): void {
+  try {
+    fs.mkdirSync(path.dirname(MCP_SESSIONS_FILE), { recursive: true });
+    const obj: Record<string, McpSessionData> = {};
+    for (const [k, v] of map.entries()) {
+      obj[k] = v;
+    }
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv(
+      "aes-256-gcm",
+      getMcpSessionCipherKey(),
+      iv
+    );
+    const enc = Buffer.concat([
+      cipher.update(JSON.stringify(obj), "utf-8"),
+      cipher.final(),
+    ]);
+    const tag = cipher.getAuthTag();
+    fs.writeFileSync(
+      MCP_SESSIONS_FILE,
+      JSON.stringify({
+        v: 1,
+        iv: iv.toString("hex"),
+        tag: tag.toString("hex"),
+        data: enc.toString("hex"),
+      }),
+      "utf-8"
+    );
+  } catch {
+    // non-fatal if filesystem is read-only
+  }
+}
+
 const pendingStates: Map<string, PendingOAuthState> =
   globalThis.__clintOAuthPendingStates ||
   (globalThis.__clintOAuthPendingStates = new Map());
 
 const mcpSessions: Map<string, McpSessionData> =
-  globalThis.__clintMcpSessions || (globalThis.__clintMcpSessions = new Map());
+  globalThis.__clintMcpSessions ||
+  (globalThis.__clintMcpSessions = loadPersistedMcpSessions());
 
 export function getAppUrl(): string {
   const raw =
@@ -88,14 +173,30 @@ export function createPkcePair(): {
   return { codeVerifier, codeChallenge };
 }
 
-function getCookieDomainSecurity(): boolean {
+function isRequestHttps(req?: express.Request): boolean {
+  if (req) {
+    const xfProto = String(req.headers["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    if (xfProto === "https") return true;
+    if (req.secure) return true;
+    const host = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) {
+      return false;
+    }
+    if (xfProto === "http") return false;
+  }
   const appUrl = getAppUrl();
   if (appUrl.startsWith("https://")) return true;
   return process.env.NODE_ENV === "production";
 }
 
-export function getStateCookieOptions(): express.CookieOptions {
-  const isHttps = getCookieDomainSecurity();
+export function getStateCookieOptions(req?: express.Request): express.CookieOptions {
+  const isHttps = isRequestHttps(req);
   return {
     httpOnly: true,
     secure: isHttps,
@@ -105,8 +206,8 @@ export function getStateCookieOptions(): express.CookieOptions {
   };
 }
 
-export function getSessionCookieOptions(): express.CookieOptions {
-  const isHttps = getCookieDomainSecurity();
+export function getSessionCookieOptions(req?: express.Request): express.CookieOptions {
+  const isHttps = isRequestHttps(req);
   return {
     httpOnly: true,
     secure: isHttps,
@@ -299,7 +400,20 @@ export function readMcpSessionId(req: express.Request): string | undefined {
   const cookies = (req as express.Request & { cookies?: Record<string, unknown> })
     .cookies;
   const raw = cookies?.[SESSION_COOKIE_NAME];
-  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  const cookieHeader = req.headers?.cookie;
+  if (typeof cookieHeader === "string" && cookieHeader) {
+    for (const part of cookieHeader.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      if (k === SESSION_COOKIE_NAME) {
+        const val = decodeURIComponent(part.slice(idx + 1).trim());
+        if (val) return val;
+      }
+    }
+  }
+  return undefined;
 }
 
 function buildScopedSessionKey(sid: string, ownerUid?: string): string {
@@ -349,7 +463,8 @@ export function saveSessionPluginToken(
   session.ownerUid = cleanUid;
   session.updatedAt = Date.now();
   session.tokens[pluginId] = tokenData;
-  res.cookie(SESSION_COOKIE_NAME, sid, getSessionCookieOptions());
+  persistMcpSessions(mcpSessions);
+  res.cookie(SESSION_COOKIE_NAME, sid, getSessionCookieOptions(req));
   return sid;
 }
 
@@ -366,7 +481,8 @@ export function removeSessionPluginToken(
   if (!session) return;
   delete session.tokens[pluginId];
   session.updatedAt = Date.now();
-  res.cookie(SESSION_COOKIE_NAME, sid, getSessionCookieOptions());
+  persistMcpSessions(mcpSessions);
+  res.cookie(SESSION_COOKIE_NAME, sid, getSessionCookieOptions(req));
 }
 
 export function escapeHtml(raw: string): string {
@@ -383,19 +499,21 @@ export function renderOAuthCallbackHtml(
   provider?: string,
   errorMessage?: string
 ): string {
-  const safeTitle = success
-    ? "Autentikasi Berhasil"
-    : "Autentikasi Gagal";
-  const safeBody = success
-    ? "Koneksi akun berhasil terhubung. Jendela ini akan tertutup otomatis."
-    : escapeHtml(
+  const safeProvider = (provider || "").trim();
+  const redirectPath = success
+    ? `/?oauth_connected=${encodeURIComponent(safeProvider)}`
+    : `/?oauth_provider=${encodeURIComponent(safeProvider)}&oauth_error=${encodeURIComponent(
         errorMessage || "Otorisasi dibatalkan atau gagal diproses."
-      );
+      )}`;
+  const safeTitle = success
+    ? "Menghubungkan ke Clint AI..."
+    : "Mengembalikan ke Clint AI...";
   const payload = JSON.stringify({
     type: success ? "OAUTH_AUTH_SUCCESS" : "OAUTH_AUTH_ERROR",
-    provider: provider || "",
+    provider: safeProvider,
     ...(errorMessage ? { error: errorMessage } : {}),
-  });
+  }).replace(/</g, "\\u003c");
+  const safeRedirectLiteral = JSON.stringify(redirectPath).replace(/</g, "\\u003c");
 
   return `<!doctype html>
 <html lang="id">
@@ -403,33 +521,37 @@ export function renderOAuthCallbackHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, nofollow" />
-<title>${safeTitle} — Clint AI</title>
+<meta http-equiv="refresh" content="0;url=${escapeHtml(redirectPath)}" />
+<title>${safeTitle}</title>
 <style>
   :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; font-family: system-ui, -apple-system, sans-serif; background: #faf9f5; color: #1f1e1c; }
-  @media (prefers-color-scheme: dark) { body { background: #1f1e1c; color: #eceae4; } .card { background: #2a2926; border-color: #3e3e3a; } p { color: #a7a49c; } }
-  .card { max-width: 420px; width: 100%; background: #ffffff; border: 1px solid #e4e1d8; border-radius: 20px; padding: 28px 24px; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,0.06); }
-  h1 { margin: 0 0 10px; font-size: 19px; font-weight: 600; }
-  p { margin: 0 0 18px; font-size: 13.5px; line-height: 1.6; color: #6e6b63; }
-  button { padding: 9px 18px; border: 0; border-radius: 999px; background: #d97757; color: #ffffff; font-size: 13px; font-weight: 500; cursor: pointer; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, -apple-system, sans-serif; background: #faf9f5; color: #6e6b63; font-size: 13.5px; }
+  @media (prefers-color-scheme: dark) { body { background: #1f1e1c; color: #a7a49c; } }
 </style>
 </head>
 <body>
-  <main class="card">
-    <h1>${safeTitle}</h1>
-    <p>${safeBody}</p>
-    <button type="button" onclick="window.close()">Tutup Jendela</button>
-  </main>
   <script>
     (function() {
+      var hasOpener = false;
       try {
         if (window.opener && !window.opener.closed) {
+          hasOpener = true;
           window.opener.postMessage(${payload}, window.location.origin);
+          window.close();
         }
       } catch (e) {}
-      setTimeout(function() { window.close(); }, ${success ? 700 : 2500});
+      if (!hasOpener) {
+        window.location.replace(${safeRedirectLiteral});
+      } else {
+        setTimeout(function() {
+          if (!window.closed) {
+            window.location.replace(${safeRedirectLiteral});
+          }
+        }, 400);
+      }
     })();
   </script>
+  <span>${safeTitle}</span>
 </body>
 </html>`;
 }

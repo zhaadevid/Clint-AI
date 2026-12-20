@@ -10,6 +10,8 @@ import {
 } from "firebase/auth";
 import firebaseConfig from "../../firebase-applet-config.json";
 
+export const GOOGLE_WORKSPACE_PRIMARY_URL = "https://clintai.biz.id";
+
 export const GOOGLE_WORKSPACE_SCOPES = [
   "https://www.googleapis.com/auth/drive.readonly",
   "https://www.googleapis.com/auth/drive.file",
@@ -18,6 +20,15 @@ export const GOOGLE_WORKSPACE_SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.send",
   "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/documents.readonly",
+  "https://www.googleapis.com/auth/documents",
+  "https://www.googleapis.com/auth/spreadsheets.readonly",
+  "https://www.googleapis.com/auth/spreadsheets",
+  "https://www.googleapis.com/auth/forms.body",
+  "https://www.googleapis.com/auth/forms.responses.readonly",
+  "https://www.googleapis.com/auth/meetings.space.readonly",
+  "https://www.googleapis.com/auth/meetings.space.created",
+  "https://www.googleapis.com/auth/youtube.readonly",
 ] as const;
 
 let cachedApp: FirebaseApp | null = null;
@@ -26,11 +37,24 @@ let cachedAuth: Auth | null = null;
 let cachedGoogleAccessToken: string | null = null;
 let cachedGoogleUserEmail: string | null = null;
 
+function resolveWorkspaceAuthDomain(): string {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    if (host === "clintai.biz.id" || host === "www.clintai.biz.id") {
+      return "clintai.biz.id";
+    }
+  }
+  return firebaseConfig.projectId
+    ? `${firebaseConfig.projectId}.firebaseapp.com`
+    : firebaseConfig.authDomain;
+}
+
 function ensureFirebaseAuth(): Auth {
   if (!cachedApp) {
-    const effectiveConfig = firebaseConfig.projectId
-      ? { ...firebaseConfig, authDomain: `${firebaseConfig.projectId}.firebaseapp.com` }
-      : firebaseConfig;
+    const effectiveConfig = {
+      ...firebaseConfig,
+      authDomain: resolveWorkspaceAuthDomain(),
+    };
     cachedApp = getApps().length > 0 ? getApp() : initializeApp(effectiveConfig);
   }
   if (!cachedAuth) {
@@ -86,12 +110,30 @@ export async function signInGoogleWorkspace(): Promise<{
     prompt: "consent select_account",
   });
 
-  const result = await signInWithPopup(auth, provider);
+  let result;
+  try {
+    result = await signInWithPopup(auth, provider);
+  } catch (err) {
+    const code =
+      err && typeof err === "object" && "code" in err
+        ? String((err as { code?: unknown }).code || "")
+        : "";
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (
+      code.includes("access-denied") ||
+      /access_denied|verification process|developer-approved testers|403/i.test(msg)
+    ) {
+      throw new Error(
+        "Akses Google diblokir (403: Testing Mode). Tambahkan email Google Anda ke Google Cloud Console > Google Auth Platform (OAuth consent screen) > Audience > Test users, atau ubah status aplikasi ke Publish."
+      );
+    }
+    throw err;
+  }
   const credential = GoogleAuthProvider.credentialFromResult(result);
   const token = credential?.accessToken;
   if (!token) {
     throw new Error(
-      "Token akses Google Workspace tidak diterima. Pastikan izin Drive dan Calendar disetujui."
+      "Token akses Google Workspace tidak diterima. Pastikan izin Google Workspace disetujui."
     );
   }
   cachedGoogleAccessToken = token;
@@ -107,10 +149,4 @@ export async function signInGoogleWorkspace(): Promise<{
 export async function signOutGoogleWorkspace(): Promise<void> {
   cachedGoogleAccessToken = null;
   cachedGoogleUserEmail = null;
-  try {
-    const auth = ensureFirebaseAuth();
-    await signOut(auth);
-  } catch {
-    // ignore sign-out error if auth wasn't active
-  }
 }

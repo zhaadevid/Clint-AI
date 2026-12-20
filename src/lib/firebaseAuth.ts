@@ -70,13 +70,25 @@ function ensureFirebaseApp(): FirebaseApp {
   return cachedApp;
 }
 
+let persistencePromise: Promise<void> | null = null;
+
+function ensureAuthPersistence(auth: Auth): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (!persistencePromise) {
+    persistencePromise = setPersistence(auth, browserLocalPersistence).catch(
+      () => undefined
+    );
+  }
+  return persistencePromise;
+}
+
 function getFirebaseAuth(): Auth {
   const app = ensureFirebaseApp();
   if (!cachedAuth) {
     cachedAuth = getAuth(app);
     if (!persistenceInitStarted && typeof window !== "undefined") {
       persistenceInitStarted = true;
-      void setPersistence(cachedAuth, browserLocalPersistence).catch(() => undefined);
+      void ensureAuthPersistence(cachedAuth);
     }
   }
   return cachedAuth;
@@ -160,6 +172,7 @@ export async function consumeRedirectAuthResult(): Promise<{
   const hadPendingRedirect = hasPendingRedirectLogin();
   try {
     const auth = getFirebaseAuth();
+    await ensureAuthPersistence(auth);
     const res = await getRedirectResult(auth);
     clearPendingRedirectLogin();
     if (res?.user) {
@@ -216,6 +229,7 @@ export async function signInWithGoogle(): Promise<
   { status: "signed_in"; user: AuthUserSummary } | { status: "redirecting" }
 > {
   const auth = getFirebaseAuth();
+  await ensureAuthPersistence(auth);
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
 
@@ -257,6 +271,7 @@ export async function signInWithEmail(
   password: string
 ): Promise<AuthUserSummary> {
   const auth = getFirebaseAuth();
+  await ensureAuthPersistence(auth);
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   return toSummary(cred.user);
 }
@@ -267,6 +282,7 @@ export async function signUpWithEmail(params: {
   password: string;
 }): Promise<AuthUserSummary> {
   const auth = getFirebaseAuth();
+  await ensureAuthPersistence(auth);
   const cred = await createUserWithEmailAndPassword(
     auth,
     params.email.trim(),
@@ -341,7 +357,7 @@ export async function apiFetch(
       headers.set("Authorization", `Bearer ${token}`);
     }
   }
-  return fetch(input, { ...init, headers });
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include", headers });
 }
 
 /**

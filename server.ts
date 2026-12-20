@@ -693,16 +693,21 @@ async function resolvePublicPluginStatuses(
 
   const plugins: PublicPluginStatus[] = PLUGIN_CATALOG.map((item) => {
     if (item.authType === "google-workspace") {
-      const hasDriveScope =
-        !verifyGoogle ||
-        googleScopes.length === 0 ||
-        googleScopes.some((s) => s.includes("auth/drive"));
-      const hasCalendarScope =
-        !verifyGoogle ||
-        googleScopes.length === 0 ||
-        googleScopes.some((s) => s.includes("auth/calendar"));
+      const scopeByService: Record<string, (s: string) => boolean> = {
+        "google-drive": (s) => s.includes("auth/drive"),
+        "google-calendar": (s) => s.includes("auth/calendar"),
+        gmail: (s) => s.includes("auth/gmail") || s.includes("mail.google"),
+        "google-docs": (s) => s.includes("auth/documents"),
+        "google-sheets": (s) => s.includes("auth/spreadsheets"),
+        "google-forms": (s) => s.includes("auth/forms"),
+        "google-meet": (s) => s.includes("auth/meetings"),
+        youtube: (s) => s.includes("auth/youtube"),
+      };
+      const matcher = scopeByService[item.id];
       const scopeOk =
-        item.id === "google-drive" ? hasDriveScope : hasCalendarScope;
+        !verifyGoogle ||
+        googleScopes.length === 0 ||
+        (matcher ? googleScopes.some(matcher) : false);
       const connected = Boolean(
         googleAccessToken && (!verifyGoogle || (Boolean(googleEmail) && scopeOk))
       );
@@ -2001,10 +2006,14 @@ const CHAT_TOOLS = [
             "google-drive",
             "google-calendar",
             "gmail",
+            "google-docs",
+            "google-sheets",
+            "google-forms",
+            "google-meet",
+            "youtube",
+            "google-maps",
             "supabase",
             "vercel",
-            "canva",
-            "figma",
           ],
           description: "Target connected MCP plugin ID.",
         },
@@ -5909,10 +5918,14 @@ const TASK_TOOLS = [
             "google-drive",
             "google-calendar",
             "gmail",
+            "google-docs",
+            "google-sheets",
+            "google-forms",
+            "google-meet",
+            "youtube",
+            "google-maps",
             "supabase",
             "vercel",
-            "canva",
-            "figma",
           ],
           description: "Connected MCP plugin identifier.",
         },
@@ -10073,9 +10086,18 @@ app.get("/api/mcp/oauth/url/:pluginId", (req, res) => {
     res.status(400).json({ error: "Plugin tidak dikenal." });
     return;
   }
-  if (pluginId === "google-drive" || pluginId === "google-calendar" || pluginId === "gmail") {
+  if (
+    pluginId === "google-drive" ||
+    pluginId === "google-calendar" ||
+    pluginId === "gmail" ||
+    pluginId === "google-docs" ||
+    pluginId === "google-sheets" ||
+    pluginId === "google-forms" ||
+    pluginId === "google-meet" ||
+    pluginId === "youtube"
+  ) {
     res.status(400).json({
-      error: "Gunakan tombol Masuk dengan Google untuk menghubungkan Google Drive, Google Calendar, dan Gmail.",
+      error: "Gunakan tombol hubungkan Google Workspace melalui https://clintai.biz.id untuk menghubungkan layanan Google ini.",
     });
     return;
   }
@@ -10091,7 +10113,7 @@ app.get("/api/mcp/oauth/url/:pluginId", (req, res) => {
     const oauthOwnerUid = (req as AuthenticatedRequest).authUser?.uid || "";
     const { state, nonce, codeChallenge } = createOAuthState(pluginId, usePkce, oauthOwnerUid);
     const url = buildThirdPartyOAuthUrl(pluginId, state, codeChallenge);
-    res.cookie(STATE_COOKIE_NAME, nonce, getStateCookieOptions());
+    res.cookie(STATE_COOKIE_NAME, nonce, getStateCookieOptions(req));
     res.json({ url });
   } catch (err) {
     res.status(400).json({
@@ -10117,13 +10139,13 @@ app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
       : undefined;
 
   res.clearCookie(STATE_COOKIE_NAME, {
-    ...getStateCookieOptions(),
+    ...getStateCookieOptions(req),
     maxAge: undefined,
   });
 
   if (oauthError) {
     res
-      .status(400)
+      .status(200)
       .type("text/html; charset=utf-8")
       .send(renderOAuthCallbackHtml(false, "", oauthError));
     return;
@@ -10132,7 +10154,7 @@ app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
   const pending = consumeOAuthState(stateParam, nonceCookie);
   if (!pending || !code) {
     res
-      .status(400)
+      .status(200)
       .type("text/html; charset=utf-8")
       .send(
         renderOAuthCallbackHtml(
@@ -10156,8 +10178,9 @@ app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
       .type("text/html; charset=utf-8")
       .send(renderOAuthCallbackHtml(true, pending.provider));
   } catch (err) {
+    console.error(`[OAuth Callback] ${pending.provider} exchange error:`, err);
     res
-      .status(500)
+      .status(200)
       .type("text/html; charset=utf-8")
       .send(
         renderOAuthCallbackHtml(
@@ -10181,9 +10204,18 @@ app.post("/api/mcp/plugins/:pluginId/connect", async (req, res) => {
     res.status(400).json({ error: "Plugin tidak dikenal." });
     return;
   }
-  if (pluginId === "google-drive" || pluginId === "google-calendar" || pluginId === "gmail") {
+  if (
+    pluginId === "google-drive" ||
+    pluginId === "google-calendar" ||
+    pluginId === "gmail" ||
+    pluginId === "google-docs" ||
+    pluginId === "google-sheets" ||
+    pluginId === "google-forms" ||
+    pluginId === "google-meet" ||
+    pluginId === "youtube"
+  ) {
     res.status(400).json({
-      error: "Gunakan tombol Masuk dengan Google untuk menghubungkan layanan Google Workspace.",
+      error: "Gunakan tombol hubungkan Google Workspace melalui https://clintai.biz.id untuk menghubungkan layanan Google ini.",
     });
     return;
   }
@@ -10465,12 +10497,20 @@ async function startServer() {
     next();
   });
 
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: false,
+        ws: false,
+        watch: process.env.DISABLE_HMR === "true" ? null : undefined,
+      },
       appType: "spa",
     });
+    viteServer = vite;
     app.use((req, res, next) => {
       if (isPreviewDomainHost(getRequestHostname(req))) {
         sendPreviewNotFound(req, res);
@@ -10499,12 +10539,41 @@ async function startServer() {
     });
   }
 
+  let shuttingDown = false;
+  const shutdown = (_signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => process.exit(0), 2000);
+    forceTimer.unref();
+    httpServer.closeAllConnections?.();
+    httpServer.close(() => {
+      if (viteServer) {
+        viteServer.close().catch(() => undefined).finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+
+  httpServer.on("error", (err: NodeJS.ErrnoException) => {
+    console.error("HTTP server error:", err.code || err.message);
+    if (err.code === "EADDRINUSE") {
+      process.exit(1);
+    }
+  });
+
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(
       `Clint AI server listening on port ${PORT} (app: ${PUBLIC_APP_URL})`
     );
   });
 }
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception:", err instanceof Error ? err.stack || err.message : err);
+});
 
 startServer().catch((err) => {
   console.error("Failed to start server:", err);

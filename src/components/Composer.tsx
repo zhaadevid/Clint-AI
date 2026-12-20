@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { apiFetch } from "../lib/firebaseAuth";
+import { renderTextWithBlueMentions } from "../utils/mentionHighlight";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { ArrowRight, ChevronDown, ChevronUp, Plug } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -213,6 +214,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onContextResetCheck,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -286,6 +288,9 @@ export const Composer: React.FC<ComposerProps> = ({
     const nextHeight = Math.min(Math.max(el.scrollHeight, 26), maxH);
     el.style.height = `${nextHeight}px`;
     el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
+    if (backdropRef.current) {
+      backdropRef.current.scrollTop = el.scrollTop;
+    }
   }, []);
 
   useEffect(() => {
@@ -1202,10 +1207,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const resolvedPlaceholder =
     placeholder ||
     (hasConnectedPlugins
-      ? "Ketik @ untuk panggil plugin MCP, atau mulai proyek baru..."
+      ? "Ketik @ untuk melihat plugin"
       : appType === "Mobile App"
         ? "Buat Aplikasi mobile (Flutter, Kotlin, atau Java)..."
-        : "Mulai proyek baru atau ketik @ untuk plugin...");
+        : "Ketik @ untuk melihat plugin");
 
   const activePlaceholder = isListening
     ? "Mendengarkan suara..."
@@ -1276,7 +1281,9 @@ export const Composer: React.FC<ComposerProps> = ({
                               {plugin.name}
                             </div>
                             <div className="font-mono text-[11.5px] text-[var(--claude-text-muted)] truncate">
-                              {plugin.mention}
+                              <span className="text-blue-600 dark:text-blue-400">
+                                {plugin.mention}
+                              </span>
                               {plugin.accountLabel ? ` · ${plugin.accountLabel}` : ""}
                             </div>
                           </div>
@@ -1382,7 +1389,17 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           {/* Textarea Row */}
-          <div className="flex-1 min-w-0">
+          <div className="relative flex-1 min-w-0">
+            {value && (
+              <div
+                ref={backdropRef}
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[16px] sm:text-[17px] leading-[1.55] text-[var(--claude-text)] m-0 p-0"
+              >
+                {renderTextWithBlueMentions(value)}
+                {value.endsWith("\n") ? "\u200b" : null}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               rows={showModeTabs ? 2 : 1}
@@ -1399,12 +1416,21 @@ export const Composer: React.FC<ComposerProps> = ({
                   e.currentTarget.selectionStart
                 );
               }}
+              onScroll={(e) => {
+                if (backdropRef.current) {
+                  backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                }
+              }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={activePlaceholder}
               autoFocus={autoFocus}
               aria-label="Kolom pesan"
-              className="block w-full min-w-0 max-w-full min-h-[28px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[17px] leading-[1.55] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
+              className={`relative z-10 block w-full min-w-0 max-w-full min-h-[28px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[17px] leading-[1.55] ${
+                value
+                  ? "text-transparent caret-[var(--claude-text)] selection:bg-blue-500/25"
+                  : "text-[var(--claude-text)]"
+              } placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0`}
             />
           </div>
 

@@ -189,8 +189,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
                 const isBusy =
                   actionPluginId === plugin.id ||
                   (plugin.authType === "google-workspace" &&
-                    (actionPluginId === "google-drive" ||
-                      actionPluginId === "google-calendar"));
+                    actionPluginId === "google-drive");
                 const isTokenOpen = tokenPluginId === plugin.id;
 
                 return (
@@ -211,9 +210,13 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
                             {plugin.name}
                           </h2>
                           <div className="font-mono text-[12px] text-[var(--claude-text-muted)] truncate">
-                            {plugin.connected && plugin.accountLabel
-                              ? plugin.accountLabel
-                              : plugin.mention}
+                            {plugin.connected && plugin.accountLabel ? (
+                              plugin.accountLabel
+                            ) : (
+                              <span className="text-blue-600 dark:text-blue-400">
+                                {plugin.mention}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>

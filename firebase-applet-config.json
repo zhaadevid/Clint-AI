@@ -1,9 +1,11 @@
 {
-  "apiKey": "AIzaSyAs3UUBVpZVHpzlXp-T5diaa4oPa1KnNQk",
-  "authDomain": "clint-92812.firebaseapp.com",
-  "projectId": "clint-92812",
-  "storageBucket": "clint-92812.firebasestorage.app",
-  "messagingSenderId": "919349861379",
-  "appId": "1:919349861379:web:f32dcdd9d10dc94714c236",
-  "measurementId": "G-5NV31PV89T"
+  "projectId": "gen-lang-client-0894472993",
+  "appId": "1:762370747979:web:1daebb3ebec1194ca7e7ce",
+  "apiKey": "AIzaSyD7b1zZGYhYueIVf7PiH-AKezb4JqJP4Ng",
+  "authDomain": "gen-lang-client-0894472993.firebaseapp.com",
+  "storageBucket": "gen-lang-client-0894472993.firebasestorage.app",
+  "messagingSenderId": "762370747979",
+  "measurementId": "",
+  "oAuthClientId": "762370747979-p98tq39l1e21ad51iq2ke5fioia921rb.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

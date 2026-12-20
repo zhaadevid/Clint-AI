@@ -94,6 +94,75 @@ export const PluginBrandIcon: React.FC<{
         </svg>
       );
 
+    case "google-docs":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path d="M5 2h9l5 5v15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" fill="#4285F4" />
+          <path d="M14 2v5h5l-5-5Z" fill="#1967D2" />
+          <rect x="7.5" y="10.5" width="9" height="1.6" rx="0.8" fill="#FFFFFF" />
+          <rect x="7.5" y="14" width="9" height="1.6" rx="0.8" fill="#FFFFFF" />
+          <rect x="7.5" y="17.5" width="6" height="1.6" rx="0.8" fill="#FFFFFF" />
+        </svg>
+      );
+
+    case "google-sheets":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path d="M5 2h9l5 5v15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" fill="#0F9D58" />
+          <path d="M14 2v5h5l-5-5Z" fill="#0B8043" />
+          <rect x="7" y="10.5" width="10" height="8" rx="1" fill="none" stroke="#FFFFFF" strokeWidth="1.4" />
+          <path d="M7 13.5h10M7 16h10M11.5 10.5v8" stroke="#FFFFFF" strokeWidth="1.2" />
+        </svg>
+      );
+
+    case "google-forms":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path d="M5 2h9l5 5v15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" fill="#7248B9" />
+          <path d="M14 2v5h5l-5-5Z" fill="#512DA8" />
+          <circle cx="8" cy="11.5" r="1.1" fill="#FFFFFF" />
+          <rect x="10.5" y="10.7" width="6" height="1.6" rx="0.8" fill="#FFFFFF" />
+          <circle cx="8" cy="15" r="1.1" fill="#FFFFFF" />
+          <rect x="10.5" y="14.2" width="6" height="1.6" rx="0.8" fill="#FFFFFF" />
+          <circle cx="8" cy="18.5" r="1.1" fill="#FFFFFF" />
+          <rect x="10.5" y="17.7" width="4.5" height="1.6" rx="0.8" fill="#FFFFFF" />
+        </svg>
+      );
+
+    case "google-meet":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect x="2" y="5" width="14" height="14" rx="2.5" fill="#00897B" />
+          <path d="M16 9.5 22 6v12l-6-3.5v-5Z" fill="#00AC47" />
+          <path d="M2 5h10v7H2V5Z" fill="#2684FC" opacity="0.9" />
+          <path d="M2 12h10v7H4.5A2.5 2.5 0 0 1 2 16.5V12Z" fill="#0066DA" />
+          <path d="M12 5h1.5A2.5 2.5 0 0 1 16 7.5V12h-4V5Z" fill="#FFBA00" />
+          <path d="M12 12h4v4.5a2.5 2.5 0 0 1-2.5 2.5H12v-7Z" fill="#00AC47" />
+          <path d="M2 5h4L2 9V5Z" fill="#EA4335" />
+        </svg>
+      );
+
+    case "youtube":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect x="2" y="4.5" width="20" height="15" rx="4" fill="#FF0000" />
+          <path d="M10 9.2v5.6L15.2 12 10 9.2Z" fill="#FFFFFF" />
+        </svg>
+      );
+
+    case "google-maps":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <path
+            d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7Z"
+            fill="#EA4335"
+          />
+          <circle cx="12" cy="9" r="3" fill="#FFFFFF" />
+          <path d="M12 2a7 7 0 0 0-5.4 2.55L12 9V2Z" fill="#4285F4" opacity="0.85" />
+          <path d="M12 2v7l5.4-4.45A7 7 0 0 0 12 2Z" fill="#34A853" opacity="0.85" />
+        </svg>
+      );
+
     case "supabase":
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -112,43 +181,6 @@ export const PluginBrandIcon: React.FC<{
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
           <path fill="currentColor" d="M12 2 22 20H2L12 2Z" />
-        </svg>
-      );
-
-    case "canva":
-      return (
-        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="#00C4CC" />
-          <path
-            d="M8.5 15.5c-.8-1.2-1.2-2.7-1.2-4.5 0-3.3 2-6 5.2-6 1.8 0 3.4.8 4.4 2.1l-1.6 1.4c-.7-.8-1.7-1.3-2.8-1.3-2 0-3.4 1.8-3.4 3.8 0 1.3.4 2.4 1.1 3.3l-1.7 1.2z"
-            fill="#FFFFFF"
-          />
-        </svg>
-      );
-
-    case "figma":
-      return (
-        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-          <path
-            fill="#F24E1E"
-            d="M8.5 2A3.5 3.5 0 0 0 8.5 9H12V2H8.5Z"
-          />
-          <path
-            fill="#FF7262"
-            d="M12 2v7h3.5a3.5 3.5 0 1 0 0-7H12Z"
-          />
-          <path
-            fill="#A259FF"
-            d="M8.5 9a3.5 3.5 0 1 0 0 7H12V9H8.5Z"
-          />
-          <path
-            fill="#1ABCFE"
-            d="M15.5 9a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"
-          />
-          <path
-            fill="#0ACF83"
-            d="M8.5 16a3.5 3.5 0 1 0 3.5 3.5V16H8.5Z"
-          />
         </svg>
       );
   }
