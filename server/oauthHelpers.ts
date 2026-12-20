@@ -24,11 +24,13 @@ export interface PendingOAuthState {
   provider: PluginId;
   nonceHash: string;
   codeVerifier?: string;
+  ownerUid?: string;
   createdAt: number;
   expiresAt: number;
 }
 
 export interface McpSessionData {
+  ownerUid?: string;
   updatedAt: number;
   tokens: Partial<Record<PluginId, StoredPluginToken>>;
 }
@@ -114,7 +116,41 @@ export function getSessionCookieOptions(): express.CookieOptions {
   };
 }
 
+function extractHostValue(raw: string | string[] | undefined): string {
+  const first = (Array.isArray(raw) ? raw[0] : raw || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  return first;
+}
+
+function stripPortFromHost(hostValue: string): string {
+  if (!hostValue) return "";
+  if (hostValue.startsWith("[")) {
+    const end = hostValue.indexOf("]");
+    return end > 0 ? hostValue.slice(0, end + 1) : hostValue;
+  }
+  return hostValue.split(":")[0].trim().replace(/\.+$/, "");
+}
+
+function getPreviewHostNameForOrigin(): string {
+  const raw = (
+    process.env["PROJECT_PREVIEW_URL"] ||
+    process.env["PROJECT_PREVIEW_HOST"] ||
+    ""
+  ).trim();
+  if (!raw) return "";
+  try {
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
+      .hostname.toLowerCase()
+      .replace(/\.+$/, "");
+  } catch {
+    return "";
+  }
+}
+
 export function isAllowedRequestOrigin(req: express.Request): boolean {
+  const previewHost = getPreviewHostNameForOrigin();
   const originHeader = req.headers.origin;
   if (!originHeader || typeof originHeader !== "string") {
     // Allow direct same-origin programmatic fetches only when Sec-Fetch-Site is same-origin
@@ -122,11 +158,33 @@ export function isAllowedRequestOrigin(req: express.Request): boolean {
     return fetchSite === "same-origin";
   }
 
-  let parsedOrigin: string;
+  let parsedUrl: URL;
   try {
-    parsedOrigin = new URL(originHeader).origin;
+    parsedUrl = new URL(originHeader);
   } catch {
     return false;
+  }
+
+  const parsedOrigin = parsedUrl.origin;
+  const originHost = parsedUrl.host.toLowerCase();
+  const originHostname = parsedUrl.hostname.toLowerCase().replace(/\.+$/, "");
+
+  if (previewHost && (originHostname === previewHost || originHostname.endsWith(`.${previewHost}`))) {
+    return false;
+  }
+
+  const forwardedHost = extractHostValue(req.headers["x-forwarded-host"]);
+  const directHost = extractHostValue(req.headers.host);
+  const forwardedHostname = stripPortFromHost(forwardedHost);
+  const directHostname = stripPortFromHost(directHost);
+
+  if (
+    (forwardedHost && originHost === forwardedHost) ||
+    (directHost && originHost === directHost) ||
+    (forwardedHostname && originHostname === forwardedHostname) ||
+    (directHostname && originHostname === directHostname)
+  ) {
+    return true;
   }
 
   const allowedOrigins = new Set<string>([
@@ -175,7 +233,8 @@ function sweepExpiredStates(now = Date.now()) {
 
 export function createOAuthState(
   provider: PluginId,
-  usePkce = false
+  usePkce = false,
+  ownerUid?: string
 ): {
   state: string;
   nonce: string;
@@ -186,11 +245,13 @@ export function createOAuthState(
   const nonce = generateRandomToken(32);
   const pkce = usePkce ? createPkcePair() : null;
   const now = Date.now();
+  const cleanOwnerUid = (ownerUid || "").trim() || undefined;
 
   pendingStates.set(state, {
     provider,
     nonceHash: hashNonce(nonce),
     codeVerifier: pkce?.codeVerifier,
+    ownerUid: cleanOwnerUid,
     createdAt: now,
     expiresAt: now + STATE_TTL_MS,
   });
@@ -241,13 +302,24 @@ export function readMcpSessionId(req: express.Request): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
+function buildScopedSessionKey(sid: string, ownerUid?: string): string {
+  const cleanUid = (ownerUid || "").trim();
+  return cleanUid ? `${sid}::${cleanUid}` : sid;
+}
+
 export function getSessionTokens(
-  req: express.Request
+  req: express.Request,
+  ownerUid?: string
 ): Partial<Record<PluginId, StoredPluginToken>> {
   const sid = readMcpSessionId(req);
   if (!sid) return {};
-  const session = mcpSessions.get(sid);
+  const scopedKey = buildScopedSessionKey(sid, ownerUid);
+  const session = mcpSessions.get(scopedKey);
   if (!session) return {};
+  const cleanUid = (ownerUid || "").trim();
+  if (cleanUid && session.ownerUid && session.ownerUid !== cleanUid) {
+    return {};
+  }
   session.updatedAt = Date.now();
   return session.tokens;
 }
@@ -256,18 +328,25 @@ export function saveSessionPluginToken(
   req: express.Request,
   res: express.Response,
   pluginId: PluginId,
-  tokenData: StoredPluginToken
+  tokenData: StoredPluginToken,
+  ownerUid?: string
 ): string {
   sweepExpiredSessions();
   let sid = readMcpSessionId(req);
-  if (!sid || !mcpSessions.has(sid)) {
+  const cleanUid = (ownerUid || "").trim() || undefined;
+  if (!sid) {
     sid = generateRandomToken(32);
-    mcpSessions.set(sid, {
+  }
+  const scopedKey = buildScopedSessionKey(sid, cleanUid);
+  if (!mcpSessions.has(scopedKey)) {
+    mcpSessions.set(scopedKey, {
+      ownerUid: cleanUid,
       updatedAt: Date.now(),
       tokens: {},
     });
   }
-  const session = mcpSessions.get(sid)!;
+  const session = mcpSessions.get(scopedKey)!;
+  session.ownerUid = cleanUid;
   session.updatedAt = Date.now();
   session.tokens[pluginId] = tokenData;
   res.cookie(SESSION_COOKIE_NAME, sid, getSessionCookieOptions());
@@ -277,11 +356,13 @@ export function saveSessionPluginToken(
 export function removeSessionPluginToken(
   req: express.Request,
   res: express.Response,
-  pluginId: PluginId
+  pluginId: PluginId,
+  ownerUid?: string
 ) {
   const sid = readMcpSessionId(req);
   if (!sid) return;
-  const session = mcpSessions.get(sid);
+  const scopedKey = buildScopedSessionKey(sid, ownerUid);
+  const session = mcpSessions.get(scopedKey);
   if (!session) return;
   delete session.tokens[pluginId];
   session.updatedAt = Date.now();

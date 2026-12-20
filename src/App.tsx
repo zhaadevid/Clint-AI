@@ -11,6 +11,7 @@ import {
 import {
   ArtifactItem,
   AttachmentItem,
+  BillingOrder,
   CallPace,
   CallTranscriptEntry,
   ChatMessage,
@@ -23,6 +24,7 @@ import {
   ModelOption,
   PluginId,
   SearchActivity,
+  SubscriptionStatus,
   TaskExecutionData,
   TaskPlan,
   TaskStepStatus,
@@ -36,6 +38,7 @@ import {
 import {
   DEFAULT_PREFERENCES,
   clearPendingJobs,
+  isGeminiModelId,
   loadConversations,
   loadPendingJobs,
   loadPreferences,
@@ -56,11 +59,16 @@ import { TaskBottomOverlay } from "./components/TaskBottomOverlay";
 import { LandingPage } from "./components/LandingPage";
 import { AuthPage } from "./components/AuthPage";
 import {
+  BillingCheckoutPage,
+  type BillingCheckoutStep,
+} from "./components/BillingCheckoutPage";
+import {
   BlogDetailPage,
   BlogIndexPage,
   PrivacyPolicyPage,
   TermsOfServicePage,
 } from "./components/PublicInfoPages";
+import { findBlogPostBySlug } from "./data/blogPosts";
 import { AgentIdePanel } from "./components/ide/AgentIdePanel";
 import { PluginMarketplaceModal } from "./components/PluginMarketplaceModal";
 import { McpConfirmationModal } from "./components/McpConfirmationModal";
@@ -84,6 +92,7 @@ import { createUnlockedAudioContext, playSoftChime } from "./utils/callAudio";
 import { resolveProjectLiveUrl } from "./utils/domains";
 import {
   ContextUsageState,
+  MAX_CONTEXT_TOKENS,
   applyContextTokenDelta,
   applyExternalLimitLock,
   estimateTokensFromText,
@@ -118,6 +127,17 @@ const TEXT_EXTENSIONS = new Set([
   "makefile", "gitignore", "lock",
 ]);
 
+const DEFAULT_SUBSCRIPTION: SubscriptionStatus = {
+  isPremium: false,
+  planId: null,
+  activatedAt: null,
+  expiresAt: null,
+  remainingMs: 0,
+  maxContextTokens: MAX_CONTEXT_TOKENS,
+  geminiLocked: true,
+  paymentGatewayConfigured: false,
+};
+
 const INITIAL_MODELS: ModelOption[] = [
   {
     id: "qwen",
@@ -131,11 +151,12 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
+    locked: false,
     description: "Qwen melalui xKiro dengan rotasi otomatis saat limit",
   },
   {
     id: "gemini",
-    label: "Gemini Otomatis",
+    label: "Gemini",
     provider: "built-in",
     ownedBy: "google",
     vision: true,
@@ -145,35 +166,8 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
-    description: "Pemilihan otomatis model Gemini terbaik sesuai kompleksitas tugas",
-  },
-  {
-    id: "gemini-4-hydrogen",
-    label: "Gemini 4 Hydrogen",
-    provider: "built-in",
-    ownedBy: "google",
-    vision: true,
-    tools: true,
-    reasoning: true,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Penalaran mendalam untuk arsitektur kode dan proyek kompleks",
-  },
-  {
-    id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash Lite",
-    provider: "built-in",
-    ownedBy: "google",
-    vision: true,
-    tools: true,
-    reasoning: false,
-    webSearch: true,
-    featured: true,
-    requiresKey: false,
-    available: true,
-    description: "Respons super cepat untuk percakapan harian dan iterasi ringan",
+    locked: true,
+    description: "Model Gemini untuk riset mendalam, pemrograman, dan tugas multimodal",
   },
   {
     id: "meta",
@@ -187,6 +181,7 @@ const INITIAL_MODELS: ModelOption[] = [
     featured: true,
     requiresKey: false,
     available: true,
+    locked: false,
     description: "Model Meta melalui xKiro dengan failover otomatis",
   },
 ];
@@ -572,6 +567,18 @@ export default function App() {
   const [showLanding, setShowLanding] = useState(true);
   const [showAuth, setShowAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [billingError, setBillingError] = useState<string | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionStatus>(
+    DEFAULT_SUBSCRIPTION
+  );
+  const subscriptionRef = useRef<SubscriptionStatus>(subscription);
+  subscriptionRef.current = subscription;
+  const [billingView, setBillingView] = useState<{
+    order: BillingOrder;
+    step: BillingCheckoutStep;
+  } | null>(null);
+  const pendingUpgradeAfterAuthRef = useRef(false);
+  const isCreatingOrderRef = useRef(false);
   const [currentPath, setCurrentPath] = useState<string>(() =>
     typeof window !== "undefined" ? normalizePathname(window.location.pathname) : "/"
   );
@@ -619,7 +626,12 @@ export default function App() {
   const activeAppType: PromptAppType = activeConversation?.appType ?? draftAppType;
   const isCurrentGenerating = Boolean(activeId && streamingConvIds[activeId]);
   const anyGenerating = Object.keys(streamingConvIds).length > 0;
-  const isContextLimited = isContextLimitReached(contextUsage);
+  const maxContextTokens = subscription.maxContextTokens || MAX_CONTEXT_TOKENS;
+  const isContextLimited = isContextLimitReached(
+    contextUsage,
+    Date.now(),
+    maxContextTokens
+  );
 
   const checkAndResetContextUsage = useCallback(() => {
     setContextUsage((prev) => {
@@ -635,10 +647,12 @@ export default function App() {
   const enforceContextLimitNotice = useCallback(
     (overrideResetAt?: number, userText?: string) => {
       const now = Date.now();
+      const limitTokens =
+        subscriptionRef.current.maxContextTokens || MAX_CONTEXT_TOKENS;
       let baseUsage = resetContextUsageIfExpired(contextUsageRef.current, now);
       if (typeof overrideResetAt === "number" && Number.isFinite(overrideResetAt)) {
         baseUsage = applyExternalLimitLock(baseUsage, overrideResetAt, now);
-      } else if (isContextLimitReached(baseUsage, now)) {
+      } else if (isContextLimitReached(baseUsage, now, limitTokens)) {
         baseUsage = applyExternalLimitLock(
           baseUsage,
           getLimitResetTimestamp(baseUsage, now),
@@ -733,11 +747,19 @@ export default function App() {
       reasoningTokens?: number;
       cachedInputTokens?: number;
     }) => {
-      const next = applyContextTokenDelta(contextUsageRef.current, delta);
+      const limitTokens =
+        subscriptionRef.current.maxContextTokens || MAX_CONTEXT_TOKENS;
+      const now = Date.now();
+      const next = applyContextTokenDelta(
+        contextUsageRef.current,
+        delta,
+        now,
+        limitTokens
+      );
       contextUsageRef.current = next;
       setContextUsage(next);
       saveContextUsage(next, authUidRef.current);
-      if (isContextLimitReached(next)) {
+      if (isContextLimitReached(next, now, limitTokens)) {
         enforceContextLimitNotice(getLimitResetTimestamp(next));
       }
     },
@@ -817,42 +839,141 @@ export default function App() {
     setComposerValue("");
     setAttachments([]);
     setPendingMcpConfirmation(null);
+    setInstalledSkills([]);
+    setMcpPlugins([]);
+    setSubscription(DEFAULT_SUBSCRIPTION);
+    subscriptionRef.current = DEFAULT_SUBSCRIPTION;
+    setBillingView(null);
+    setBillingError(null);
     setPreferences(nextPrefs);
     setConversations(nextConvs);
     setContextUsage(nextUsage);
   }, [authUser?.uid, authUser?.displayName]);
 
-  useEffect(() => {
-    let active = true;
-    fetch("/api/models")
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          data: {
-            defaultModelId?: string;
-            models?: ModelOption[];
-          } | null
-        ) => {
-          if (!active || !data?.models?.length) return;
-          setModels(data.models);
-          setPreferences((prev) => {
-            const exists = data.models!.some((m) => m.id === prev.selectedModel);
-            if (!exists && data.defaultModelId) {
-              return { ...prev, selectedModel: data.defaultModelId };
-            }
-            return prev;
-          });
-        }
-      )
-      .catch(() => undefined);
+  const applySubscriptionSnapshot = useCallback(
+    (nextSub: SubscriptionStatus) => {
+      subscriptionRef.current = nextSub;
+      setSubscription(nextSub);
+      if (nextSub.geminiLocked && isGeminiModelId(preferencesRef.current.selectedModel)) {
+        setPreferences((prev) => ({ ...prev, selectedModel: "qwen" }));
+      }
+    },
+    []
+  );
 
-    return () => {
-      active = false;
-    };
+  const refreshModelsAndSubscription = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/models");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        defaultModelId?: string;
+        models?: ModelOption[];
+        subscription?: SubscriptionStatus;
+      };
+      if (data.subscription) {
+        applySubscriptionSnapshot(data.subscription);
+      }
+      if (data.models?.length) {
+        setModels(data.models);
+        setPreferences((prev) => {
+          const lockedOut =
+            data.subscription?.geminiLocked && isGeminiModelId(prev.selectedModel);
+          const exists = data.models!.some((m) => m.id === prev.selectedModel);
+          if ((lockedOut || !exists) && data.defaultModelId) {
+            return { ...prev, selectedModel: data.defaultModelId };
+          }
+          return prev;
+        });
+      }
+    } catch {
+      // Ignore network fetch errors on startup
+    }
+  }, [applySubscriptionSnapshot]);
+
+  const handleStartUpgrade = useCallback(async () => {
+    setBillingError(null);
+    if (!authUidRef.current) {
+      pendingUpgradeAfterAuthRef.current = true;
+      setShowAuth(true);
+      return;
+    }
+    if (isCreatingOrderRef.current) return;
+    isCreatingOrderRef.current = true;
+    try {
+      const res = await apiFetch("/api/billing/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: BillingOrder;
+        error?: string;
+      };
+      if (res.status === 401) {
+        pendingUpgradeAfterAuthRef.current = true;
+        setShowAuth(true);
+        return;
+      }
+      if (!res.ok || !data.order) {
+        throw new Error(
+          data.error || `Gagal membuat pesanan pembayaran (HTTP ${res.status}).`
+        );
+      }
+      setBillingView({ order: data.order, step: "confirm" });
+    } catch (err) {
+      setBillingError(
+        err instanceof Error
+          ? err.message
+          : "Gagal memulai pembayaran langganan."
+      );
+    } finally {
+      isCreatingOrderRef.current = false;
+    }
   }, []);
 
   useEffect(() => {
-    if (!authUser) return;
+    void refreshModelsAndSubscription();
+  }, [authUser?.uid, refreshModelsAndSubscription]);
+
+  useEffect(() => {
+    if (authUser && pendingUpgradeAfterAuthRef.current) {
+      pendingUpgradeAfterAuthRef.current = false;
+      void handleStartUpgrade();
+    }
+  }, [authUser, handleStartUpgrade]);
+
+  // Auto re-lock Gemini and revert context limit to 1M the moment subscription expires
+  useEffect(() => {
+    if (!subscription.isPremium || !subscription.expiresAt) return;
+    const msLeft = subscription.expiresAt - Date.now();
+    if (msLeft <= 0) {
+      applySubscriptionSnapshot(DEFAULT_SUBSCRIPTION);
+      void refreshModelsAndSubscription();
+      return;
+    }
+    const checkTimer = window.setInterval(() => {
+      if (subscription.expiresAt && Date.now() >= subscription.expiresAt) {
+        applySubscriptionSnapshot({
+          ...subscription,
+          isPremium: false,
+          geminiLocked: true,
+          maxContextTokens: MAX_CONTEXT_TOKENS,
+          remainingMs: 0,
+        });
+        void refreshModelsAndSubscription();
+      }
+    }, Math.min(30_000, Math.max(1000, msLeft)));
+    return () => window.clearInterval(checkTimer);
+  }, [
+    subscription,
+    applySubscriptionSnapshot,
+    refreshModelsAndSubscription,
+  ]);
+
+  useEffect(() => {
+    if (!authUser?.uid) {
+      setInstalledSkills([]);
+      return;
+    }
     let active = true;
     apiFetch("/api/skills")
       .then((r) => (r.ok ? r.json() : null))
@@ -866,7 +987,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authUser]);
+  }, [authUser?.uid]);
 
   const refreshMcpPlugins = useCallback(
     async (explicitGoogleToken?: string | null) => {
@@ -2447,6 +2568,14 @@ export default function App() {
           resetAt?: number;
           retryAfterSec?: number;
         };
+        if (response.status === 403 && errData.code === "PREMIUM_REQUIRED") {
+          void refreshModelsAndSubscription();
+          setPreferences((prev) => ({ ...prev, selectedModel: "qwen" }));
+          throw new Error(
+            errData.error ||
+              "Model Gemini terkunci. Aktifkan paket Plan untuk menggunakan model Gemini."
+          );
+        }
         if (response.status === 429) {
           const fallbackResetAt =
             Date.now() +
@@ -2647,13 +2776,15 @@ export default function App() {
       return;
     }
 
+    const limitTokens =
+      subscriptionRef.current.maxContextTokens || MAX_CONTEXT_TOKENS;
     const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
     if (latestUsage !== contextUsageRef.current) {
       contextUsageRef.current = latestUsage;
       setContextUsage(latestUsage);
       saveContextUsage(latestUsage, authUidRef.current);
     }
-    if (isContextLimitReached(latestUsage)) {
+    if (isContextLimitReached(latestUsage, Date.now(), limitTokens)) {
       setComposerValue("");
       enforceContextLimitNotice(getLimitResetTimestamp(latestUsage), text);
       return;
@@ -3062,8 +3193,10 @@ export default function App() {
 
   const handleRegenerate = async (assistantMessageId: string) => {
     if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const limitTokens =
+      subscriptionRef.current.maxContextTokens || MAX_CONTEXT_TOKENS;
     const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
-    if (isContextLimitReached(latestUsage)) {
+    if (isContextLimitReached(latestUsage, Date.now(), limitTokens)) {
       enforceContextLimitNotice(getLimitResetTimestamp(latestUsage));
       return;
     }
@@ -3166,8 +3299,10 @@ export default function App() {
 
   const handleContinueTask = async (assistantMessageId: string) => {
     if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const limitTokens =
+      subscriptionRef.current.maxContextTokens || MAX_CONTEXT_TOKENS;
     const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
-    if (isContextLimitReached(latestUsage)) {
+    if (isContextLimitReached(latestUsage, Date.now(), limitTokens)) {
       enforceContextLimitNotice(getLimitResetTimestamp(latestUsage));
       return;
     }
@@ -3247,8 +3382,10 @@ export default function App() {
     newContent: string
   ) => {
     if (!activeConversation || streamingConvIds[activeConversation.id]) return;
+    const limitTokens =
+      subscriptionRef.current.maxContextTokens || MAX_CONTEXT_TOKENS;
     const latestUsage = resetContextUsageIfExpired(contextUsageRef.current);
-    if (isContextLimitReached(latestUsage)) {
+    if (isContextLimitReached(latestUsage, Date.now(), limitTokens)) {
       enforceContextLimitNotice(getLimitResetTimestamp(latestUsage));
       return;
     }
@@ -3495,6 +3632,10 @@ export default function App() {
       setDraftAppType(options.appType);
     }
     if (options?.selectedModel) {
+      if (subscriptionRef.current.geminiLocked && isGeminiModelId(options.selectedModel)) {
+        void handleStartUpgrade();
+        return;
+      }
       setPreferences((prev) => ({
         ...prev,
         selectedModel: options.selectedModel!,
@@ -3555,18 +3696,47 @@ export default function App() {
 
   useEffect(() => {
     if (typeof document === "undefined") return;
+    const defaultDescription =
+      "Clint AI adalah asisten AI untuk riset web bersitasi, penulisan dan debugging kode multi-file, pembuatan aplikasi web & mobile dengan pratinjau langsung, serta panggilan suara live.";
+    let nextTitle = "Clint AI";
+    let nextDescription = defaultDescription;
+
     if (currentPath === "/terms-of-service") {
-      document.title = "Terms of Service — Clint AI";
+      nextTitle = "Terms of Service — Clint AI";
+      nextDescription = "Ketentuan Layanan resmi untuk penggunaan platform dan ruang kerja Clint AI.";
     } else if (currentPath === "/privacy-policy") {
-      document.title = "Privacy Policy — Clint AI";
+      nextTitle = "Privacy Policy — Clint AI";
+      nextDescription = "Kebijakan Privasi, perlindungan data pengguna, dan keamanan autentikasi Clint AI.";
     } else if (currentPath === "/blog") {
-      document.title = "Blog — Clint AI";
+      nextTitle = "Blog — Clint AI";
+      nextDescription = "Catatan rilis, arsitektur sistem, pembaruan IDE agen, dan keamanan Clint AI.";
     } else if (currentPath.startsWith("/blog/")) {
-      document.title = "Blog — Clint AI";
-    } else {
-      document.title = "Clint AI";
+      const slug = currentPath.replace(/^\/blog\//, "");
+      const post = findBlogPostBySlug(slug);
+      nextTitle = post ? `${post.title} — Clint AI` : "Blog — Clint AI";
+      nextDescription = post ? post.summary : nextDescription;
+    } else if (
+      !showLanding &&
+      !showAuth &&
+      !billingView &&
+      activeConversation &&
+      activeConversation.messages.length > 0 &&
+      activeConversation.title.trim()
+    ) {
+      nextTitle = `Clint AI - ${activeConversation.title.trim()}`;
     }
-  }, [currentPath]);
+
+    document.title = nextTitle;
+    const updateMeta = (selector: string, val: string) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute("content", val);
+    };
+    updateMeta('meta[name="description"]', nextDescription);
+    updateMeta('meta[property="og:title"]', nextTitle);
+    updateMeta('meta[property="og:description"]', nextDescription);
+    updateMeta('meta[name="twitter:title"]', nextTitle);
+    updateMeta('meta[name="twitter:description"]', nextDescription);
+  }, [currentPath, showLanding, showAuth, billingView, activeConversation]);
 
   if (currentPath === "/terms-of-service") {
     return (
@@ -3622,6 +3792,7 @@ export default function App() {
         theme={preferences.theme}
         initialError={authError}
         onBack={() => {
+          pendingUpgradeAfterAuthRef.current = false;
           setAuthError(null);
           setShowAuth(false);
         }}
@@ -3635,18 +3806,72 @@ export default function App() {
     );
   }
 
+  if (billingView) {
+    return (
+      <div className="app-viewport-shell bg-[var(--claude-bg)]">
+        <BillingCheckoutPage
+          order={billingView.order}
+          step={billingView.step}
+          theme={preferences.theme}
+          onBack={() => setBillingView(null)}
+          onStepChange={(nextStep) =>
+            setBillingView((prev) => (prev ? { ...prev, step: nextStep } : prev))
+          }
+          onOrderUpdated={(nextOrder) =>
+            setBillingView((prev) => (prev ? { ...prev, order: nextOrder } : prev))
+          }
+          onSubscriptionUpdated={(nextSub) => {
+            applySubscriptionSnapshot(nextSub);
+            void refreshModelsAndSubscription();
+          }}
+          onNewOrder={() => {
+            setBillingView(null);
+            void handleStartUpgrade();
+          }}
+          onEnterWorkspace={() => {
+            setBillingView(null);
+            setShowLanding(false);
+            void refreshModelsAndSubscription();
+          }}
+        />
+      </div>
+    );
+  }
+
+  const billingErrorBanner = billingError ? (
+    <div
+      role="alert"
+      className="fixed bottom-4 right-4 z-[60] max-w-sm rounded-2xl border border-red-500/40 bg-[#FFFFFF] dark:bg-[#242320] px-4 py-3 text-[13px] text-red-700 dark:text-red-300 shadow-xl flex items-start justify-between gap-3"
+    >
+      <span className="leading-relaxed">{billingError}</span>
+      <button
+        type="button"
+        onClick={() => setBillingError(null)}
+        aria-label="Tutup pemberitahuan"
+        className="shrink-0 rounded-full px-2 py-0.5 text-[11.5px] font-medium hover:bg-red-500/10 cursor-pointer"
+      >
+        Tutup
+      </button>
+    </div>
+  ) : null;
+
   if (showLanding && !isSettingsOpen && !isCallOpen) {
     return (
       <div className="app-viewport-shell bg-[var(--claude-bg)]">
+        {billingErrorBanner}
         <LandingPage
           savedConversationsCount={conversations.length}
           theme={preferences.theme}
           appType={activeAppType}
           onChangeAppType={handleChangeAppType}
           selectedModel={preferences.selectedModel}
-          onSelectModel={(modelId) =>
-            setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
-          }
+          onSelectModel={(modelId) => {
+            if (subscription.geminiLocked && isGeminiModelId(modelId)) {
+              void handleStartUpgrade();
+              return;
+            }
+            setPreferences((prev) => ({ ...prev, selectedModel: modelId }));
+          }}
           onToggleTheme={() =>
             setPreferences((prev) => ({
               ...prev,
@@ -3655,6 +3880,9 @@ export default function App() {
           }
           onOpenAuth={() => setShowAuth(true)}
           authUserEmail={authUser?.email ?? null}
+          geminiLocked={subscription.geminiLocked}
+          subscriptionExpiresAt={subscription.expiresAt}
+          onSubscribe={() => void handleStartUpgrade()}
           onNavigate={navigateTo}
           onEnterWorkspace={handleEnterWorkspace}
         />
@@ -3702,6 +3930,7 @@ export default function App() {
         }
       }}
     >
+      {billingErrorBanner}
       <Sidebar
         isOpen={isSidebarOpen}
         onCloseMobile={() => {
@@ -3813,9 +4042,15 @@ export default function App() {
                   onToggleDeepResearch={() => setDeepResearch((v) => !v)}
                   models={models}
                   selectedModel={preferences.selectedModel}
-                  onSelectModel={(modelId) =>
-                    setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
-                  }
+                  onSelectModel={(modelId) => {
+                    if (subscription.geminiLocked && isGeminiModelId(modelId)) {
+                      void handleStartUpgrade();
+                      return;
+                    }
+                    setPreferences((prev) => ({ ...prev, selectedModel: modelId }));
+                  }}
+                  geminiLocked={subscription.geminiLocked}
+                  onRequireUpgrade={() => void handleStartUpgrade()}
                   onSend={(overrideText) =>
                     sendMessage(
                       overrideText,
@@ -3828,6 +4063,7 @@ export default function App() {
                   isGenerating={isCurrentGenerating}
                   autoFocus={isDesktopViewport}
                   contextUsage={contextUsage}
+                  maxContextTokens={maxContextTokens}
                   isContextLimited={isContextLimited}
                   onContextResetCheck={checkAndResetContextUsage}
                 />
@@ -3896,9 +4132,15 @@ export default function App() {
                     onToggleDeepResearch={() => setDeepResearch((v) => !v)}
                     models={models}
                     selectedModel={preferences.selectedModel}
-                    onSelectModel={(modelId) =>
-                      setPreferences((prev) => ({ ...prev, selectedModel: modelId }))
-                    }
+                    onSelectModel={(modelId) => {
+                      if (subscription.geminiLocked && isGeminiModelId(modelId)) {
+                        void handleStartUpgrade();
+                        return;
+                      }
+                      setPreferences((prev) => ({ ...prev, selectedModel: modelId }));
+                    }}
+                    geminiLocked={subscription.geminiLocked}
+                    onRequireUpgrade={() => void handleStartUpgrade()}
                     onSend={(overrideText) =>
                       sendMessage(
                         overrideText,
@@ -3911,6 +4153,7 @@ export default function App() {
                     isGenerating={isCurrentGenerating}
                     placeholder="Mode Kerja"
                     contextUsage={contextUsage}
+                    maxContextTokens={maxContextTokens}
                     isContextLimited={isContextLimited}
                     onContextResetCheck={checkAndResetContextUsage}
                   />

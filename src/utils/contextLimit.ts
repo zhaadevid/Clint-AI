@@ -1,6 +1,7 @@
 import { sanitizeAccountScope } from "./storage";
 
 export const MAX_CONTEXT_TOKENS = 1_000_000;
+export const PREMIUM_MAX_CONTEXT_TOKENS = 3_000_000;
 export const CONTEXT_RESET_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CONTEXT_USAGE_STORAGE_KEY_PREFIX = "clint_context_usage_v1";
 
@@ -80,7 +81,8 @@ export function getRemainingResetMs(
 
 export function isContextLimitReached(
   usage: ContextUsageState,
-  now = Date.now()
+  now = Date.now(),
+  maxTokens = MAX_CONTEXT_TOKENS
 ): boolean {
   if (
     typeof usage.lockedUntil === "number" &&
@@ -92,7 +94,7 @@ export function isContextLimitReached(
   if (now - usage.windowStart >= CONTEXT_RESET_INTERVAL_MS) {
     return false;
   }
-  return getTotalContextTokens(usage) >= MAX_CONTEXT_TOKENS;
+  return getTotalContextTokens(usage) >= maxTokens;
 }
 
 export function resetContextUsageIfExpired(
@@ -195,9 +197,10 @@ export function applyExternalLimitLock(
 export function applyContextTokenDelta(
   current: ContextUsageState,
   delta: ContextTokenDelta,
-  now = Date.now()
+  now = Date.now(),
+  maxTokens = MAX_CONTEXT_TOKENS
 ): ContextUsageState {
-  if (isContextLimitReached(current, now)) {
+  if (isContextLimitReached(current, now, maxTokens)) {
     const lockedUntil = getLimitResetTimestamp(current, now);
     return current.lockedUntil === lockedUntil ? current : { ...current, lockedUntil };
   }
@@ -211,7 +214,7 @@ export function applyContextTokenDelta(
     cachedInputTokens:
       base.cachedInputTokens + sanitizeNumber(delta.cachedInputTokens),
   };
-  if (getTotalContextTokens(next) >= MAX_CONTEXT_TOKENS) {
+  if (getTotalContextTokens(next) >= maxTokens) {
     next.lockedUntil = base.windowStart + CONTEXT_RESET_INTERVAL_MS;
   }
   return next;

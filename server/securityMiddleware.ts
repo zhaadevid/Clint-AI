@@ -419,16 +419,28 @@ export function formatServerLimitWaitMessage(ms: number): string {
 
 export function checkServerUsageLimit(
   userUid: string,
+  maxContextTokens = SERVER_MAX_CONTEXT_TOKENS,
   now = Date.now()
 ): { allowed: true } | { allowed: false; resetAt: number; retryAfterSec: number; message: string } {
   const cleanUid = (userUid || "").trim();
   if (!cleanUid) return { allowed: true };
+  const effectiveMax =
+    Number.isFinite(maxContextTokens) && maxContextTokens > 0
+      ? Math.round(maxContextTokens)
+      : SERVER_MAX_CONTEXT_TOKENS;
   const store = loadUsageStore();
   const rec = store[cleanUid];
   if (!rec) return { allowed: true };
 
   // Strict lock: never unlock or reset early while lockedUntil is in the future
   if (typeof rec.lockedUntil === "number" && Number.isFinite(rec.lockedUntil) && now < rec.lockedUntil) {
+    // If user upgraded to 3M while still under 3M, unlock only if totalTokens < effectiveMax
+    if (rec.totalTokens < effectiveMax) {
+      delete rec.lockedUntil;
+      store[cleanUid] = rec;
+      saveUsageStore(store);
+      return { allowed: true };
+    }
     const remainingMs = rec.lockedUntil - now;
     return {
       allowed: false,
@@ -444,7 +456,7 @@ export function checkServerUsageLimit(
     return { allowed: true };
   }
 
-  if (rec.totalTokens >= SERVER_MAX_CONTEXT_TOKENS) {
+  if (rec.totalTokens >= effectiveMax) {
     const resetAt = rec.windowStart + SERVER_RESET_INTERVAL_MS;
     rec.lockedUntil = resetAt;
     store[cleanUid] = rec;
@@ -464,15 +476,20 @@ export function checkServerUsageLimit(
 export function recordServerTokenUsage(
   userUid: string,
   tokens: number,
+  maxContextTokens = SERVER_MAX_CONTEXT_TOKENS,
   now = Date.now()
 ): void {
   const cleanUid = (userUid || "").trim();
   const safeTokens = Number.isFinite(tokens) && tokens > 0 ? Math.round(tokens) : 0;
   if (!cleanUid || safeTokens <= 0) return;
+  const effectiveMax =
+    Number.isFinite(maxContextTokens) && maxContextTokens > 0
+      ? Math.round(maxContextTokens)
+      : SERVER_MAX_CONTEXT_TOKENS;
 
   const store = loadUsageStore();
   let rec = store[cleanUid];
-  if (rec && typeof rec.lockedUntil === "number" && now < rec.lockedUntil) {
+  if (rec && typeof rec.lockedUntil === "number" && now < rec.lockedUntil && rec.totalTokens >= effectiveMax) {
     // Already locked — preserve existing lock untouched
     return;
   }
@@ -480,8 +497,10 @@ export function recordServerTokenUsage(
     rec = { windowStart: now, totalTokens: 0 };
   }
   rec.totalTokens += safeTokens;
-  if (rec.totalTokens >= SERVER_MAX_CONTEXT_TOKENS) {
+  if (rec.totalTokens >= effectiveMax) {
     rec.lockedUntil = rec.windowStart + SERVER_RESET_INTERVAL_MS;
+  } else {
+    delete rec.lockedUntil;
   }
   store[cleanUid] = rec;
   saveUsageStore(store);

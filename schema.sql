@@ -287,3 +287,90 @@ create index if not exists idx_security_audit_logs_created
 alter table public.security_audit_logs enable row level security;
 revoke all on public.security_audit_logs from anon;
 revoke all on public.security_audit_logs from authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 10. Billing Orders (QRIS Live + SHA-256 Encrypted Payload & Integrity Hash)
+-- -----------------------------------------------------------------------------
+create table if not exists public.billing_orders (
+  order_id text primary key check (order_id ~ '^CLINT-[0-9]{10}$'),
+  user_id text not null check (char_length(user_id) between 1 and 128),
+  user_uid_sha256 text not null check (char_length(user_uid_sha256) = 64),
+  email_sha256 text check (email_sha256 is null or char_length(email_sha256) = 64),
+  plan_id text not null default 'clint_pro_monthly' check (plan_id in ('clint_pro_monthly')),
+  payment_method text not null default 'Qris' check (payment_method in ('Qris')),
+  nominal integer not null default 50000 check (nominal = 50000),
+  admin_fee integer not null default 1500 check (admin_fee = 1500),
+  total_amount integer not null default 51500 check (total_amount = 51500),
+  status text not null default 'pending' check (status in ('pending', 'success', 'expired', 'failed')),
+  provider text not null default 'buatqris' check (provider in ('buatqris')),
+  provider_tx_sha256 text check (provider_tx_sha256 is null or char_length(provider_tx_sha256) = 64),
+  provider_tx_enc text,
+  qr_url_enc text,
+  qris_image_enc text,
+  payment_url_enc text,
+  payload_sha256 text not null check (char_length(payload_sha256) = 64),
+  integrity_sha256 text not null check (char_length(integrity_sha256) = 64),
+  paid_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_billing_orders_user_created
+  on public.billing_orders (user_id, created_at desc);
+
+create unique index if not exists idx_billing_orders_provider_tx_sha256
+  on public.billing_orders (provider_tx_sha256)
+  where provider_tx_sha256 is not null;
+
+drop trigger if exists trg_billing_orders_updated_at on public.billing_orders;
+create trigger trg_billing_orders_updated_at
+  before update on public.billing_orders
+  for each row execute function public.set_updated_at();
+
+alter table public.billing_orders enable row level security;
+revoke all on public.billing_orders from anon;
+revoke insert, update, delete on public.billing_orders from authenticated;
+
+drop policy if exists "billing_orders_select_own" on public.billing_orders;
+create policy "billing_orders_select_own"
+  on public.billing_orders
+  for select
+  to authenticated
+  using (user_id = (auth.jwt() ->> 'sub'));
+
+-- -----------------------------------------------------------------------------
+-- 11. User Subscriptions (Server-Enforced Plan & 3M Context Window)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_subscriptions (
+  user_id text primary key check (char_length(user_id) between 1 and 128),
+  user_uid_sha256 text not null check (char_length(user_uid_sha256) = 64),
+  plan_id text not null default 'clint_pro_monthly' check (plan_id in ('clint_pro_monthly')),
+  status text not null default 'active' check (status in ('active', 'expired')),
+  last_order_id text not null references public.billing_orders(order_id) on delete restrict,
+  max_context_tokens integer not null default 3000000 check (max_context_tokens in (1000000, 3000000)),
+  activated_at timestamptz not null,
+  expires_at timestamptz not null,
+  integrity_sha256 text not null check (char_length(integrity_sha256) = 64),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_user_subscriptions_expires
+  on public.user_subscriptions (status, expires_at);
+
+drop trigger if exists trg_user_subscriptions_updated_at on public.user_subscriptions;
+create trigger trg_user_subscriptions_updated_at
+  before update on public.user_subscriptions
+  for each row execute function public.set_updated_at();
+
+alter table public.user_subscriptions enable row level security;
+revoke all on public.user_subscriptions from anon;
+revoke insert, update, delete on public.user_subscriptions from authenticated;
+
+drop policy if exists "user_subscriptions_select_own" on public.user_subscriptions;
+create policy "user_subscriptions_select_own"
+  on public.user_subscriptions
+  for select
+  to authenticated
+  using (user_id = (auth.jwt() ->> 'sub'));
+

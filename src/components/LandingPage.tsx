@@ -11,6 +11,7 @@ import {
   Globe,
   Menu,
   Moon,
+  QrCode,
   ShieldCheck,
   Sun,
   Terminal,
@@ -35,6 +36,9 @@ export interface LandingPageProps {
   onToggleTheme?: () => void;
   onOpenAuth?: () => void;
   authUserEmail?: string | null;
+  geminiLocked?: boolean;
+  subscriptionExpiresAt?: number | null;
+  onSubscribe?: () => void;
   onNavigate?: (path: string) => void;
   onEnterWorkspace: (options?: {
     mode?: WorkspaceMode;
@@ -115,6 +119,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onToggleTheme,
   onOpenAuth,
   authUserEmail,
+  geminiLocked = true,
+  subscriptionExpiresAt = null,
+  onSubscribe,
   onNavigate,
   onEnterWorkspace,
 }) => {
@@ -250,6 +257,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               >
                 Standar Kerja
               </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection("landing-plan")}
+                className={`cursor-pointer whitespace-nowrap text-[14px] font-normal transition-colors hover:text-[#D97757] focus-visible:outline-2 focus-visible:outline-[#D97757] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                }`}
+              >
+                Plan
+              </button>
             </nav>
           </div>
 
@@ -335,6 +351,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 }`}
               >
                 Standar Kerja
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection("landing-plan")}
+                className={`min-h-[42px] rounded-md px-3 text-left text-[14px] ${
+                  isDark ? "text-[#B6B4AC] hover:text-[#ECEAE4]" : "text-[#5E5B54] hover:text-[#1F1E1C]"
+                }`}
+              >
+                Plan
               </button>
               {onOpenAuth && (
                 <button
@@ -440,6 +465,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onChangeAppType={onChangeAppType}
                 selectedModel={selectedModel}
                 onSelectModel={onSelectModel}
+                geminiLocked={geminiLocked}
+                onRequireUpgrade={onSubscribe}
                 onSubmit={handleSubmitHeroPrompt}
                 isDark={isDark}
               />
@@ -827,6 +854,141 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
             </div>
           </motion.div>
+        </section>
+
+        {/* Single Upgrade Plan Section */}
+        <section
+          id="landing-plan"
+          className={`border-t py-16 sm:py-24 overflow-hidden ${
+            isDark ? "border-[#2D2C29] bg-[#151515]" : "border-[#E4E1D8] bg-[#FAF9F5]"
+          }`}
+        >
+          <div className="mx-auto max-w-6xl px-4 sm:px-6">
+            <motion.div
+              initial={reduceMotion ? false : { opacity: 0, y: 14 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.15 }}
+              transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+              className="mx-auto max-w-2xl text-center"
+            >
+              <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-[#C25A38] dark:text-[#D97757]">
+                03 / UPGRADE PAKET
+              </p>
+              <h2
+                className={`font-[var(--font-display)] text-[clamp(1.85rem,3.4vw,2.85rem)] font-light leading-[1.1] tracking-[-0.02em] ${
+                  isDark ? "text-[#ECEAE4]" : "text-[#1F1E1C]"
+                }`}
+              >
+                <span>Satu paket untuk kekuatan penuh.</span>
+              </h2>
+              <p
+                className={`mx-auto mt-3 max-w-lg text-[14.5px] leading-[1.6] ${
+                  isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
+                }`}
+              >
+                Buka model Gemini dan perluas kapasitas konteks hingga 3M token dengan pembayaran QRIS instan.
+              </p>
+            </motion.div>
+
+            <motion.div
+              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.1 }}
+              transition={{ duration: 0.4, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+              className="mx-auto mt-10 max-w-lg"
+            >
+              <div
+                className={`rounded-2xl border p-6 sm:p-8 shadow-lg ${
+                  isDark
+                    ? "border-[#3E3E3A] bg-[#242320] text-[#ECEAE4]"
+                    : "border-[#E4E1D8] bg-[#FFFFFF] text-[#1F1E1C]"
+                }`}
+              >
+                <div
+                  className={`flex items-start justify-between gap-4 border-b pb-5 ${
+                    isDark ? "border-[#34332F]" : "border-[#EAE7DF]"
+                  }`}
+                >
+                  <div>
+                    <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#C25A38] dark:text-[#D97757]">
+                      {geminiLocked ? "Tersedia Sekarang" : "Paket Aktif"}
+                    </p>
+                    <h3 className="mt-0.5 font-[var(--font-display)] text-[26px] font-normal leading-tight tracking-[-0.02em]">
+                      Plan
+                    </h3>
+                  </div>
+
+                  <div className="text-right">
+                    <div className="font-mono text-[26px] font-semibold tabular-nums leading-none">
+                      50.000
+                    </div>
+                    <div
+                      className={`mt-1 font-mono text-[12px] ${
+                        isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                      }`}
+                    >
+                      IDR / Bulan
+                    </div>
+                  </div>
+                </div>
+
+                <ul className="mt-6 space-y-3 text-[14px]">
+                  {[
+                    "Unlock Gemini",
+                    "Context 3M",
+                    "Penalaran arsitektur kode, riset mendalam & pratinjau penuh",
+                  ].map((item) => (
+                    <li key={item} className="flex items-start gap-2.5">
+                      <CheckCircle2
+                        className="mt-0.5 size-4 shrink-0 text-[#C25A38] dark:text-[#D97757]"
+                        strokeWidth={1.85}
+                        aria-hidden="true"
+                      />
+                      <span className={isDark ? "text-[#E2E0D8]" : "text-[#2A2824]"}>
+                        {item}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+
+                {!geminiLocked && subscriptionExpiresAt && (
+                  <div
+                    className={`mt-5 rounded-xl border px-3.5 py-2.5 text-[12.5px] font-mono ${
+                      isDark
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border-emerald-600/25 bg-emerald-50 text-emerald-800"
+                    }`}
+                  >
+                    Aktif hingga{" "}
+                    {new Date(subscriptionExpiresAt).toLocaleDateString("id-ID", {
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    })}
+                  </div>
+                )}
+
+                <div className="mt-7 space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => onSubscribe?.()}
+                    className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-full bg-[#C25A38] px-6 py-3 text-[15px] font-medium text-white shadow-[0_8px_24px_rgba(194,90,56,0.26)] transition-all hover:bg-[#AE4D2D] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D97757]"
+                  >
+                    <QrCode className="size-4" aria-hidden="true" />
+                    <span>Langganan</span>
+                  </button>
+
+                  <p
+                    className={`text-center text-[12px] ${
+                      isDark ? "text-[#9E9C95]" : "text-[#6E6B63]"
+                    }`}
+                  >
+                    Pembayaran instan melalui Qris
+                  </p>
+                </div>
+              </div>
+            </motion.div>
+          </div>
         </section>
       </main>
 

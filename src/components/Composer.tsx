@@ -2,7 +2,7 @@ import React, { useRef, useState, useEffect, useCallback, useMemo } from "react"
 import { createPortal } from "react-dom";
 import { apiFetch } from "../lib/firebaseAuth";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { ArrowRight, Check, ChevronDown, ChevronUp, Plug } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Plug } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faArrowUp,
@@ -27,10 +27,7 @@ import {
 import { PluginBrandIcon } from "./PluginIcons";
 import {
   AnimatedText,
-  GEMINI_VARIANT_OPTIONS,
-  getAgentByModelId,
-  getSelectedModelDisplayLabel,
-  PROMPT_AGENTS,
+  HorizontalModelSwitcher,
   PromptAppType,
 } from "./PromptAgentTextarea";
 import { ContextLimitMenu } from "./ContextLimitMenu";
@@ -60,12 +57,15 @@ interface ComposerProps {
   models?: ModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
+  geminiLocked?: boolean;
+  onRequireUpgrade?: () => void;
   onSend: (overrideText?: string) => void;
   onStop: () => void;
   isGenerating: boolean;
   placeholder?: string;
   autoFocus?: boolean;
   contextUsage?: ContextUsageState;
+  maxContextTokens?: number;
   isContextLimited?: boolean;
   onContextResetCheck?: () => void;
 }
@@ -200,12 +200,15 @@ export const Composer: React.FC<ComposerProps> = ({
   onToggleDeepResearch,
   selectedModel,
   onSelectModel,
+  geminiLocked = true,
+  onRequireUpgrade,
   onSend,
   onStop,
   isGenerating,
   placeholder,
   autoFocus = false,
   contextUsage,
+  maxContextTokens = MAX_CONTEXT_TOKENS,
   isContextLimited = false,
   onContextResetCheck,
 }) => {
@@ -214,7 +217,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [mentionMatch, setMentionMatch] = useState<{
     start: number;
     end: number;
@@ -309,14 +311,12 @@ export const Composer: React.FC<ComposerProps> = ({
         !menuContainerRef.current.contains(e.target as Node)
       ) {
         setMenuOpen(false);
-        setAgentMenuOpen(false);
         setMentionMatch(null);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMenuOpen(false);
-        setAgentMenuOpen(false);
         setMentionMatch(null);
       }
     };
@@ -1053,11 +1053,6 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const activeAgent = useMemo(
-    () => getAgentByModelId(selectedModel),
-    [selectedModel]
-  );
-
   const cycleComposerAppType = () => {
     if (isGenerating) return;
     const order: PromptAppType[] = ["Web App", "Mobile App"];
@@ -1218,105 +1213,9 @@ export const Composer: React.FC<ComposerProps> = ({
       ? "Memproses suara..."
       : resolvedPlaceholder;
 
-  const normalizedSelectedModel = (selectedModel || "gemini").trim().toLowerCase();
-
   return (
     <div ref={menuContainerRef} className="relative w-full min-w-0 max-w-full">
       <LayoutGroup>
-        <AnimatePresence>
-          {agentMenuOpen && (
-            <motion.div
-              initial={{ opacity: 0, y: 8, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.98 }}
-              transition={{ duration: 0.16, ease: "easeOut" }}
-              role="listbox"
-              aria-label="Pilih model AI"
-              className="absolute bottom-full left-0 mb-2.5 z-40 w-[min(320px,calc(100vw-2rem))] origin-bottom-left rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-surface)]/98 p-1.5 backdrop-blur-xl shadow-xl"
-            >
-              <div className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--claude-text-muted)]">
-                Pilih Model AI
-              </div>
-
-              <div className="space-y-0.5">
-                {PROMPT_AGENTS.map((agent) => {
-                  const isSelected = activeAgent.id === agent.id;
-                  return (
-                    <div key={agent.id}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        onClick={() => {
-                          onSelectModel(agent.modelId);
-                          setAgentMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? "bg-[var(--claude-hover)] text-[var(--claude-text)]"
-                            : "text-[var(--claude-text-muted)] hover:bg-[var(--claude-hover)]/70 hover:text-[var(--claude-text)]"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {agent.icon}
-                          <div className="min-w-0">
-                            <div className="text-[13px] font-medium leading-tight text-[var(--claude-text)]">
-                              {agent.name}
-                            </div>
-                            <div className="text-[11px] text-[var(--claude-text-muted)] truncate">
-                              {agent.description}
-                            </div>
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <Check className="size-3.5 shrink-0 text-[var(--claude-accent)]" />
-                        )}
-                      </button>
-
-                      {agent.id === "gemini" && (
-                        <div className="mt-0.5 mb-1 ml-3 pl-2.5 border-l border-[var(--claude-border)] space-y-0.5">
-                          {GEMINI_VARIANT_OPTIONS.map((variant) => {
-                            const isVariantActive =
-                              normalizedSelectedModel === variant.id;
-                            return (
-                              <button
-                                key={variant.id}
-                                type="button"
-                                role="option"
-                                aria-selected={isVariantActive}
-                                onClick={() => {
-                                  onSelectModel(variant.id);
-                                  setAgentMenuOpen(false);
-                                }}
-                                className={`w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                                  isVariantActive
-                                    ? "bg-[var(--claude-accent)]/12 text-[var(--claude-accent)]"
-                                    : "text-[var(--claude-text-muted)] hover:bg-[var(--claude-hover)]/60 hover:text-[var(--claude-text)]"
-                                }`}
-                              >
-                                <div className="min-w-0">
-                                  <div className="text-[12px] font-medium leading-tight truncate">
-                                    {variant.label}
-                                  </div>
-                                  <div className="text-[10.5px] opacity-80 truncate">
-                                    {variant.description}
-                                  </div>
-                                </div>
-                                {isVariantActive && (
-                                  <Check className="size-3 shrink-0" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
 
         <AnimatePresence>
           {mentionMatch && (
@@ -1469,52 +1368,48 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
-          {/* Top Row: Floating Agent Switcher Icon + Auto-resizing Textarea */}
-          <div className="flex items-start gap-3 min-w-0">
-            <motion.button
-              type="button"
-              layoutId={`composer-agent-${activeAgent.id}`}
-              onClick={() => {
-                setMenuOpen(false);
-                setAgentMenuOpen((prev) => !prev);
-              }}
-              aria-expanded={agentMenuOpen}
-              aria-label={`Model AI aktif: ${getSelectedModelDisplayLabel(selectedModel)}. Klik untuk mengganti`}
-              title={`Model AI: ${getSelectedModelDisplayLabel(selectedModel)}`}
-              className="mt-0.5 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--claude-border)] bg-[var(--claude-bg)] transition-colors hover:border-[var(--claude-accent)] focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
-            >
-              {activeAgent.icon}
-            </motion.button>
+          {/* Horizontal Model Switcher Row (Side-by-side: Qwen | Gemini | Meta) */}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <HorizontalModelSwitcher
+              selectedModel={selectedModel}
+              onSelectModel={onSelectModel}
+              geminiLocked={geminiLocked}
+              onRequireUpgrade={onRequireUpgrade}
+              variant="workspace"
+              disabled={isGenerating}
+              layoutNamespace="workspace-horizontal-model"
+            />
+          </div>
 
-            <div className="flex-1 min-w-0 pt-1">
-              <textarea
-                ref={textareaRef}
-                rows={showModeTabs ? 2 : 1}
-                value={value}
-                onChange={(e) => {
-                  if (voiceError) setVoiceError(null);
-                  const nextVal = e.target.value;
-                  onChange(nextVal);
-                  syncAtMentionFromInput(nextVal, e.target.selectionStart);
-                }}
-                onClick={(e) => {
-                  syncAtMentionFromInput(
-                    e.currentTarget.value,
-                    e.currentTarget.selectionStart
-                  );
-                }}
-                onKeyDown={handleKeyDown}
-                onPaste={handlePaste}
-                placeholder={activePlaceholder}
-                autoFocus={autoFocus}
-                aria-label="Kolom pesan"
-                className="block w-full min-w-0 max-w-full min-h-[28px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[17px] leading-[1.55] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
-              />
-            </div>
+          {/* Textarea Row */}
+          <div className="flex-1 min-w-0">
+            <textarea
+              ref={textareaRef}
+              rows={showModeTabs ? 2 : 1}
+              value={value}
+              onChange={(e) => {
+                if (voiceError) setVoiceError(null);
+                const nextVal = e.target.value;
+                onChange(nextVal);
+                syncAtMentionFromInput(nextVal, e.target.selectionStart);
+              }}
+              onClick={(e) => {
+                syncAtMentionFromInput(
+                  e.currentTarget.value,
+                  e.currentTarget.selectionStart
+                );
+              }}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={activePlaceholder}
+              autoFocus={autoFocus}
+              aria-label="Kolom pesan"
+              className="block w-full min-w-0 max-w-full min-h-[28px] max-h-[210px] resize-none overflow-y-hidden bg-transparent text-[16px] sm:text-[17px] leading-[1.55] text-[var(--claude-text)] placeholder:text-[var(--claude-text-muted)]/75 placeholder:font-normal focus:outline-none m-0 p-0"
+            />
           </div>
 
           {/* Bottom Toolbar */}
-          <div className="relative mt-4 flex items-center justify-between gap-2 min-w-0">
+          <div className="relative mt-3.5 flex items-center justify-between gap-2 min-w-0">
             <div className="flex flex-1 items-center gap-1.5 sm:gap-2 min-w-0">
               <input
                 ref={fileInputRef}
@@ -1534,7 +1429,6 @@ export const Composer: React.FC<ComposerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setAgentMenuOpen(false);
                     setMenuOpen((prev) => !prev);
                   }}
                   className={`size-9 flex items-center justify-center rounded-full border transition-all focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
@@ -1663,7 +1557,7 @@ export const Composer: React.FC<ComposerProps> = ({
               {contextUsage && (
                 <ContextLimitMenu
                   usage={contextUsage}
-                  maxTokens={MAX_CONTEXT_TOKENS}
+                  maxTokens={maxContextTokens}
                   onResetCheck={onContextResetCheck}
                 />
               )}

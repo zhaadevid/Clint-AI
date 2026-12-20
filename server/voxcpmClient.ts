@@ -32,6 +32,7 @@ const ALLOWED_AUDIO_MIMES = new Map<string, string>([
 
 interface StoredClone {
   id: string;
+  ownerUid?: string;
   name: string;
   remotePath: string;
   mimeType: string;
@@ -348,6 +349,7 @@ export async function uploadVoxCpmReference(params: {
   mimeType: string;
   fileName?: string;
   runAsr?: boolean;
+  ownerUid?: string;
 }): Promise<{ cloneId: string; name: string; transcript: string }> {
   pruneStores();
   const cfg = getVoxCpmConfig();
@@ -445,8 +447,10 @@ export async function uploadVoxCpmReference(params: {
     }
 
     const cloneId = crypto.randomUUID();
+    const cleanOwnerUid = (params.ownerUid || "").trim() || undefined;
     cloneStore.set(cloneId, {
       id: cloneId,
+      ownerUid: cleanOwnerUid,
       name: safeLabel,
       remotePath,
       mimeType: cleanMime,
@@ -460,14 +464,26 @@ export async function uploadVoxCpmReference(params: {
   }
 }
 
-export function getStoredClone(cloneId: string): StoredClone | null {
+export function getStoredClone(cloneId: string, ownerUid?: string): StoredClone | null {
   pruneStores();
   if (!UUID_RE.test(cloneId)) return null;
-  return cloneStore.get(cloneId) || null;
+  const entry = cloneStore.get(cloneId) || null;
+  if (!entry) return null;
+  const cleanUid = (ownerUid || "").trim();
+  if (entry.ownerUid && entry.ownerUid !== cleanUid) {
+    return null;
+  }
+  return entry;
 }
 
-export function deleteStoredClone(cloneId: string): boolean {
+export function deleteStoredClone(cloneId: string, ownerUid?: string): boolean {
   if (!UUID_RE.test(cloneId)) return false;
+  const entry = cloneStore.get(cloneId);
+  if (!entry) return false;
+  const cleanUid = (ownerUid || "").trim();
+  if (entry.ownerUid && entry.ownerUid !== cleanUid) {
+    return false;
+  }
   return cloneStore.delete(cloneId);
 }
 
@@ -516,6 +532,7 @@ export async function synthesizeWithVoxCpm(params: {
   controlInstruction: string;
   anchorControlInstruction?: string;
   cloneId?: string;
+  ownerUid?: string;
   promptText?: string;
   usePromptText?: boolean;
   cfgValue?: number;
@@ -547,7 +564,7 @@ export async function synthesizeWithVoxCpm(params: {
   let lockedAnchorKey = "";
 
   if (params.cloneId) {
-    const stored = getStoredClone(params.cloneId);
+    const stored = getStoredClone(params.cloneId, params.ownerUid);
     if (!stored) {
       throw new Error("CLONE_EXPIRED");
     }

@@ -37,7 +37,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   userName: "Pengguna",
   defaultThinkingLevel: "minimal",
   defaultStyle: "normal",
-  selectedModel: "gemini",
+  selectedModel: "qwen",
   memoryEnabled: true,
   memoryGroupId: "",
   callVoiceId: "gadis",
@@ -50,14 +50,35 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   callDenoise: false,
 };
 
+export function isGeminiModelId(modelId: unknown): boolean {
+  const lower = typeof modelId === "string" ? modelId.trim().toLowerCase() : "";
+  return (
+    lower === "gemini" ||
+    lower.includes("gemini") ||
+    lower.includes("helium") ||
+    lower.includes("hydrogen")
+  );
+}
+
 function normalizeSelectedModel(rawModel: unknown): string {
   const raw = typeof rawModel === "string" ? rawModel.trim() : "";
   const lower = raw.toLowerCase();
-  if (lower === "gemini-4-hydrogen" || lower === "gemini-3.5-flash-lite" || lower === "gemini") {
-    return lower;
+  if (
+    lower === "gemini-helium" ||
+    lower === "gemini-hydrogen" ||
+    lower === "gemini-4-hydrogen" ||
+    lower === "gemini-3.6-flash" ||
+    lower === "gemini-3.5-flash" ||
+    lower === "gemini-3.5-flash-lite" ||
+    lower === "gemini"
+  ) {
+    return lower === "gemini-4-hydrogen" ? "gemini-hydrogen" : lower;
   }
-  if (lower.includes("hydrogen")) return "gemini-4-hydrogen";
-  if (lower.includes("flash-lite") || lower.includes("flash")) return "gemini-3.5-flash-lite";
+  if (lower.includes("helium")) return "gemini-helium";
+  if (lower.includes("hydrogen")) return "gemini-hydrogen";
+  if (lower.includes("3.6")) return "gemini-3.6-flash";
+  if (lower.includes("flash-lite")) return "gemini-3.5-flash-lite";
+  if (lower.includes("flash")) return "gemini-3.5-flash";
   if (lower.includes("gemini")) return "gemini";
   if (lower.includes("meta") || lower.includes("muse") || lower.includes("llama")) {
     return "meta";
@@ -65,7 +86,7 @@ function normalizeSelectedModel(rawModel: unknown): string {
   if (lower.includes("qwen")) {
     return "qwen";
   }
-  return "gemini";
+  return "qwen";
 }
 
 export function loadConversations(accountUid?: string | null): Conversation[] {

@@ -12,6 +12,7 @@ export interface ModelCatalogItem {
   featured: boolean;
   requiresKey: boolean;
   available: boolean;
+  locked?: boolean;
   description: string;
 }
 
@@ -23,26 +24,57 @@ export interface CandidateRoute {
 
 export const BUILTIN_MODEL_ID = "gemini-3.5-flash-lite";
 export const DEEP_REASONING_MODEL_ID = "gemini-4-hydrogen";
+export const GEMINI_HELIUM_MODEL_ID = "gemini-helium";
+export const GEMINI_HYDROGEN_MODEL_ID = "gemini-hydrogen";
+export const GEMINI_36_FLASH_MODEL_ID = "gemini-3.6-flash";
+export const GEMINI_35_FLASH_MODEL_ID = "gemini-3.5-flash";
 
 export const BUILTIN_MODELS: Array<{
   id: string;
   label: string;
+  upstreamModelId: string;
   description: string;
 }> = [
   {
+    id: GEMINI_HELIUM_MODEL_ID,
+    label: "Gemini Helium",
+    upstreamModelId: "gemini-4-helium",
+    description: "Model flagship Gemini Helium untuk arsitektur & penalaran tingkat lanjut",
+  },
+  {
+    id: GEMINI_HYDROGEN_MODEL_ID,
+    label: "Gemini Hydrogen",
+    upstreamModelId: DEEP_REASONING_MODEL_ID,
+    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
+  },
+  {
     id: DEEP_REASONING_MODEL_ID,
     label: "Gemini 4 Hydrogen",
+    upstreamModelId: DEEP_REASONING_MODEL_ID,
     description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
+  },
+  {
+    id: GEMINI_36_FLASH_MODEL_ID,
+    label: "Gemini 3.6 Flash",
+    upstreamModelId: "gemini-3.6-flash",
+    description: "Kecepatan generasi terbaru dengan multimodal dan akurasi tinggi",
+  },
+  {
+    id: GEMINI_35_FLASH_MODEL_ID,
+    label: "Gemini 3.5 Flash",
+    upstreamModelId: "gemini-3.5-flash",
+    description: "Respons cepat, seimbang, dan multimodal penuh",
   },
   {
     id: BUILTIN_MODEL_ID,
     label: "Gemini 3.5 Flash Lite",
+    upstreamModelId: BUILTIN_MODEL_ID,
     description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
   },
 ];
 
 export function isBuiltinGeminiModel(modelId: string): boolean {
-  return BUILTIN_MODELS.some((m) => m.id === modelId);
+  return BUILTIN_MODELS.some((m) => m.id === modelId || m.upstreamModelId === modelId);
 }
 
 export const FEATURED_CLINT_MODELS: Array<{
@@ -206,7 +238,7 @@ export function isRateLimitOrTransientError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || "");
   return (
     /\b(429|500|502|503|504)\b/.test(msg) ||
-    /rate[\s_-]*limit|too many requests|quota|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded|UPSTREAM_IDLE_TIMEOUT|UPSTREAM_MAX_TIMEOUT|ECONNRESET|ETIMEDOUT|fetch failed|network|XKIRO_NO_TOOL_CALLS|XKIRO_TOOL_VALIDATION_FALLBACK/i.test(
+    /rate[\s_-]*(?:limit|exceeded)|too many requests|quota|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded|UPSTREAM_IDLE_TIMEOUT|UPSTREAM_MAX_TIMEOUT|ECONNRESET|ETIMEDOUT|fetch failed|network|XKIRO_NO_TOOL_CALLS|XKIRO_TOOL_VALIDATION_FALLBACK/i.test(
       msg
     )
   );
@@ -214,7 +246,12 @@ export function isRateLimitOrTransientError(err: unknown): boolean {
 
 export function resolveUnifiedProvider(modelId?: string): UnifiedProviderId {
   const lower = (modelId || "").trim().toLowerCase();
-  if (lower === "gemini" || lower.includes("gemini") || lower.includes("hydrogen")) {
+  if (
+    lower === "gemini" ||
+    lower.includes("gemini") ||
+    lower.includes("hydrogen") ||
+    lower.includes("helium")
+  ) {
     return "gemini";
   }
   if (lower === "meta" || lower.includes("meta") || lower.includes("muse") || lower.includes("llama")) {
@@ -248,9 +285,11 @@ export function getOrderedCandidatePlan(
   requestedModel: string | undefined,
   mode: "chat" | "task",
   hasGeminiKey: boolean,
-  hasXkiroKey: boolean
+  hasXkiroKey: boolean,
+  allowGemini = true
 ): CandidateRoute[] {
   const provider = resolveUnifiedProvider(requestedModel);
+  const effectiveHasGemini = allowGemini && hasGeminiKey;
 
   const qwenBase =
     mode === "task"
@@ -292,32 +331,45 @@ export function getOrderedCandidatePlan(
       })
     );
 
-  const geminiPool: CandidateRoute[] =
-    mode === "task"
+  const explicitLower = (requestedModel || "").trim().toLowerCase();
+  const buildGeminiIds = (): string[] => {
+    if (explicitLower === GEMINI_HELIUM_MODEL_ID || explicitLower === "gemini-4-helium") {
+      return ["gemini-4-helium", "gemini-helium", DEEP_REASONING_MODEL_ID, BUILTIN_MODEL_ID];
+    }
+    if (explicitLower === GEMINI_HYDROGEN_MODEL_ID || explicitLower === DEEP_REASONING_MODEL_ID) {
+      return [DEEP_REASONING_MODEL_ID, "gemini-4-helium", BUILTIN_MODEL_ID];
+    }
+    if (explicitLower === GEMINI_36_FLASH_MODEL_ID) {
+      return ["gemini-3.6-flash", "gemini-3.5-flash", BUILTIN_MODEL_ID, DEEP_REASONING_MODEL_ID];
+    }
+    if (explicitLower === GEMINI_35_FLASH_MODEL_ID) {
+      return ["gemini-3.5-flash", BUILTIN_MODEL_ID, "gemini-3.6-flash", DEEP_REASONING_MODEL_ID];
+    }
+    if (explicitLower === BUILTIN_MODEL_ID) {
+      return [BUILTIN_MODEL_ID, "gemini-3.5-flash", DEEP_REASONING_MODEL_ID];
+    }
+    return mode === "task"
       ? [
-          {
-            backend: "gemini",
-            modelId: DEEP_REASONING_MODEL_ID,
-            providerGroup: "gemini",
-          },
-          {
-            backend: "gemini",
-            modelId: BUILTIN_MODEL_ID,
-            providerGroup: "gemini",
-          },
+          DEEP_REASONING_MODEL_ID,
+          "gemini-4-helium",
+          "gemini-3.6-flash",
+          BUILTIN_MODEL_ID,
         ]
       : [
-          {
-            backend: "gemini",
-            modelId: BUILTIN_MODEL_ID,
-            providerGroup: "gemini",
-          },
-          {
-            backend: "gemini",
-            modelId: DEEP_REASONING_MODEL_ID,
-            providerGroup: "gemini",
-          },
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          BUILTIN_MODEL_ID,
+          DEEP_REASONING_MODEL_ID,
         ];
+  };
+
+  const geminiPool: CandidateRoute[] = uniqueStrings(buildGeminiIds()).map(
+    (id): CandidateRoute => ({
+      backend: "gemini",
+      modelId: id,
+      providerGroup: "gemini",
+    })
+  );
 
   // Respect explicit legacy sub-model ID if someone sends one, putting it first in its group
   const explicit = (requestedModel || "").trim();
@@ -330,8 +382,8 @@ export function getOrderedCandidatePlan(
   const orderedGroups: CandidateRoute[] = [];
 
   if (provider === "gemini") {
-    if (hasGeminiKey) orderedGroups.push(...prioritizeHealthy(boostExplicit(geminiPool)));
-    if (hasXkiroKey) {
+    if (effectiveHasGemini) orderedGroups.push(...prioritizeHealthy(geminiPool));
+    if (allowGemini && hasXkiroKey) {
       orderedGroups.push(...prioritizeHealthy(qwenPool));
       orderedGroups.push(...prioritizeHealthy(metaPool));
     }
@@ -340,25 +392,26 @@ export function getOrderedCandidatePlan(
       orderedGroups.push(...prioritizeHealthy(boostExplicit(metaPool)));
       orderedGroups.push(...prioritizeHealthy(qwenPool));
     }
-    if (hasGeminiKey) orderedGroups.push(...prioritizeHealthy(geminiPool));
+    if (effectiveHasGemini) orderedGroups.push(...prioritizeHealthy(geminiPool));
   } else {
     if (hasXkiroKey) {
       orderedGroups.push(...prioritizeHealthy(boostExplicit(qwenPool)));
       orderedGroups.push(...prioritizeHealthy(metaPool));
     }
-    if (hasGeminiKey) orderedGroups.push(...prioritizeHealthy(geminiPool));
+    if (effectiveHasGemini) orderedGroups.push(...prioritizeHealthy(geminiPool));
   }
 
   return orderedGroups;
 }
 
-export function buildMergedModelCatalog(): {
+export function buildMergedModelCatalog(isPremium = false): {
   defaultModelId: string;
   models: ModelCatalogItem[];
 } {
   const hasXkiroKey = Boolean(getXkiroApiKey());
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
   const anyAvailable = hasXkiroKey || hasGeminiKey;
+  const geminiAvailable = isPremium && hasGeminiKey;
 
   const models: ModelCatalogItem[] = [
     {
@@ -373,6 +426,7 @@ export function buildMergedModelCatalog(): {
       featured: true,
       requiresKey: false,
       available: anyAvailable,
+      locked: false,
       description: "Model Qwen serbaguna dengan dukungan alat dan penalaran",
     },
     {
@@ -386,36 +440,9 @@ export function buildMergedModelCatalog(): {
       webSearch: true,
       featured: true,
       requiresKey: false,
-      available: anyAvailable,
-      description: "Model Gemini otomatis untuk riset, kode, dan tugas multimodal",
-    },
-    {
-      id: DEEP_REASONING_MODEL_ID,
-      label: "Gemini 4 Hydrogen",
-      provider: "built-in",
-      ownedBy: "google",
-      vision: true,
-      tools: true,
-      reasoning: true,
-      webSearch: true,
-      featured: true,
-      requiresKey: false,
-      available: anyAvailable,
-      description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen",
-    },
-    {
-      id: BUILTIN_MODEL_ID,
-      label: "Gemini 3.5 Flash Lite",
-      provider: "built-in",
-      ownedBy: "google",
-      vision: true,
-      tools: true,
-      reasoning: true,
-      webSearch: true,
-      featured: true,
-      requiresKey: false,
-      available: anyAvailable,
-      description: "Respons cepat, hemat, dan multimodal penuh",
+      available: geminiAvailable,
+      locked: !isPremium,
+      description: "Model Gemini untuk riset, pemrograman, dan tugas multimodal",
     },
     {
       id: "meta",
@@ -429,12 +456,13 @@ export function buildMergedModelCatalog(): {
       featured: true,
       requiresKey: false,
       available: anyAvailable,
+      locked: false,
       description: "Model Meta untuk analisis dan pembuatan kode terarah",
     },
   ];
 
   return {
-    defaultModelId: hasGeminiKey ? "gemini" : "qwen",
+    defaultModelId: isPremium && hasGeminiKey ? "gemini" : "qwen",
     models,
   };
 }

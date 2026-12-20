@@ -20,7 +20,36 @@ export interface ModelOption {
   featured: boolean;
   requiresKey: boolean;
   available: boolean;
+  locked?: boolean;
   description: string;
+}
+
+export interface SubscriptionStatus {
+  isPremium: boolean;
+  planId: string | null;
+  activatedAt: number | null;
+  expiresAt: number | null;
+  remainingMs: number;
+  maxContextTokens: number;
+  geminiLocked: boolean;
+  paymentGatewayConfigured: boolean;
+}
+
+export type BillingOrderStatus = "pending" | "success" | "expired" | "failed";
+
+export interface BillingOrder {
+  orderId: string;
+  paymentMethod: "Qris";
+  nominal: number;
+  adminFee: number;
+  totalAmount: number;
+  status: BillingOrderStatus;
+  providerTransactionId?: string;
+  qrUrl?: string;
+  qrisImage?: string;
+  paymentUrl?: string;
+  createdAt: number;
+  paidAt?: number;
 }
 
 export interface AttachmentItem {

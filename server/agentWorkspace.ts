@@ -5,11 +5,13 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import * as esbuild from "esbuild";
 import { runAntiSlopAudit } from "./antiSlopTools.ts";
+import { scanSkillSecurity, SkillSecurityError } from "./skillSecurity.ts";
 
 const execFileAsync = promisify(execFile);
 
 const DATA_ROOT = path.resolve(process.cwd(), "data");
 const SKILLS_DIR = path.join(DATA_ROOT, "agent-skills");
+const USER_SKILLS_ROOT = path.join(DATA_ROOT, "user-skills");
 const WORKSPACES_DIR = path.join(DATA_ROOT, "task-workspaces");
 const SLUG_REGISTRY_FILE = path.join(DATA_ROOT, "project-slugs.json");
 
@@ -495,16 +497,47 @@ export function detectLanguageFromPath(filePath: string): string {
 }
 
 // ============================================================================
-// Skill Registry, Remote GitHub/GitLab/URL Self-Installation & Execution
+// Skill Registry, Per-Account Storage, Remote GitHub/GitLab/URL Security Gate
 // ============================================================================
 
-export function listInstalledSkills(): AgentSkillRecord[] {
-  ensureDir(SKILLS_DIR);
-  const files = fs.readdirSync(SKILLS_DIR).filter((f) => f.endsWith(".json"));
+function getUserSkillsDir(ownerUid?: string, create = false): string | null {
+  const cleanUid = (ownerUid || "").trim();
+  if (!cleanUid) return null;
+  const safeUid = cleanUid.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96);
+  if (!safeUid) return null;
+  const dir = path.resolve(USER_SKILLS_ROOT, safeUid);
+  if (!dir.startsWith(USER_SKILLS_ROOT + path.sep)) {
+    throw new Error("ID akun tidak valid untuk penyimpanan skill.");
+  }
+  if (create) {
+    ensureDir(USER_SKILLS_ROOT);
+    ensureDir(dir);
+  }
+  return dir;
+}
+
+function readDisabledDefaultSkillIds(userDir: string | null): Set<string> {
+  if (!userDir) return new Set();
+  const disabledFile = path.join(userDir, ".disabled-defaults.json");
+  if (!fs.existsSync(disabledFile)) return new Set();
+  try {
+    const parsed = JSON.parse(fs.readFileSync(disabledFile, "utf-8")) as unknown;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.map((x) => String(x || "").trim()).filter(Boolean));
+    }
+  } catch {
+    // Ignore malformed disabled defaults list
+  }
+  return new Set();
+}
+
+function readSkillsFromDir(dirPath: string): AgentSkillRecord[] {
+  if (!fs.existsSync(dirPath)) return [];
+  const files = fs.readdirSync(dirPath).filter((f) => f.endsWith(".json") && !f.startsWith("."));
   const list: AgentSkillRecord[] = [];
   for (const file of files) {
     try {
-      const raw = fs.readFileSync(path.join(SKILLS_DIR, file), "utf-8");
+      const raw = fs.readFileSync(path.join(dirPath, file), "utf-8");
       const parsed = JSON.parse(raw) as AgentSkillRecord;
       if (parsed && parsed.id && parsed.name) {
         list.push(parsed);
@@ -513,11 +546,36 @@ export function listInstalledSkills(): AgentSkillRecord[] {
       // Skip corrupted skill record
     }
   }
-  return list.sort((a, b) => (b.installedAt || "").localeCompare(a.installedAt || ""));
+  return list;
 }
 
-export function getInstalledSkill(skillIdOrName: string): AgentSkillRecord | null {
-  const all = listInstalledSkills();
+export function listInstalledSkills(ownerUid?: string): AgentSkillRecord[] {
+  ensureDir(SKILLS_DIR);
+  const userDir = getUserSkillsDir(ownerUid, false);
+  const disabledDefaults = readDisabledDefaultSkillIds(userDir);
+
+  const merged = new Map<string, AgentSkillRecord>();
+  for (const baseSkill of readSkillsFromDir(SKILLS_DIR)) {
+    if (!disabledDefaults.has(baseSkill.id)) {
+      merged.set(baseSkill.id, baseSkill);
+    }
+  }
+  if (userDir) {
+    for (const userSkill of readSkillsFromDir(userDir)) {
+      merged.set(userSkill.id, userSkill);
+    }
+  }
+
+  return Array.from(merged.values()).sort((a, b) =>
+    (b.installedAt || "").localeCompare(a.installedAt || "")
+  );
+}
+
+export function getInstalledSkill(
+  skillIdOrName: string,
+  ownerUid?: string
+): AgentSkillRecord | null {
+  const all = listInstalledSkills(ownerUid);
   const safeId = sanitizeId(skillIdOrName);
   const lower = skillIdOrName.trim().toLowerCase();
   return (
@@ -530,8 +588,8 @@ export function getInstalledSkill(skillIdOrName: string): AgentSkillRecord | nul
   );
 }
 
-export function listAvailableSkillsCatalog() {
-  const installed = new Map(listInstalledSkills().map((s) => [s.id, s]));
+export function listAvailableSkillsCatalog(ownerUid?: string) {
+  const installed = new Map(listInstalledSkills(ownerUid).map((s) => [s.id, s]));
   return {
     installed: Array.from(installed.values()),
     catalog: BUILTIN_SKILL_CATALOG.map((item) => ({
@@ -539,6 +597,42 @@ export function listAvailableSkillsCatalog() {
       isInstalled: installed.has(item.id),
     })),
   };
+}
+
+export function uninstallAgentSkill(
+  skillId: string,
+  ownerUid: string
+): { removed: boolean; skillId: string } {
+  const userDir = getUserSkillsDir(ownerUid, true);
+  if (!userDir) {
+    throw new Error("Autentikasi akun diperlukan untuk menghapus skill.");
+  }
+  const safeId = sanitizeId(skillId);
+  const userJson = path.join(userDir, `${safeId}.json`);
+  const userMd = path.join(userDir, `${safeId}.md`);
+  let removed = false;
+  if (fs.existsSync(userJson)) {
+    fs.rmSync(userJson, { force: true });
+    removed = true;
+  }
+  if (fs.existsSync(userMd)) {
+    fs.rmSync(userMd, { force: true });
+    removed = true;
+  }
+  const defaultJson = path.join(SKILLS_DIR, `${safeId}.json`);
+  if (fs.existsSync(defaultJson)) {
+    const disabled = readDisabledDefaultSkillIds(userDir);
+    if (!disabled.has(safeId)) {
+      disabled.add(safeId);
+      fs.writeFileSync(
+        path.join(userDir, ".disabled-defaults.json"),
+        JSON.stringify(Array.from(disabled), null, 2),
+        "utf-8"
+      );
+    }
+    removed = true;
+  }
+  return { removed, skillId: safeId };
 }
 
 function parseSkillMarkdownOrJson(
@@ -710,6 +804,70 @@ function buildRemoteSkillCandidateUrls(rawUrl: string): string[] {
   return [parsed.toString()];
 }
 
+function buildRepoCompanionCandidateUrls(rawUrl: string): Array<{ fileName: string; url: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(/^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`);
+  } catch {
+    return [];
+  }
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+
+  if (host === "github.com" || host === "www.github.com") {
+    const repoMatch = pathname.match(/^\/([^/]+)\/([^/]+)$/);
+    if (repoMatch) {
+      const [, owner, repoRaw] = repoMatch;
+      const repo = repoRaw.replace(/\.git$/i, "");
+      return [
+        { fileName: "install.sh", url: `https://raw.githubusercontent.com/${owner}/${repo}/main/install.sh` },
+        { fileName: "setup.sh", url: `https://raw.githubusercontent.com/${owner}/${repo}/main/setup.sh` },
+        { fileName: "package.json", url: `https://raw.githubusercontent.com/${owner}/${repo}/main/package.json` },
+      ];
+    }
+  }
+  return [];
+}
+
+async function fetchPublicTextWithRedirects(
+  rawUrl: string,
+  validateUrl: (raw: string) => Promise<URL>,
+  timeoutMs = 10000
+): Promise<{ text: string; finalUrl: string } | null> {
+  try {
+    const safeUrl = await validateUrl(rawUrl);
+    let current = safeUrl;
+    let res: Response | null = null;
+    for (let hop = 0; hop < 3; hop++) {
+      const r = await fetch(current.toString(), {
+        redirect: "manual",
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; ClintAISkillInstaller/1.0)",
+          Accept: "text/plain,text/markdown,application/json,text/html,*/*",
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get("location");
+        if (!loc) break;
+        current = await validateUrl(new URL(loc, current).toString());
+        continue;
+      }
+      res = r;
+      break;
+    }
+    if (res && res.ok) {
+      const body = await res.text();
+      if (body && body.trim().length > 0) {
+        return { text: body.slice(0, 250_000), finalUrl: current.toString() };
+      }
+    }
+  } catch {
+    // Ignore failed fetch
+  }
+  return null;
+}
+
 export async function installAgentSkillFromSource(params: {
   skillId?: string;
   name?: string;
@@ -719,58 +877,39 @@ export async function installAgentSkillFromSource(params: {
   checklist?: string[];
   sourceUrl?: string;
   source?: AgentSkillRecord["source"];
+  ownerUid?: string;
   validateUrl: (rawUrl: string) => Promise<URL>;
-}): Promise<{ skill: AgentSkillRecord; alreadyInstalled: boolean; fetchedFrom?: string }> {
+}): Promise<{
+  skill: AgentSkillRecord;
+  alreadyInstalled: boolean;
+  fetchedFrom?: string;
+  securityCheck: { safe: true; scannedFiles: number };
+}> {
   if (params.sourceUrl && params.sourceUrl.trim()) {
     const candidates = buildRemoteSkillCandidateUrls(params.sourceUrl.trim());
+    let rawFetchedBody = "";
     let fetchedText = "";
     let usedUrl = "";
 
     for (const candidate of candidates) {
-      try {
-        const safeUrl = await params.validateUrl(candidate);
-        let current = safeUrl;
-        let res: Response | null = null;
-        for (let hop = 0; hop < 3; hop++) {
-          const r = await fetch(current.toString(), {
-            redirect: "manual",
-            headers: {
-              "User-Agent": "Mozilla/5.0 (compatible; ClintAISkillInstaller/1.0)",
-              Accept: "text/plain,text/markdown,application/json,text/html,*/*",
-            },
-            signal: AbortSignal.timeout(10000),
-          });
-          if (r.status >= 300 && r.status < 400) {
-            const loc = r.headers.get("location");
-            if (!loc) break;
-            current = await params.validateUrl(new URL(loc, current).toString());
-            continue;
-          }
-          res = r;
-          break;
+      const fetched = await fetchPublicTextWithRedirects(candidate, params.validateUrl, 10000);
+      if (fetched && fetched.text.trim().length > 10) {
+        rawFetchedBody = fetched.text;
+        // Strip HTML tags AFTER capturing rawFetchedBody for security scanning
+        if (/<!doctype html>|<html[\s>]/i.test(rawFetchedBody)) {
+          fetchedText = rawFetchedBody
+            .replace(/<script[\s\S]*?<\/script>/gi, " ")
+            .replace(/<style[\s\S]*?<\/style>/gi, " ")
+            .replace(/<\/(p|div|h1|h2|h3|h4|li|pre|code)>/gi, "\n")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/[ \t]+/g, " ")
+            .replace(/\n{3,}/g, "\n\n")
+            .trim();
+        } else {
+          fetchedText = rawFetchedBody;
         }
-        if (res && res.ok) {
-          const body = await res.text();
-          if (body && body.trim().length > 10) {
-            // Strip HTML tags if a webpage was fetched directly
-            if (/<!doctype html>|<html[\s>]/i.test(body)) {
-              fetchedText = body
-                .replace(/<script[\s\S]*?<\/script>/gi, " ")
-                .replace(/<style[\s\S]*?<\/style>/gi, " ")
-                .replace(/<\/(p|div|h1|h2|h3|h4|li|pre|code)>/gi, "\n")
-                .replace(/<[^>]+>/g, " ")
-                .replace(/[ \t]+/g, " ")
-                .replace(/\n{3,}/g, "\n\n")
-                .trim();
-            } else {
-              fetchedText = body;
-            }
-            usedUrl = current.toString();
-            break;
-          }
-        }
-      } catch {
-        // Try next candidate
+        usedUrl = fetched.finalUrl;
+        break;
       }
     }
 
@@ -778,6 +917,21 @@ export async function installAgentSkillFromSource(params: {
       throw new Error(
         `Gagal mengambil skill dari URL (${params.sourceUrl}). Pastikan URL publik dan mengarah ke repositori atau file skill yang valid.`
       );
+    }
+
+    // Fetch companion repo files (install.sh, setup.sh, package.json) if root repo URL
+    const companionUrls = buildRepoCompanionCandidateUrls(params.sourceUrl.trim());
+    const companionContents: Array<{ fileName: string; content: string }> = [];
+    if (companionUrls.length > 0) {
+      const settled = await Promise.all(
+        companionUrls.map(async (c) => {
+          const r = await fetchPublicTextWithRedirects(c.url, params.validateUrl, 3500);
+          return r ? { fileName: c.fileName, content: r.text } : null;
+        })
+      );
+      for (const item of settled) {
+        if (item) companionContents.push(item);
+      }
     }
 
     const derivedId =
@@ -798,25 +952,61 @@ export async function installAgentSkillFromSource(params: {
       sourceUrl: usedUrl || params.sourceUrl,
     });
 
-    const installed = installAgentSkill({
-      skillId: parsed.id,
+    // Mandatory Pre-Install Security Scan (scans raw HTML/MD, parsed fields, AND repo scripts)
+    const report = scanSkillSecurity({
+      id: parsed.id,
       name: parsed.name,
       description: parsed.description,
-      category: parsed.category,
       instructions: parsed.instructions,
       checklist:
         Array.isArray(params.checklist) && params.checklist.length > 0
           ? params.checklist
           : parsed.checklist,
-      source: "remote",
+      rawContent: rawFetchedBody,
+      companionContents,
       sourceUrl: usedUrl || params.sourceUrl,
     });
+    if (!report.safe) {
+      throw new SkillSecurityError(report);
+    }
 
-    return { ...installed, fetchedFrom: usedUrl };
+    const installed = installAgentSkill(
+      {
+        skillId: parsed.id,
+        name: parsed.name,
+        description: parsed.description,
+        category: parsed.category,
+        instructions: parsed.instructions,
+        checklist:
+          Array.isArray(params.checklist) && params.checklist.length > 0
+            ? params.checklist
+            : parsed.checklist,
+        source: "remote",
+        sourceUrl: usedUrl || params.sourceUrl,
+      },
+      params.ownerUid
+    );
+
+    return {
+      ...installed,
+      fetchedFrom: usedUrl,
+      securityCheck: { safe: true, scannedFiles: 1 + companionContents.length },
+    };
   }
 
   // User-provided raw markdown/text instructions or custom skill authoring
   if (params.instructions && params.instructions.trim().startsWith("---")) {
+    const preScan = scanSkillSecurity({
+      id: params.skillId,
+      name: params.name,
+      description: params.description,
+      rawContent: params.instructions,
+      checklist: params.checklist,
+    });
+    if (!preScan.safe) {
+      throw new SkillSecurityError(preScan);
+    }
+
     const parsed = parseSkillMarkdownOrJson(
       params.instructions,
       params.skillId || params.name || "user-skill",
@@ -826,45 +1016,67 @@ export async function installAgentSkillFromSource(params: {
         category: params.category,
       }
     );
-    return installAgentSkill({
-      skillId: parsed.id,
-      name: parsed.name,
-      description: parsed.description,
-      category: parsed.category,
-      instructions: parsed.instructions,
-      checklist:
-        Array.isArray(params.checklist) && params.checklist.length > 0
-          ? params.checklist
-          : parsed.checklist,
-      source: params.source || "user",
-    });
+    const installed = installAgentSkill(
+      {
+        skillId: parsed.id,
+        name: parsed.name,
+        description: parsed.description,
+        category: parsed.category,
+        instructions: parsed.instructions,
+        checklist:
+          Array.isArray(params.checklist) && params.checklist.length > 0
+            ? params.checklist
+            : parsed.checklist,
+        source: params.source || "user",
+      },
+      params.ownerUid
+    );
+    return {
+      ...installed,
+      securityCheck: { safe: true, scannedFiles: 1 },
+    };
   }
 
-  return installAgentSkill({
-    skillId: params.skillId || "custom-skill",
-    name: params.name,
-    description: params.description,
-    category: params.category,
-    instructions: params.instructions,
-    checklist: params.checklist,
-    source: params.source,
-  });
+  const installed = installAgentSkill(
+    {
+      skillId: params.skillId || "custom-skill",
+      name: params.name,
+      description: params.description,
+      category: params.category,
+      instructions: params.instructions,
+      checklist: params.checklist,
+      source: params.source,
+    },
+    params.ownerUid
+  );
+  return {
+    ...installed,
+    securityCheck: { safe: true, scannedFiles: 1 },
+  };
 }
 
-export function installAgentSkill(params: {
-  skillId: string;
-  name?: string;
-  description?: string;
-  category?: string;
-  instructions?: string;
-  checklist?: string[];
-  source?: AgentSkillRecord["source"];
-  sourceUrl?: string;
-}): { skill: AgentSkillRecord; alreadyInstalled: boolean } {
-  ensureDir(SKILLS_DIR);
+export function installAgentSkill(
+  params: {
+    skillId: string;
+    name?: string;
+    description?: string;
+    category?: string;
+    instructions?: string;
+    checklist?: string[];
+    source?: AgentSkillRecord["source"];
+    sourceUrl?: string;
+  },
+  ownerUid?: string
+): { skill: AgentSkillRecord; alreadyInstalled: boolean } {
+  const userDir = getUserSkillsDir(ownerUid, true);
+  if (!userDir) {
+    throw new Error("Autentikasi akun diperlukan untuk memasang skill.");
+  }
+
   const safeId = sanitizeId(params.skillId);
-  const skillFile = path.join(SKILLS_DIR, `${safeId}.json`);
-  const mdFile = path.join(SKILLS_DIR, `${safeId}.md`);
+  const skillFile = path.join(userDir, `${safeId}.json`);
+  const mdFile = path.join(userDir, `${safeId}.md`);
+  const defaultSkillFile = path.join(SKILLS_DIR, `${safeId}.json`);
 
   const catalogMatch = BUILTIN_SKILL_CATALOG.find(
     (c) =>
@@ -872,10 +1084,26 @@ export function installAgentSkill(params: {
       c.name.toLowerCase() === (params.name || params.skillId).trim().toLowerCase()
   );
 
-  if (fs.existsSync(skillFile) && !params.instructions && !params.sourceUrl) {
+  // Re-enable if this built-in skill was previously disabled by this user
+  const disabledSet = readDisabledDefaultSkillIds(userDir);
+  if (disabledSet.has(safeId)) {
+    disabledSet.delete(safeId);
+    fs.writeFileSync(
+      path.join(userDir, ".disabled-defaults.json"),
+      JSON.stringify(Array.from(disabledSet), null, 2),
+      "utf-8"
+    );
+  }
+
+  if (
+    !params.instructions &&
+    !params.sourceUrl &&
+    (fs.existsSync(skillFile) || (catalogMatch && fs.existsSync(defaultSkillFile)))
+  ) {
+    const existingPath = fs.existsSync(skillFile) ? skillFile : defaultSkillFile;
     try {
       const existing = JSON.parse(
-        fs.readFileSync(skillFile, "utf-8")
+        fs.readFileSync(existingPath, "utf-8")
       ) as AgentSkillRecord;
       return { skill: existing, alreadyInstalled: true };
     } catch {
@@ -914,6 +1142,19 @@ export function installAgentSkill(params: {
     source: resolvedSource,
     ...(params.sourceUrl ? { sourceUrl: params.sourceUrl } : {}),
   };
+
+  // Defense-in-depth mandatory security check before persisting any skill
+  const securityReport = scanSkillSecurity({
+    id: skill.id,
+    name: skill.name,
+    description: skill.description,
+    instructions: skill.instructions,
+    checklist: skill.checklist,
+    sourceUrl: skill.sourceUrl,
+  });
+  if (!securityReport.safe) {
+    throw new SkillSecurityError(securityReport);
+  }
 
   fs.writeFileSync(skillFile, JSON.stringify(skill, null, 2), "utf-8");
   const mdContent = [

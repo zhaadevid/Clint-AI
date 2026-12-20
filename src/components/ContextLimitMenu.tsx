@@ -165,7 +165,7 @@ export const ContextLimitMenu: React.FC<ContextLimitMenuProps> = ({
       {isVisible && (
         <div
           role="dialog"
-          aria-label="Detail penggunaan konteks 1M token"
+          aria-label={`Detail penggunaan konteks ${maxCompact} token`}
           className="absolute left-0 sm:left-0 bottom-[calc(100%+8px)] z-50 w-[248px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--claude-border)] bg-[var(--claude-surface)] shadow-[0_12px_36px_rgba(0,0,0,0.14)] divide-y divide-[var(--claude-border)]"
         >
           {/* Header: Percentage + Used / 1M + Progress Bar */}
@@ -229,7 +229,7 @@ export const ContextLimitMenu: React.FC<ContextLimitMenuProps> = ({
             <div className="flex w-full items-center justify-between gap-2 bg-[var(--claude-sidebar)] px-3 py-2.5 text-[11.5px]">
               <span className="inline-flex items-center gap-1.5 text-[var(--claude-text-muted)]">
                 <Clock className="w-3.5 h-3.5 shrink-0" />
-                <span>Batas 1M tercapai</span>
+                <span>Batas {maxTokens >= 3_000_000 ? "3M" : maxCompact} tercapai</span>
               </span>
               <span className="font-mono font-medium tabular-nums text-red-600 dark:text-red-400">
                 {formatCountdownMs(remainingMs)}

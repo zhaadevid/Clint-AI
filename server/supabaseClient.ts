@@ -15,7 +15,7 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(getSupabaseConfig());
 }
 
-async function supabaseRequest<T>(
+export async function supabaseRequest<T>(
   restPath: string,
   options: {
     method?: "GET" | "POST" | "PATCH" | "DELETE";

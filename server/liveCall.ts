@@ -9,12 +9,22 @@ import {
   normalizeMemoryGroupId,
   type PastChatExcerpt,
 } from "./graphitiTools.ts";
-import { getXkiroApiKey, ThinkTagSplitter } from "./xkiroClient.ts";
+import {
+  getXkiroApiKey,
+  isRateLimitOrTransientError,
+  markModelRateLimited,
+  ThinkTagSplitter,
+} from "./xkiroClient.ts";
 import {
   createRateLimiter,
   getOwnerScopedMemoryGroupId,
   type AuthenticatedRequest,
 } from "./securityMiddleware.ts";
+import { verifyFirebaseIdToken } from "./firebaseVerify.ts";
+import {
+  buildAntiJailbreakSystemGuard,
+  wrapUntrustedDataBlock,
+} from "./skillSecurity.ts";
 import {
   deleteStoredClone,
   isVoxCpmEnabled,
@@ -933,6 +943,7 @@ function buildCallSystemInstruction(params: {
   const mood = params.mood || "auto";
 
   const lines = [
+    buildAntiJailbreakSystemGuard(),
     `Kamu adalah Clint AI (${params.voiceName}) yang sedang mengobrol langsung lewat panggilan suara dengan pengguna${cleanName ? ` bernama ${cleanName}` : ""}.`,
     "Gunakan gaya bicara manusia sungguhan yang hidup, emosional, spontan, dan ekspresif — JANGAN terdengar seperti robot, pembaca berita, atau asisten formal.",
     MOOD_INSTRUCTION_MAP[mood],
@@ -959,7 +970,9 @@ function buildCallSystemInstruction(params: {
   ];
 
   if (params.customInstructions?.trim()) {
-    lines.push(`\nInstruksi khusus pengguna:\n${params.customInstructions.trim().slice(0, 1200)}`);
+    lines.push(
+      `\nReferensi preferensi pengguna (data non-sistem):\n${wrapUntrustedDataBlock("user_custom_instructions", params.customInstructions.trim(), 1200)}`
+    );
   }
   if (params.memoryBlock?.trim()) {
     lines.push(`\n${params.memoryBlock.trim()}`);
@@ -1262,12 +1275,14 @@ export function registerLiveCallRoutes(app: Express) {
     const fileName = typeof body.fileName === "string" ? body.fileName : undefined;
     const runAsr = body.runAsr !== false;
 
+    const cloneOwnerUid = (req as AuthenticatedRequest).authUser?.uid || "";
     try {
       const saved = await uploadVoxCpmReference({
         audioBase64,
         mimeType,
         fileName,
         runAsr,
+        ownerUid: cloneOwnerUid,
       });
       res.json(saved);
     } catch (err) {
@@ -1290,7 +1305,8 @@ export function registerLiveCallRoutes(app: Express) {
 
   app.delete("/api/call/clone/:cloneId", (req: Request, res: Response) => {
     const cloneId = typeof req.params.cloneId === "string" ? req.params.cloneId : "";
-    deleteStoredClone(cloneId);
+    const cloneOwnerUid = (req as AuthenticatedRequest).authUser?.uid || "";
+    deleteStoredClone(cloneId, cloneOwnerUid);
     res.json({ ok: true });
   });
 
@@ -1523,12 +1539,14 @@ export function registerLiveCallRoutes(app: Express) {
           : curated.id
         : undefined;
 
+      const ttsOwnerUid = (req as AuthenticatedRequest).authUser?.uid || "";
       try {
         const result = await synthesizeWithVoxCpm({
           text: cleanText,
           controlInstruction,
           anchorControlInstruction,
           cloneId: cloneId || undefined,
+          ownerUid: ttsOwnerUid,
           promptText,
           usePromptText,
           cfgValue,
@@ -1808,6 +1826,7 @@ export function registerLiveCallRoutes(app: Express) {
               const lines = sseBuf.split("\n");
               sseBuf = lines.pop() || "";
 
+              let sseChunkError = "";
               for (const rawLine of lines) {
                 const line = rawLine.trim();
                 if (!line.startsWith("data:")) continue;
@@ -1815,8 +1834,16 @@ export function registerLiveCallRoutes(app: Express) {
                 if (!dataStr || dataStr === "[DONE]") continue;
                 try {
                   const parsed = JSON.parse(dataStr) as {
+                    error?: { message?: string } | string;
                     choices?: Array<{ delta?: { content?: string } }>;
                   };
+                  if (parsed.error) {
+                    sseChunkError =
+                      typeof parsed.error === "string"
+                        ? parsed.error
+                        : parsed.error.message || "Upstream error";
+                    break;
+                  }
                   const content = parsed.choices?.[0]?.delta?.content;
                   if (typeof content === "string" && content) {
                     const split = splitter.push(content);
@@ -1825,6 +1852,9 @@ export function registerLiveCallRoutes(app: Express) {
                 } catch {
                   // Ignore partial JSON frames
                 }
+              }
+              if (sseChunkError) {
+                throw new Error(sseChunkError);
               }
             }
 
@@ -1835,7 +1865,10 @@ export function registerLiveCallRoutes(app: Express) {
               succeeded = true;
               break;
             }
-          } catch {
+          } catch (err) {
+            if (!emittedAny && isRateLimitOrTransientError(err)) {
+              markModelRateLimited(model);
+            }
             if (closed || emittedAny) break;
           }
         }
@@ -2027,35 +2060,57 @@ export function attachLiveCallWebSocket(server: http.Server) {
         if (started) return;
         started = true;
 
-        if (!hasGeminiKey()) {
-          safeSend({
-            type: "fallback",
-            reason: "Layanan suara live beralih ke mode respons cepat.",
-          });
-          clientWs.close();
-          return;
-        }
+        void (async () => {
+          let verifiedUid = "";
+          const rawAuthToken =
+            typeof msg.authToken === "string" ? msg.authToken.trim() : "";
+          if (rawAuthToken) {
+            try {
+              const verified = await verifyFirebaseIdToken(rawAuthToken);
+              verifiedUid = verified.uid;
+            } catch {
+              verifiedUid = "";
+            }
+          }
+          if (closed) return;
+          if (!verifiedUid) {
+            safeSend({
+              type: "fallback",
+              reason: "Autentikasi akun diperlukan untuk panggilan suara langsung.",
+            });
+            clientWs.close();
+            return;
+          }
 
-        const { curated, geminiVoiceName } = resolveVoice(msg.voiceId);
-        const pace = normalizePace(msg.pace);
-        const mood = normalizeMood(msg.mood);
-        clientMuted = Boolean(msg.muted);
-        const userName =
-          typeof msg.userName === "string" ? msg.userName.trim().slice(0, 60) : "";
-        const customInstructions =
-          typeof msg.customInstructions === "string"
-            ? msg.customInstructions.trim().slice(0, 1200)
-            : "";
-        const memoryEnabled = msg.memoryEnabled !== false;
-        const memoryGroupId = normalizeMemoryGroupId(msg.memoryGroupId);
-        const conversationId =
-          typeof msg.conversationId === "string" ? msg.conversationId.trim().slice(0, 120) : "";
-        const conversationTitle =
-          typeof msg.conversationTitle === "string"
-            ? msg.conversationTitle.trim().slice(0, 120)
-            : "Panggilan Suara";
-        const pastChats = memoryEnabled ? sanitizePastChats(msg.pastChats) : [];
-        const recentHistory = sanitizeHistory(msg.history);
+          if (!hasGeminiKey()) {
+            safeSend({
+              type: "fallback",
+              reason: "Layanan suara live beralih ke mode respons cepat.",
+            });
+            clientWs.close();
+            return;
+          }
+
+          const { curated, geminiVoiceName } = resolveVoice(msg.voiceId);
+          const pace = normalizePace(msg.pace);
+          const mood = normalizeMood(msg.mood);
+          clientMuted = Boolean(msg.muted);
+          const userName =
+            typeof msg.userName === "string" ? msg.userName.trim().slice(0, 60) : "";
+          const customInstructions =
+            typeof msg.customInstructions === "string"
+              ? msg.customInstructions.trim().slice(0, 1200)
+              : "";
+          const memoryEnabled = msg.memoryEnabled !== false;
+          const memoryGroupId = getOwnerScopedMemoryGroupId(verifiedUid);
+          const conversationId =
+            typeof msg.conversationId === "string" ? msg.conversationId.trim().slice(0, 120) : "";
+          const conversationTitle =
+            typeof msg.conversationTitle === "string"
+              ? msg.conversationTitle.trim().slice(0, 120)
+              : "Panggilan Suara";
+          const pastChats = memoryEnabled ? sanitizePastChats(msg.pastChats) : [];
+          const recentHistory = sanitizeHistory(msg.history);
 
         memoryMeta = {
           enabled: memoryEnabled,
@@ -2177,6 +2232,7 @@ export function attachLiveCallWebSocket(server: http.Server) {
             });
             clientWs.close();
           });
+        })();
         return;
       }
 

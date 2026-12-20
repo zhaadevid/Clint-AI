@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { apiFetch } from "../lib/firebaseAuth";
+import { apiFetch, getCurrentIdToken } from "../lib/firebaseAuth";
 import {
   AudioLines,
   Check,
@@ -1601,11 +1601,16 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         }
       }, 9000);
 
-      ws.onopen = () => {
+      ws.onopen = async () => {
         if (closedRef.current || wsRef.current !== ws) return;
+        const authToken = await getCurrentIdToken().catch(() => null);
+        if (closedRef.current || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+          return;
+        }
         ws.send(
           JSON.stringify({
             type: "start",
+            authToken,
             voiceId: voiceIdRef.current,
             pace: paceRef.current,
             mood: moodRef.current,
