@@ -1,0 +1,5 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class kotlinx.serialization.** { *; }
+-keep class id.biz.clintai.app.domain.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

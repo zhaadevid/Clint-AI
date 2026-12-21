@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="clint_bg_light">#FAF9F5</color>
+    <color name="clint_bg_dark">#262624</color>
+    <color name="clint_accent">#D97757</color>
+    <color name="clint_accent_strong">#C25A38</color>
+</resources>
