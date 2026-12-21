@@ -886,7 +886,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   isDark ? "text-[#B6B4AC]" : "text-[#5E5B54]"
                 }`}
               >
-                Buka model Gemini dan perluas kapasitas konteks hingga 3M token dengan pembayaran QRIS instan.
+                Buka model Gemini, DeepSeek, GLM, dan perluas kapasitas konteks hingga 3M token dengan pembayaran QRIS instan.
               </p>
             </motion.div>
 
@@ -934,7 +934,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                 <ul className="mt-6 space-y-3 text-[14px]">
                   {[
-                    "Unlock Gemini",
+                    "Unlock Gemini, DeepSeek & GLM",
                     "Context 3M",
                     "Penalaran arsitektur kode, riset mendalam & pratinjau penuh",
                   ].map((item) => (

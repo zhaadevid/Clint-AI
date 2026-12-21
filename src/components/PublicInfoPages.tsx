@@ -217,7 +217,7 @@ export const TermsOfServicePage: React.FC<BaseInfoPageProps> = (props) => {
     {
       title: "7. Konektor Pihak Ketiga (MCP & OAuth)",
       paragraphs: [
-        "Saat Anda menghubungkan layanan pihak ketiga seperti Google Drive, Google Calendar, Gmail, Supabase, Vercel, Canva, atau Figma, akses tersebut tunduk pada ketentuan masing-masing penyedia layanan. Anda dapat memutuskan sambungan plugin kapan saja dari menu Plugin.",
+        "Saat Anda menghubungkan layanan pihak ketiga seperti Google Drive, Google Calendar, Gmail, Supabase, atau Vercel, akses tersebut tunduk pada ketentuan masing-masing penyedia layanan. Anda dapat memutuskan sambungan plugin kapan saja dari menu Plugin.",
       ],
     },
     {
@@ -318,7 +318,7 @@ export const PrivacyPolicyPage: React.FC<BaseInfoPageProps> = (props) => {
     {
       title: "4. Integrasi Google Workspace & Plugin MCP",
       paragraphs: [
-        "Akses ke Google Drive, Google Calendar, Gmail, Supabase, Vercel, Canva, dan Figma hanya dilakukan setelah Anda memberikan persetujuan OAuth secara sadar. Kami tidak menjual data akun pihak ketiga maupun menggunakannya di luar perintah yang Anda jalankan.",
+        "Akses ke Google Drive, Google Calendar, Gmail, Supabase, dan Vercel hanya dilakukan setelah Anda memberikan persetujuan OAuth secara sadar. Kami tidak menjual data akun pihak ketiga maupun menggunakannya di luar perintah yang Anda jalankan.",
       ],
     },
     {

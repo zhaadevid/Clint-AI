@@ -794,6 +794,44 @@ function sanitizeSafeDataImage(raw: unknown): string | undefined {
   return undefined;
 }
 
+const DEFAULT_PUBLIC_APP_URL = "https://clintai.biz.id";
+const STATUS_CHECK_COOLDOWN_MS = 20_000;
+
+export interface BillingStatusCheckResult {
+  order: PublicBillingOrder;
+  subscription: PublicSubscriptionStatus;
+  throttled?: boolean;
+  retryAfterSeconds?: number;
+  message?: string;
+}
+
+const statusCheckNextAllowedAt = new Map<string, number>();
+const statusCheckInFlight = new Map<string, Promise<BillingStatusCheckResult>>();
+
+function resolveBuatQrisCallbackUrl(): string | undefined {
+  const explicit = (process.env.BUATQRIS_CALLBACK_URL || "").trim();
+  const baseRaw = (process.env.PUBLIC_APP_URL || DEFAULT_PUBLIC_APP_URL).trim();
+  const candidate = explicit || `${baseRaw.replace(/\/+$/, "")}/api/billing/qris/webhook`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
+}
+
+function pruneStatusCooldownMap(now: number): void {
+  if (statusCheckNextAllowedAt.size <= 500) return;
+  for (const [key, allowedAt] of statusCheckNextAllowedAt.entries()) {
+    if (allowedAt <= now) {
+      statusCheckNextAllowedAt.delete(key);
+    }
+  }
+}
+
 export async function initiateBuatQrisPayment(
   orderId: string,
   uid: string
@@ -824,6 +862,7 @@ export async function initiateBuatQrisPayment(
     );
   }
 
+  const callbackUrl = resolveBuatQrisCallbackUrl();
   const body = new URLSearchParams({
     action: "api_create_qris",
     account_id: creds.accountId,
@@ -833,6 +872,9 @@ export async function initiateBuatQrisPayment(
     qris_method: creds.qrisMethod,
     fee_by: "user",
   });
+  if (callbackUrl) {
+    body.set("callback_url", callbackUrl);
+  }
   if (creds.testMode) {
     body.set("test", "1");
   }
@@ -894,7 +936,7 @@ export async function initiateBuatQrisPayment(
 export async function checkBuatQrisOrderStatus(
   orderId: string,
   uid: string
-): Promise<{ order: PublicBillingOrder; subscription: PublicSubscriptionStatus }> {
+): Promise<BillingStatusCheckResult> {
   const store = loadStore();
   const order = await resolveOrderForUser(orderId, uid);
   if (!order) {
@@ -902,6 +944,7 @@ export async function checkBuatQrisOrderStatus(
   }
 
   if (order.status === "success") {
+    statusCheckNextAllowedAt.delete(order.orderId);
     await activateSubscriptionForOrder(store, order);
     return {
       order: toPublicOrder(order),
@@ -909,10 +952,35 @@ export async function checkBuatQrisOrderStatus(
     };
   }
 
-  if (!order.providerTransactionId) {
+  if (order.status === "expired" || order.status === "failed" || !order.providerTransactionId) {
+    if (order.status !== "pending") {
+      statusCheckNextAllowedAt.delete(order.orderId);
+    }
     return {
       order: toPublicOrder(order),
       subscription: await getUserSubscriptionStatus(uid),
+    };
+  }
+
+  const existingInFlight = statusCheckInFlight.get(order.orderId);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const nowBeforeCheck = Date.now();
+  pruneStatusCooldownMap(nowBeforeCheck);
+  const nextAllowedAt = statusCheckNextAllowedAt.get(order.orderId) || 0;
+  if (nowBeforeCheck < nextAllowedAt) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((nextAllowedAt - nowBeforeCheck) / 1000)
+    );
+    return {
+      order: toPublicOrder(order),
+      subscription: await getUserSubscriptionStatus(uid, nowBeforeCheck),
+      throttled: true,
+      retryAfterSeconds,
+      message: `Status baru saja diperiksa. Pembayaran dipantau otomatis, coba cek manual lagi dalam ${retryAfterSeconds} detik.`,
     };
   }
 
@@ -923,76 +991,117 @@ export async function checkBuatQrisOrderStatus(
     );
   }
 
-  const body = new URLSearchParams({
-    action: "api_check_status",
-    account_id: creds.accountId,
-    secret_token: creds.secretToken,
-    transaction_id: order.providerTransactionId,
-  });
+  // Reserve cooldown before hitting upstream to prevent concurrent or rapid polling
+  statusCheckNextAllowedAt.set(
+    order.orderId,
+    nowBeforeCheck + STATUS_CHECK_COOLDOWN_MS
+  );
 
-  const resp = await fetch(BUATQRIS_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body,
-    signal: AbortSignal.timeout(12_000),
-  });
+  const checkPromise = (async (): Promise<BillingStatusCheckResult> => {
+    const body = new URLSearchParams({
+      action: "api_check_status",
+      account_id: creds.accountId,
+      secret_token: creds.secretToken,
+      transaction_id: order.providerTransactionId!,
+    });
 
-  const payload = (await resp.json().catch(() => null)) as {
-    success?: boolean;
-    message?: string;
-    error?: string;
-    data?: {
-      transaction_id?: string | number;
-      status?: string;
-      amount?: number | string;
-      total_amount?: number | string;
-      paid_at?: string;
-    };
-  } | null;
+    const resp = await fetch(BUATQRIS_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body,
+      signal: AbortSignal.timeout(12_000),
+    });
 
-  if (!resp.ok || !payload?.success || !payload.data) {
-    throw new Error(
-      payload?.message ||
-        payload?.error ||
-        `Gagal memeriksa status pembayaran BuatQris (HTTP ${resp.status}).`
-    );
-  }
+    const payload = (await resp.json().catch(() => null)) as {
+      success?: boolean;
+      message?: string;
+      error?: string;
+      data?: {
+        transaction_id?: string | number;
+        status?: string;
+        amount?: number | string;
+        total_amount?: number | string;
+        paid_at?: string;
+      };
+    } | null;
 
-  const remoteStatus = String(payload.data.status || "").trim().toLowerCase();
-  const remoteAmount = Number(payload.data.total_amount ?? payload.data.amount ?? 0);
-  const now = Date.now();
+    if (!resp.ok || !payload?.success || !payload.data) {
+      const upstreamMsg = String(payload?.message || payload?.error || "").trim();
+      const isRateLimited =
+        resp.status === 429 ||
+        /terlalu sering|coba lagi dalam|rate\s*limit|polling|webhook/i.test(upstreamMsg);
 
-  if (remoteStatus === "success" || remoteStatus === "paid") {
-    if (Number.isFinite(remoteAmount) && remoteAmount > 0 && remoteAmount < order.nominal) {
-      throw new Error("Nominal pembayaran dari penyedia tidak sesuai tagihan.");
+      if (isRateLimited) {
+        const waitMatch = upstreamMsg.match(/(\d+)\s*detik/i);
+        const waitSeconds = waitMatch
+          ? Math.min(120, Math.max(5, Number(waitMatch[1])))
+          : 20;
+        const nowLimited = Date.now();
+        statusCheckNextAllowedAt.set(
+          order.orderId,
+          nowLimited + waitSeconds * 1000
+        );
+        return {
+          order: toPublicOrder(order),
+          subscription: await getUserSubscriptionStatus(uid, nowLimited),
+          throttled: true,
+          retryAfterSeconds: waitSeconds,
+          message: `Pembayaran sedang dipantau otomatis. Coba cek manual lagi dalam ${waitSeconds} detik.`,
+        };
+      }
+
+      throw new Error(
+        upstreamMsg ||
+          `Gagal memeriksa status pembayaran BuatQris (HTTP ${resp.status}).`
+      );
     }
-    order.status = "success";
-    order.paidAt = order.paidAt || now;
-    order.updatedAt = now;
-    store.orders[order.orderId] = order;
-    saveStore(store);
-    await activateSubscriptionForOrder(store, order, now);
-  } else if (remoteStatus === "expired") {
-    order.status = "expired";
-    order.updatedAt = now;
-    store.orders[order.orderId] = order;
-    saveStore(store);
-    await syncOrderToSupabase(order);
-  } else if (remoteStatus === "failed") {
-    order.status = "failed";
-    order.updatedAt = now;
-    store.orders[order.orderId] = order;
-    saveStore(store);
-    await syncOrderToSupabase(order);
-  }
 
-  return {
-    order: toPublicOrder(order),
-    subscription: await getUserSubscriptionStatus(uid, now),
-  };
+    const remoteStatus = String(payload.data.status || "").trim().toLowerCase();
+    const remoteAmount = Number(payload.data.total_amount ?? payload.data.amount ?? 0);
+    const now = Date.now();
+
+    if (remoteStatus === "success" || remoteStatus === "paid") {
+      if (Number.isFinite(remoteAmount) && remoteAmount > 0 && remoteAmount < order.nominal) {
+        throw new Error("Nominal pembayaran dari penyedia tidak sesuai tagihan.");
+      }
+      order.status = "success";
+      order.paidAt = order.paidAt || now;
+      order.updatedAt = now;
+      store.orders[order.orderId] = order;
+      saveStore(store);
+      statusCheckNextAllowedAt.delete(order.orderId);
+      await activateSubscriptionForOrder(store, order, now);
+    } else if (remoteStatus === "expired") {
+      order.status = "expired";
+      order.updatedAt = now;
+      store.orders[order.orderId] = order;
+      saveStore(store);
+      statusCheckNextAllowedAt.delete(order.orderId);
+      await syncOrderToSupabase(order);
+    } else if (remoteStatus === "failed") {
+      order.status = "failed";
+      order.updatedAt = now;
+      store.orders[order.orderId] = order;
+      saveStore(store);
+      statusCheckNextAllowedAt.delete(order.orderId);
+      await syncOrderToSupabase(order);
+    }
+
+    return {
+      order: toPublicOrder(order),
+      subscription: await getUserSubscriptionStatus(uid, now),
+    };
+  })();
+
+  statusCheckInFlight.set(order.orderId, checkPromise);
+  try {
+    return await checkPromise;
+  } finally {
+    statusCheckInFlight.delete(order.orderId);
+  }
 }
 
 export async function verifyAndProcessBuatQrisWebhook(params: {
@@ -1073,6 +1182,7 @@ export async function verifyAndProcessBuatQrisWebhook(params: {
     order.updatedAt = now;
     store.orders[order.orderId] = order;
     saveStore(store);
+    statusCheckNextAllowedAt.delete(order.orderId);
     await activateSubscriptionForOrder(store, order, now);
   } else if (evt === "payment.expired" || statusVal === "expired") {
     if (order.status !== "success") {
@@ -1080,6 +1190,7 @@ export async function verifyAndProcessBuatQrisWebhook(params: {
       order.updatedAt = now;
       store.orders[order.orderId] = order;
       saveStore(store);
+      statusCheckNextAllowedAt.delete(order.orderId);
       await syncOrderToSupabase(order);
     }
   } else if (evt === "payment.failed" || statusVal === "failed") {
@@ -1088,6 +1199,7 @@ export async function verifyAndProcessBuatQrisWebhook(params: {
       order.updatedAt = now;
       store.orders[order.orderId] = order;
       saveStore(store);
+      statusCheckNextAllowedAt.delete(order.orderId);
       await syncOrderToSupabase(order);
     }
   }

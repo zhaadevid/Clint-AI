@@ -320,38 +320,6 @@ export const PLUGIN_CATALOG: PluginCatalogItem[] = [
     ],
   },
   {
-    id: "google-maps",
-    name: "Google Maps",
-    mention: "@google-maps",
-    searchAliases: ["google maps", "maps", "peta", "lokasi", "rute", "alamat", "productify"],
-    category: "@Productify",
-    description:
-      "Cari tempat, ubah alamat menjadi koordinat (geocoding), dan susun tautan rute Google Maps.",
-    authType: "oauth3p",
-    tokenHint: "Masukkan Google Maps API Key (dengan izin Geocoding & Places API) dari Google Cloud Console.",
-    tokenDocsUrl: "https://console.cloud.google.com/google/maps-apis/credentials",
-    tools: [
-      {
-        name: "maps_search_places",
-        title: "Cari Lokasi Google Maps",
-        description: "Mencari tempat, alamat, atau lokasi menggunakan Google Maps.",
-        readOnly: true,
-      },
-      {
-        name: "maps_geocode_address",
-        title: "Koordinat Alamat (Geocoding)",
-        description: "Mengubah teks alamat menjadi koordinat latitude dan longitude.",
-        readOnly: true,
-      },
-      {
-        name: "maps_directions",
-        title: "Rute Perjalanan Google Maps",
-        description: "Menghasilkan tautan rute Google Maps antara titik asal dan tujuan.",
-        readOnly: true,
-      },
-    ],
-  },
-  {
     id: "supabase",
     name: "Supabase",
     mention: "@supabase",
@@ -714,24 +682,6 @@ export async function verifyPluginToken(
         return res.valid
           ? { valid: true, accountLabel: res.accountLabel }
           : { valid: false, error: `Token ${pluginId} tidak valid atau izin belum diberikan.` };
-      }
-
-      case "google-maps": {
-        const resp = await fetch(
-          `https://maps.googleapis.com/maps/api/geocode/json?address=Jakarta&key=${encodeURIComponent(clean)}`
-        );
-        const data = (await resp.json().catch(() => null)) as { status?: string; error_message?: string } | null;
-        if (!resp.ok || !data || data.status === "REQUEST_DENIED") {
-          return {
-            valid: false,
-            error: data?.error_message || `Google Maps API Key tidak valid (${resp.status}).`,
-          };
-        }
-        return {
-          valid: true,
-          accountLabel: "Google Maps API Aktif",
-          workspaceName: "Google Maps Platform",
-        };
       }
 
       case "supabase": {
@@ -1350,35 +1300,6 @@ async function executeProviderToolImpl(
         { headers: { Authorization: `Bearer ${gToken}` } }
       );
       return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "maps_search_places": {
-      const query = String(args.query || "").trim();
-      if (!query) return { ok: false, error: "query lokasi wajib diisi." };
-      const res = await fetchProviderJson(
-        `https://maps.googleapis.com/maps/api/place/textsearch/json?query=${encodeURIComponent(query)}&key=${encodeURIComponent(thirdPartyToken!)}`
-      );
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "maps_geocode_address": {
-      const address = String(args.address || "").trim();
-      if (!address) return { ok: false, error: "address wajib diisi." };
-      const res = await fetchProviderJson(
-        `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${encodeURIComponent(thirdPartyToken!)}`
-      );
-      return { ok: res.ok, status: res.status, data: res.data };
-    }
-
-    case "maps_directions": {
-      const origin = String(args.origin || "").trim();
-      const destination = String(args.destination || "").trim();
-      if (!origin || !destination) {
-        return { ok: false, error: "origin dan destination wajib diisi." };
-      }
-      const mode = String(args.travelMode || "driving").trim().toLowerCase();
-      const url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=${encodeURIComponent(mode)}`;
-      return { ok: true, origin, destination, travelMode: mode, mapsUrl: url };
     }
 
     case "supabase_list_projects": {

@@ -14,8 +14,10 @@ import { isCrossOriginUrl, isSafeHttpUrl } from "../utils/domains";
 import { apiFetch } from "../lib/firebaseAuth";
 import {
   MobileFileDoc,
-  MobilePhoneSimulator,
   PhoneDeviceFrame,
+  ResultPreviewSurface,
+  isMobileCodeLanguage,
+  isPreviewableCodeLanguage,
 } from "./MobilePhonePreview";
 import { isMobileWorkspaceFilePath } from "../utils/projectReset";
 import {
@@ -65,7 +67,10 @@ function supportsPreview(artifact: ArtifactItem): boolean {
   if (artifact.kind === "mobile") return true;
   if (isAllowedPreviewUrl(artifact.previewUrl)) return true;
   const l = artifact.language.toLowerCase();
-  return ["html", "htm", "svg", "markdown", "md"].includes(l);
+  return (
+    ["html", "htm", "svg", "markdown", "md"].includes(l) ||
+    isPreviewableCodeLanguage(l)
+  );
 }
 
 /**
@@ -462,14 +467,10 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
           isMobileArtifact ? (
             <div className="min-h-full w-full flex items-center justify-center p-4 sm:p-6 bg-[var(--claude-bg)]">
               <PhoneDeviceFrame darkScreen={theme === "dark"}>
-                <MobilePhoneSimulator
-                  filesMap={mobileFilesMap}
+                <ResultPreviewSurface
+                  taskId={artifact.taskId}
                   allFilePaths={mobileFilePaths}
                   theme={theme}
-                  onSelectFile={(path) => {
-                    setSelectedMobilePath(path);
-                    setTab("code");
-                  }}
                 />
               </PhoneDeviceFrame>
             </div>
@@ -491,6 +492,27 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                 {artifact.code}
               </ReactMarkdown>
             </div>
+          ) : isPreviewableCodeLanguage(artifact.language) &&
+            !["html", "htm", "svg"].includes(artifact.language.toLowerCase()) ? (
+            isMobileCodeLanguage(artifact.language) ? (
+              <div className="min-h-full w-full flex items-center justify-center p-4 sm:p-6 bg-[var(--claude-bg)]">
+                <PhoneDeviceFrame darkScreen={theme === "dark"}>
+                  <ResultPreviewSurface
+                    code={artifact.code}
+                    language={artifact.language}
+                    filename={artifact.title}
+                    theme={theme}
+                  />
+                </PhoneDeviceFrame>
+              </div>
+            ) : (
+              <ResultPreviewSurface
+                code={artifact.code}
+                language={artifact.language}
+                filename={artifact.title}
+                theme={theme}
+              />
+            )
           ) : (
             <iframe
               title={artifact.title}

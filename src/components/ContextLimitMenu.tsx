@@ -18,12 +18,20 @@ const ICON_STROKE_WIDTH = 2;
 interface ContextLimitMenuProps {
   usage: ContextUsageState;
   maxTokens?: number;
+  liveDraftTokens?: number;
+  liveStreamDelta?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    reasoningTokens?: number;
+  };
   onResetCheck?: () => void;
 }
 
 export const ContextLimitMenu: React.FC<ContextLimitMenuProps> = ({
   usage,
   maxTokens = MAX_CONTEXT_TOKENS,
+  liveDraftTokens = 0,
+  liveStreamDelta,
   onResetCheck,
 }) => {
   const [open, setOpen] = useState(false);
@@ -32,13 +40,19 @@ export const ContextLimitMenu: React.FC<ContextLimitMenuProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
 
   const isVisible = open || hovered;
-  const usedTokens = getTotalContextTokens(usage);
+  const safeDraftTokens = Math.max(0, Math.round(liveDraftTokens || 0));
+  const streamInput = Math.max(0, Math.round(liveStreamDelta?.inputTokens || 0));
+  const streamOutput = Math.max(0, Math.round(liveStreamDelta?.outputTokens || 0));
+  const streamReasoning = Math.max(0, Math.round(liveStreamDelta?.reasoningTokens || 0));
+
+  const committedTotal = getTotalContextTokens(usage);
+  const usedTokens = committedTotal + safeDraftTokens + streamInput + streamOutput + streamReasoning;
   const ratio = Math.min(1, Math.max(0, usedTokens / Math.max(1, maxTokens)));
   const percentText = formatPercent(usedTokens, maxTokens);
   const usedCompact = formatCompactTokens(usedTokens);
   const maxCompact = formatCompactTokens(maxTokens);
   const remainingMs = getRemainingResetMs(usage, now);
-  const isLimited = usedTokens >= maxTokens && remainingMs > 0;
+  const isLimited = committedTotal >= maxTokens && remainingMs > 0;
   const isWarning = !isLimited && ratio >= 0.8;
 
   const circumference = 2 * Math.PI * ICON_RADIUS;
@@ -91,9 +105,9 @@ export const ContextLimitMenu: React.FC<ContextLimitMenuProps> = ({
     };
   }, [open]);
 
-  const inputTokens = usage.inputTokens || 0;
-  const outputTokens = usage.outputTokens || 0;
-  const reasoningTokens = usage.reasoningTokens || 0;
+  const inputTokens = (usage.inputTokens || 0) + safeDraftTokens + streamInput;
+  const outputTokens = (usage.outputTokens || 0) + streamOutput;
+  const reasoningTokens = (usage.reasoningTokens || 0) + streamReasoning;
   const cachedTokens = usage.cachedInputTokens || 0;
 
   return (

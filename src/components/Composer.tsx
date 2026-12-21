@@ -35,6 +35,7 @@ import { ContextLimitMenu } from "./ContextLimitMenu";
 import {
   ContextUsageState,
   MAX_CONTEXT_TOKENS,
+  estimateTokensFromText,
   formatLimitWaitMessage,
   getRemainingResetMs,
 } from "../utils/contextLimit";
@@ -67,6 +68,11 @@ interface ComposerProps {
   autoFocus?: boolean;
   contextUsage?: ContextUsageState;
   maxContextTokens?: number;
+  liveStreamDelta?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    reasoningTokens?: number;
+  };
   isContextLimited?: boolean;
   onContextResetCheck?: () => void;
 }
@@ -210,6 +216,7 @@ export const Composer: React.FC<ComposerProps> = ({
   autoFocus = false,
   contextUsage,
   maxContextTokens = MAX_CONTEXT_TOKENS,
+  liveStreamDelta,
   isContextLimited = false,
   onContextResetCheck,
 }) => {
@@ -1099,6 +1106,16 @@ export const Composer: React.FC<ComposerProps> = ({
     onSend(buildEffectiveOverride());
   };
 
+  const liveDraftTokens = useMemo(() => {
+    const textTokens = estimateTokensFromText(value);
+    const attachmentTokens = attachments.reduce(
+      (sum, att) =>
+        sum + (att.isText && att.data ? estimateTokensFromText(att.data) : 256),
+      0
+    );
+    return textTokens + attachmentTokens;
+  }, [value, attachments]);
+
   const filteredMentionPlugins = useMemo(() => {
     if (!mentionMatch) return [];
     const q = mentionMatch.query.trim().toLowerCase();
@@ -1584,6 +1601,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 <ContextLimitMenu
                   usage={contextUsage}
                   maxTokens={maxContextTokens}
+                  liveDraftTokens={liveDraftTokens}
+                  liveStreamDelta={liveStreamDelta}
                   onResetCheck={onContextResetCheck}
                 />
               )}

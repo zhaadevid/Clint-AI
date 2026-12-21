@@ -11,7 +11,7 @@ export type PromptAppType = "Web App" | "Mobile App";
 export interface ModelOption {
   id: string;
   label: string;
-  provider: "built-in" | "xkiro";
+  provider: "built-in" | "xkiro" | "orcarouter";
   ownedBy: string;
   vision: boolean;
   tools: boolean;
@@ -352,7 +352,6 @@ export type PluginId =
   | "youtube"
   | "google-forms"
   | "google-meet"
-  | "google-maps"
   | "supabase"
   | "vercel";
 

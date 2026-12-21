@@ -150,19 +150,6 @@ export const PluginBrandIcon: React.FC<{
         </svg>
       );
 
-    case "google-maps":
-      return (
-        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-          <path
-            d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7Z"
-            fill="#EA4335"
-          />
-          <circle cx="12" cy="9" r="3" fill="#FFFFFF" />
-          <path d="M12 2a7 7 0 0 0-5.4 2.55L12 9V2Z" fill="#4285F4" opacity="0.85" />
-          <path d="M12 2v7l5.4-4.45A7 7 0 0 0 12 2Z" fill="#34A853" opacity="0.85" />
-        </svg>
-      );
-
     case "supabase":
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden="true">

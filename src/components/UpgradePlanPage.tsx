@@ -150,7 +150,7 @@ export const UpgradePlanPage: React.FC<UpgradePlanPageProps> = ({
 
             <ul className="mt-6 space-y-3 text-[14px]">
               {[
-                "Unlock Gemini",
+                "Unlock Gemini, DeepSeek & GLM",
                 "Context 3M",
                 "Penalaran arsitektur kode, riset mendalam & pratinjau penuh",
               ].map((item) => (

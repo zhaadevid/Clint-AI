@@ -60,26 +60,34 @@ export function isGeminiModelId(modelId: unknown): boolean {
   );
 }
 
+export function isPlanModelId(modelId: unknown): boolean {
+  const lower = typeof modelId === "string" ? modelId.trim().toLowerCase() : "";
+  return (
+    isGeminiModelId(lower) ||
+    lower === "deepseek" ||
+    lower.includes("deepseek") ||
+    lower === "glm" ||
+    lower.includes("glm") ||
+    lower.includes("z-ai/")
+  );
+}
+
 function normalizeSelectedModel(rawModel: unknown): string {
-  const raw = typeof rawModel === "string" ? rawModel.trim() : "";
-  const lower = raw.toLowerCase();
-  if (
-    lower === "gemini-helium" ||
-    lower === "gemini-hydrogen" ||
-    lower === "gemini-4-hydrogen" ||
-    lower === "gemini-3.6-flash" ||
-    lower === "gemini-3.5-flash" ||
-    lower === "gemini-3.5-flash-lite" ||
-    lower === "gemini"
-  ) {
-    return lower === "gemini-4-hydrogen" ? "gemini-hydrogen" : lower;
+  const lower = typeof rawModel === "string" ? rawModel.trim().toLowerCase() : "";
+  if (lower === "deepseek" || lower.includes("deepseek")) {
+    return "deepseek";
   }
-  if (lower.includes("helium")) return "gemini-helium";
-  if (lower.includes("hydrogen")) return "gemini-hydrogen";
-  if (lower.includes("3.6")) return "gemini-3.6-flash";
-  if (lower.includes("flash-lite")) return "gemini-3.5-flash-lite";
-  if (lower.includes("flash")) return "gemini-3.5-flash";
-  if (lower.includes("gemini")) return "gemini";
+  if (lower === "glm" || lower.includes("glm") || lower.includes("z-ai/")) {
+    return "glm";
+  }
+  if (
+    lower === "gemini" ||
+    lower.includes("gemini") ||
+    lower.includes("helium") ||
+    lower.includes("hydrogen")
+  ) {
+    return "gemini";
+  }
   if (lower.includes("meta") || lower.includes("muse") || lower.includes("llama")) {
     return "meta";
   }

@@ -12,7 +12,6 @@ export type PluginId =
   | "youtube"
   | "google-forms"
   | "google-meet"
-  | "google-maps"
   | "supabase"
   | "vercel";
 

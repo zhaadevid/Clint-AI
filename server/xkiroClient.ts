@@ -1,9 +1,9 @@
-export type UnifiedProviderId = "qwen" | "gemini" | "meta";
+export type UnifiedProviderId = "qwen" | "gemini" | "meta" | "deepseek" | "glm";
 
 export interface ModelCatalogItem {
   id: string;
   label: string;
-  provider: "built-in" | "xkiro";
+  provider: "built-in" | "xkiro" | "orcarouter";
   ownedBy: string;
   vision: boolean;
   tools: boolean;
@@ -17,10 +17,31 @@ export interface ModelCatalogItem {
 }
 
 export interface CandidateRoute {
-  backend: "gemini" | "xkiro";
+  backend: "gemini" | "xkiro" | "orcarouter";
   modelId: string;
   providerGroup: UnifiedProviderId;
 }
+
+export const XKIRO_CHAT_COMPLETIONS_URL = "https://xkiro.com/v1/chat/completions";
+export const ORCAROUTER_CHAT_COMPLETIONS_URL =
+  "https://api.orcarouter.ai/v1/chat/completions";
+
+export const DEEPSEEK_MODEL_ID = "deepseek/deepseek-v4.1-flash-1214-free";
+export const GLM_MODEL_ID = "z-ai/glm-5.3-flash-free";
+export const META_MODEL_ID = "meta/muse-ember-1.1:free";
+
+export const QWEN_MODEL_IDS = [
+  "qwen/qwen3.8-omni-flash:free",
+  "qwen/qwen3.8-max:free",
+  "qwen/qwen3.8-max-preview:free",
+  "qwen/qwen3.7-max:free",
+  "qwen/qwen3.7-plus:free",
+  "qwen/qwen3.7-flash:free",
+  "qwen/qwen3.6-plus:free",
+  "qwen/qwen3.6-max-preview:free",
+  "qwen/qwen3.5-plus:free",
+  "qwen/qwen3-coder-plus:free",
+] as const;
 
 export const BUILTIN_MODEL_ID = "gemini-3.5-flash-lite";
 export const DEEP_REASONING_MODEL_ID = "gemini-4-hydrogen";
@@ -37,39 +58,39 @@ export const BUILTIN_MODELS: Array<{
 }> = [
   {
     id: GEMINI_HELIUM_MODEL_ID,
-    label: "Gemini Helium",
+    label: "Gemini",
     upstreamModelId: "gemini-4-helium",
-    description: "Model flagship Gemini Helium untuk arsitektur & penalaran tingkat lanjut",
+    description: "Gemini",
   },
   {
     id: GEMINI_HYDROGEN_MODEL_ID,
-    label: "Gemini Hydrogen",
+    label: "Gemini",
     upstreamModelId: DEEP_REASONING_MODEL_ID,
-    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
+    description: "Gemini",
   },
   {
     id: DEEP_REASONING_MODEL_ID,
-    label: "Gemini 4 Hydrogen",
+    label: "Gemini",
     upstreamModelId: DEEP_REASONING_MODEL_ID,
-    description: "Penalaran mendalam, coding kompleks, dan orkestrasi agen otonom",
+    description: "Gemini",
   },
   {
     id: GEMINI_36_FLASH_MODEL_ID,
-    label: "Gemini 3.6 Flash",
+    label: "Gemini",
     upstreamModelId: "gemini-3.6-flash",
-    description: "Kecepatan generasi terbaru dengan multimodal dan akurasi tinggi",
+    description: "Gemini",
   },
   {
     id: GEMINI_35_FLASH_MODEL_ID,
-    label: "Gemini 3.5 Flash",
+    label: "Gemini",
     upstreamModelId: "gemini-3.5-flash",
-    description: "Respons cepat, seimbang, dan multimodal penuh",
+    description: "Gemini",
   },
   {
     id: BUILTIN_MODEL_ID,
-    label: "Gemini 3.5 Flash Lite",
+    label: "Gemini",
     upstreamModelId: BUILTIN_MODEL_ID,
-    description: "Multimodal penuh (gambar, PDF, audio, video) dan respons cepat",
+    description: "Gemini",
   },
 ];
 
@@ -85,45 +106,94 @@ export const FEATURED_CLINT_MODELS: Array<{
   thinkingLevel: "minimal" | "low" | "medium" | "high";
 }> = [
   {
-    id: "qwen/qwen3.8-max:free",
-    label: "Qwen 3.8 Max",
-    description: "Penalaran kompleks, visi, dan analisis mendalam",
+    id: "qwen/qwen3.8-omni-flash:free",
+    label: "Qwen",
+    description: "Qwen",
     vision: true,
     thinkingLevel: "high",
   },
   {
-    id: "qwen/qwen3-coder-plus:free",
-    label: "Qwen 3 Coder Plus",
-    description: "Spesialis pemrograman penuh, arsitektur, dan debugging",
+    id: "qwen/qwen3.8-max:free",
+    label: "Qwen",
+    description: "Qwen",
+    vision: true,
+    thinkingLevel: "high",
+  },
+  {
+    id: "qwen/qwen3.8-max-preview:free",
+    label: "Qwen",
+    description: "Qwen",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-max:free",
-    label: "Qwen 3.7 Max",
-    description: "Penulisan reflektif, logika kuat, dan sintesis terstruktur",
+    label: "Qwen",
+    description: "Qwen",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-plus:free",
-    label: "Qwen 3.7 Plus",
-    description: "Analisis data, diagram, dokumen visual, dan tabel",
+    label: "Qwen",
+    description: "Qwen",
     vision: true,
     thinkingLevel: "high",
   },
   {
     id: "qwen/qwen3.7-flash:free",
-    label: "Qwen 3.7 Flash",
-    description: "Respons cepat dengan dukungan multimodal dan tool",
+    label: "Qwen",
+    description: "Qwen",
     vision: true,
     thinkingLevel: "medium",
   },
   {
-    id: "meta/muse-ember-1.1:free",
-    label: "Meta Muse Ember 1.1",
-    description: "Model serbaguna konteks panjang dan reasoning aktif",
+    id: "qwen/qwen3.6-plus:free",
+    label: "Qwen",
+    description: "Qwen",
     vision: true,
+    thinkingLevel: "high",
+  },
+  {
+    id: "qwen/qwen3.6-max-preview:free",
+    label: "Qwen",
+    description: "Qwen",
+    vision: true,
+    thinkingLevel: "high",
+  },
+  {
+    id: "qwen/qwen3.5-plus:free",
+    label: "Qwen",
+    description: "Qwen",
+    vision: true,
+    thinkingLevel: "medium",
+  },
+  {
+    id: "qwen/qwen3-coder-plus:free",
+    label: "Qwen",
+    description: "Qwen",
+    vision: true,
+    thinkingLevel: "high",
+  },
+  {
+    id: META_MODEL_ID,
+    label: "Meta",
+    description: "Meta",
+    vision: true,
+    thinkingLevel: "high",
+  },
+  {
+    id: DEEPSEEK_MODEL_ID,
+    label: "DeepSeek",
+    description: "DeepSeek",
+    vision: false,
+    thinkingLevel: "high",
+  },
+  {
+    id: GLM_MODEL_ID,
+    label: "GLM",
+    description: "GLM",
+    vision: false,
     thinkingLevel: "high",
   },
 ];
@@ -132,6 +202,51 @@ export function getXkiroApiKey(): string | null {
   const key = process.env.XKIRO_API_KEY?.trim();
   if (!key || key === "MY_XKIRO_API_KEY") return null;
   return key;
+}
+
+export function getOrcaRouterApiKey(): string | null {
+  const key = process.env.ORCAROUTER_API_KEY?.trim();
+  if (!key || key === "MY_ORCAROUTER_API_KEY") return null;
+  return key;
+}
+
+export function getOpenAiCompatEndpoint(backend: "xkiro" | "orcarouter"): {
+  url: string;
+  apiKey: string | null;
+  label: string;
+} {
+  if (backend === "orcarouter") {
+    return {
+      url: ORCAROUTER_CHAT_COMPLETIONS_URL,
+      apiKey: getOrcaRouterApiKey(),
+      label: "orcarouter",
+    };
+  }
+  return {
+    url: XKIRO_CHAT_COMPLETIONS_URL,
+    apiKey: getXkiroApiKey(),
+    label: "xkiro",
+  };
+}
+
+export function isPremiumOnlyProvider(provider: UnifiedProviderId): boolean {
+  return provider === "gemini" || provider === "deepseek" || provider === "glm";
+}
+
+export function getProviderDisplayName(modelIdOrProvider?: string): string {
+  switch (resolveUnifiedProvider(modelIdOrProvider)) {
+    case "gemini":
+      return "Gemini";
+    case "meta":
+      return "Meta";
+    case "deepseek":
+      return "DeepSeek";
+    case "glm":
+      return "GLM";
+    case "qwen":
+    default:
+      return "Qwen";
+  }
 }
 
 export function getClintModelMeta(modelId: string) {
@@ -167,46 +282,9 @@ export function isFreeXkiroModelItem(item: XkiroModelCatalogEntry | string): boo
   return true;
 }
 
-// Dynamic xKiro model discovery cache (refreshes in background every 10 minutes)
-let discoveredXkiroQwenIds: string[] = [];
-let discoveredXkiroMetaIds: string[] = [];
-let lastDiscoveryAt = 0;
-let discoveryInFlight: Promise<void> | null = null;
-
 export async function refreshXkiroModelCatalog(): Promise<void> {
-  const key = getXkiroApiKey();
-  if (!key) return;
-  const now = Date.now();
-  if (now - lastDiscoveryAt < 10 * 60_000) return;
-  if (discoveryInFlight) return discoveryInFlight;
-
-  discoveryInFlight = (async () => {
-    try {
-      const resp = await fetch("https://xkiro.com/v1/models", {
-        headers: { Authorization: `Bearer ${key}` },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!resp.ok) return;
-      const payload = (await resp.json()) as { data?: XkiroModelCatalogEntry[] };
-      const freeIds = Array.isArray(payload?.data)
-        ? payload.data
-            .filter((item) => isFreeXkiroModelItem(item))
-            .map((item) => (typeof item?.id === "string" ? item.id.trim() : ""))
-            .filter(Boolean)
-        : [];
-      if (freeIds.length > 0) {
-        discoveredXkiroQwenIds = freeIds.filter((id) => /^qwen\//i.test(id));
-        discoveredXkiroMetaIds = freeIds.filter((id) => /^(meta|llama)\//i.test(id));
-      }
-      lastDiscoveryAt = Date.now();
-    } catch {
-      // Keep static :free fallback pools when discovery fails
-    } finally {
-      discoveryInFlight = null;
-    }
-  })();
-
-  return discoveryInFlight;
+  // Pinned exact model pools are configured statically per provider; do not mix external models.
+  return Promise.resolve();
 }
 
 // Cooldown tracker for rate-limited / temporarily failing upstream models
@@ -246,6 +324,12 @@ export function isRateLimitOrTransientError(err: unknown): boolean {
 
 export function resolveUnifiedProvider(modelId?: string): UnifiedProviderId {
   const lower = (modelId || "").trim().toLowerCase();
+  if (lower === "deepseek" || lower.includes("deepseek")) {
+    return "deepseek";
+  }
+  if (lower === "glm" || lower.includes("glm") || lower.includes("z-ai/")) {
+    return "glm";
+  }
   if (
     lower === "gemini" ||
     lower.includes("gemini") ||
@@ -254,13 +338,18 @@ export function resolveUnifiedProvider(modelId?: string): UnifiedProviderId {
   ) {
     return "gemini";
   }
-  if (lower === "meta" || lower.includes("meta") || lower.includes("muse") || lower.includes("llama")) {
+  if (
+    lower === "meta" ||
+    lower.includes("meta") ||
+    lower.includes("muse") ||
+    lower.includes("llama")
+  ) {
     return "meta";
   }
   if (lower === "qwen" || lower.includes("qwen")) {
     return "qwen";
   }
-  return "gemini";
+  return "qwen";
 }
 
 function uniqueStrings(items: string[]): string[] {
@@ -286,50 +375,71 @@ export function getOrderedCandidatePlan(
   mode: "chat" | "task",
   hasGeminiKey: boolean,
   hasXkiroKey: boolean,
-  allowGemini = true
+  allowGemini = true,
+  hasOrcaRouterKey = false
 ): CandidateRoute[] {
   const provider = resolveUnifiedProvider(requestedModel);
   const effectiveHasGemini = allowGemini && hasGeminiKey;
+  const effectiveHasOrcaRouter = allowGemini && hasOrcaRouterKey;
 
-  const qwenBase =
+  const qwenOrderedIds =
     mode === "task"
       ? [
           "qwen/qwen3-coder-plus:free",
           "qwen/qwen3.8-max:free",
+          "qwen/qwen3.8-max-preview:free",
           "qwen/qwen3.7-max:free",
           "qwen/qwen3.7-plus:free",
+          "qwen/qwen3.8-omni-flash:free",
           "qwen/qwen3.7-flash:free",
+          "qwen/qwen3.6-plus:free",
+          "qwen/qwen3.6-max-preview:free",
+          "qwen/qwen3.5-plus:free",
         ]
       : [
-          "qwen/qwen3.7-flash:free",
-          "qwen/qwen3.7-plus:free",
+          "qwen/qwen3.8-omni-flash:free",
           "qwen/qwen3.8-max:free",
+          "qwen/qwen3.8-max-preview:free",
           "qwen/qwen3.7-max:free",
+          "qwen/qwen3.7-plus:free",
+          "qwen/qwen3.7-flash:free",
+          "qwen/qwen3.6-plus:free",
+          "qwen/qwen3.6-max-preview:free",
+          "qwen/qwen3.5-plus:free",
           "qwen/qwen3-coder-plus:free",
         ];
 
-  const qwenPool = uniqueStrings([...qwenBase, ...discoveredXkiroQwenIds])
-    .filter((id) => isFreeXkiroModelItem(id))
-    .map(
-      (id): CandidateRoute => ({
-        backend: "xkiro",
-        modelId: id,
-        providerGroup: "qwen",
-      })
-    );
+  const qwenPool = uniqueStrings([...qwenOrderedIds, ...QWEN_MODEL_IDS]).map(
+    (id): CandidateRoute => ({
+      backend: "xkiro",
+      modelId: id,
+      providerGroup: "qwen",
+    })
+  );
 
-  const metaPool = uniqueStrings([
-    "meta/muse-ember-1.1:free",
-    ...discoveredXkiroMetaIds,
-  ])
-    .filter((id) => isFreeXkiroModelItem(id))
-    .map(
-      (id): CandidateRoute => ({
-        backend: "xkiro",
-        modelId: id,
-        providerGroup: "meta",
-      })
-    );
+  const metaPool: CandidateRoute[] = [
+    {
+      backend: "xkiro",
+      modelId: META_MODEL_ID,
+      providerGroup: "meta",
+    },
+  ];
+
+  const deepseekPool: CandidateRoute[] = [
+    {
+      backend: "orcarouter",
+      modelId: DEEPSEEK_MODEL_ID,
+      providerGroup: "deepseek",
+    },
+  ];
+
+  const glmPool: CandidateRoute[] = [
+    {
+      backend: "orcarouter",
+      modelId: GLM_MODEL_ID,
+      providerGroup: "glm",
+    },
+  ];
 
   const explicitLower = (requestedModel || "").trim().toLowerCase();
   const buildGeminiIds = (): string[] => {
@@ -371,37 +481,20 @@ export function getOrderedCandidatePlan(
     })
   );
 
-  // Respect explicit legacy sub-model ID if someone sends one, putting it first in its group
-  const explicit = (requestedModel || "").trim();
-  const boostExplicit = (list: CandidateRoute[]): CandidateRoute[] => {
-    const idx = list.findIndex((c) => c.modelId === explicit);
-    if (idx <= 0) return list;
-    return [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)];
-  };
-
-  const orderedGroups: CandidateRoute[] = [];
-
+  // Strict provider isolation: never fall back across providers
   if (provider === "gemini") {
-    if (effectiveHasGemini) orderedGroups.push(...prioritizeHealthy(geminiPool));
-    if (allowGemini && hasXkiroKey) {
-      orderedGroups.push(...prioritizeHealthy(qwenPool));
-      orderedGroups.push(...prioritizeHealthy(metaPool));
-    }
-  } else if (provider === "meta") {
-    if (hasXkiroKey) {
-      orderedGroups.push(...prioritizeHealthy(boostExplicit(metaPool)));
-      orderedGroups.push(...prioritizeHealthy(qwenPool));
-    }
-    if (effectiveHasGemini) orderedGroups.push(...prioritizeHealthy(geminiPool));
-  } else {
-    if (hasXkiroKey) {
-      orderedGroups.push(...prioritizeHealthy(boostExplicit(qwenPool)));
-      orderedGroups.push(...prioritizeHealthy(metaPool));
-    }
-    if (effectiveHasGemini) orderedGroups.push(...prioritizeHealthy(geminiPool));
+    return effectiveHasGemini ? prioritizeHealthy(geminiPool) : [];
   }
-
-  return orderedGroups;
+  if (provider === "meta") {
+    return hasXkiroKey ? prioritizeHealthy(metaPool) : [];
+  }
+  if (provider === "deepseek") {
+    return effectiveHasOrcaRouter ? deepseekPool : [];
+  }
+  if (provider === "glm") {
+    return effectiveHasOrcaRouter ? glmPool : [];
+  }
+  return hasXkiroKey ? prioritizeHealthy(qwenPool) : [];
 }
 
 export function buildMergedModelCatalog(isPremium = false): {
@@ -410,8 +503,9 @@ export function buildMergedModelCatalog(isPremium = false): {
 } {
   const hasXkiroKey = Boolean(getXkiroApiKey());
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const anyAvailable = hasXkiroKey || hasGeminiKey;
+  const hasOrcaRouterKey = Boolean(getOrcaRouterApiKey());
   const geminiAvailable = isPremium && hasGeminiKey;
+  const orcaAvailable = isPremium && hasOrcaRouterKey;
 
   const models: ModelCatalogItem[] = [
     {
@@ -425,9 +519,9 @@ export function buildMergedModelCatalog(isPremium = false): {
       webSearch: true,
       featured: true,
       requiresKey: false,
-      available: anyAvailable,
+      available: hasXkiroKey,
       locked: false,
-      description: "Model Qwen serbaguna dengan dukungan alat dan penalaran",
+      description: "Qwen",
     },
     {
       id: "gemini",
@@ -442,7 +536,7 @@ export function buildMergedModelCatalog(isPremium = false): {
       requiresKey: false,
       available: geminiAvailable,
       locked: !isPremium,
-      description: "Model Gemini untuk riset, pemrograman, dan tugas multimodal",
+      description: "Gemini",
     },
     {
       id: "meta",
@@ -455,9 +549,39 @@ export function buildMergedModelCatalog(isPremium = false): {
       webSearch: true,
       featured: true,
       requiresKey: false,
-      available: anyAvailable,
+      available: hasXkiroKey,
       locked: false,
-      description: "Model Meta untuk analisis dan pembuatan kode terarah",
+      description: "Meta",
+    },
+    {
+      id: "deepseek",
+      label: "DeepSeek",
+      provider: "orcarouter",
+      ownedBy: "deepseek",
+      vision: false,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: orcaAvailable,
+      locked: !isPremium,
+      description: "DeepSeek",
+    },
+    {
+      id: "glm",
+      label: "GLM",
+      provider: "orcarouter",
+      ownedBy: "glm",
+      vision: false,
+      tools: true,
+      reasoning: true,
+      webSearch: true,
+      featured: true,
+      requiresKey: false,
+      available: orcaAvailable,
+      locked: !isPremium,
+      description: "GLM",
     },
   ];
 

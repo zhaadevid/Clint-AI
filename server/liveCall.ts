@@ -1,7 +1,13 @@
 import crypto from "crypto";
 import type { Express, Request, Response } from "express";
 import type http from "http";
-import { GoogleGenAI, Modality, type LiveServerMessage } from "@google/genai";
+import {
+  EndSensitivity,
+  GoogleGenAI,
+  Modality,
+  StartSensitivity,
+  type LiveServerMessage,
+} from "@google/genai";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { WebSocketServer, WebSocket } from "ws";
 import {
@@ -956,6 +962,7 @@ function buildCallSystemInstruction(params: {
     "- Sesuaikan ekspresi (ngambek, kesal/marah ringan, lembut, atau ceria) secara alami dengan isi obrolan.",
     '- Gunakan koreksi ucapan spontan seperti "eh, tunggu dulu..." atau "maksudku..." bila terasa wajar.',
     "- Variasikan panjang kalimat dan ritme napas; jangan menggunakan filler yang sama terus-menerus.",
+    "- JAWAB LANGSUNG ke inti pertanyaan pengguna tanpa bertele-tele, tanpa intro panjang, dan tanpa jeda basa-basi.",
     "- Prioritaskan respons yang alami, singkat, dan interaktif (umumnya satu sampai tiga kalimat kecuali pengguna memang meminta penjelasan panjang).",
     "- Sesuaikan bahasa dengan pengguna (utamanya Bahasa Indonesia percakapan sehari-hari memakai aku dan kamu; jika pengguna berbahasa Inggris atau meminta bahasa Jepang/lain, ikuti secara alami).",
     "- Tulis kata-kata secara utuh dan jelas agar pelafalan suara jernih: hindari singkatan chat seperti yg, dgn, utk, krn, bgt, dll, atau gak.",
@@ -995,14 +1002,13 @@ function extractNextSpokenSegment(
   isVoxCpm = true
 ): ExtractedSegment | null {
   const working = buffer.replace(/^\s+/, "");
-  // VoxCPM 2 sounds dramatically smoother and less slurred when given complete utterances
-  // instead of tiny 1-2 word fragments.
-  const minStrongLen = isVoxCpm ? 42 : 5;
-  const minPeriodLen = isVoxCpm ? 42 : 16;
-  const minCommaBuf = isVoxCpm ? 150 : 58;
-  const minCommaCut = isVoxCpm ? 88 : 42;
-  const hardSplitBuf = isVoxCpm ? 225 : 140;
-  const hardSplitCut = isVoxCpm ? 205 : 125;
+  // Stream the first sentence promptly so the AI answers immediately after the user asks.
+  const minStrongLen = isVoxCpm ? 10 : 4;
+  const minPeriodLen = isVoxCpm ? 12 : 10;
+  const minCommaBuf = isVoxCpm ? 70 : 44;
+  const minCommaCut = isVoxCpm ? 36 : 26;
+  const hardSplitBuf = isVoxCpm ? 145 : 120;
+  const hardSplitCut = isVoxCpm ? 125 : 100;
 
   if (working.length < minStrongLen) return null;
 
@@ -1767,8 +1773,12 @@ export function registerLiveCallRoutes(app: Express) {
           }
           flushRemaining();
           if (emittedAny) succeeded = true;
-        } catch {
+        } catch (err) {
           if (closed) return;
+          console.error(
+            "[Call Turn] Gemini stream failed, falling back:",
+            err instanceof Error ? err.message : err
+          );
           // Fall through to xKiro if nothing was emitted yet
         }
       }
@@ -1793,7 +1803,7 @@ export function registerLiveCallRoutes(app: Express) {
           fullSpoken = "";
           emittedAny = false;
           const splitter = new ThinkTagSplitter();
-          const timeoutSignal = AbortSignal.timeout(20000);
+          const timeoutSignal = AbortSignal.timeout(12000);
           try {
             const upstream = await fetch("https://xkiro.com/v1/chat/completions", {
               method: "POST",
@@ -1805,7 +1815,7 @@ export function registerLiveCallRoutes(app: Express) {
                 model,
                 messages,
                 stream: true,
-                max_tokens: 32768,
+                max_tokens: 1024,
                 reasoning_effort: "low",
                 reasoning: { effort: "low" },
                 enable_thinking: false,
@@ -2158,6 +2168,13 @@ export function attachLiveCallWebSocket(server: http.Server) {
               responseModalities: [Modality.AUDIO],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
+              realtimeInputConfig: {
+                automaticActivityDetection: {
+                  startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                  endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+                  silenceDurationMs: 400,
+                },
+              },
               speechConfig: {
                 voiceConfig: {
                   prebuiltVoiceConfig: { voiceName: geminiVoiceName },

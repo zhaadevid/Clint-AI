@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { AudioLines, Code2, PanelRightOpen } from "lucide-react";
+import { AudioLines } from "lucide-react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faBars,
@@ -38,7 +38,7 @@ import {
 import {
   DEFAULT_PREFERENCES,
   clearPendingJobs,
-  isGeminiModelId,
+  isPlanModelId,
   loadConversations,
   loadPendingJobs,
   loadPreferences,
@@ -153,7 +153,7 @@ const INITIAL_MODELS: ModelOption[] = [
     requiresKey: false,
     available: true,
     locked: false,
-    description: "Qwen melalui xKiro dengan rotasi otomatis saat limit",
+    description: "Qwen",
   },
   {
     id: "gemini",
@@ -168,7 +168,7 @@ const INITIAL_MODELS: ModelOption[] = [
     requiresKey: false,
     available: true,
     locked: true,
-    description: "Model Gemini untuk riset mendalam, pemrograman, dan tugas multimodal",
+    description: "Gemini",
   },
   {
     id: "meta",
@@ -183,7 +183,37 @@ const INITIAL_MODELS: ModelOption[] = [
     requiresKey: false,
     available: true,
     locked: false,
-    description: "Model Meta melalui xKiro dengan failover otomatis",
+    description: "Meta",
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    provider: "orcarouter",
+    ownedBy: "deepseek",
+    vision: false,
+    tools: true,
+    reasoning: true,
+    webSearch: true,
+    featured: true,
+    requiresKey: false,
+    available: true,
+    locked: true,
+    description: "DeepSeek",
+  },
+  {
+    id: "glm",
+    label: "GLM",
+    provider: "orcarouter",
+    ownedBy: "glm",
+    vision: false,
+    tools: true,
+    reasoning: true,
+    webSearch: true,
+    featured: true,
+    requiresKey: false,
+    available: true,
+    locked: true,
+    description: "GLM",
   },
 ];
 
@@ -588,6 +618,12 @@ export default function App() {
     step: BillingCheckoutStep;
   } | null>(null);
   const [showUpgradePage, setShowUpgradePage] = useState(false);
+  const [liveStreamUsage, setLiveStreamUsage] = useState<{
+    convId: string;
+    inputTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
+  } | null>(null);
   const [isStartingUpgrade, setIsStartingUpgrade] = useState(false);
   const pendingUpgradeAfterAuthRef = useRef(false);
   const isCreatingOrderRef = useRef(false);
@@ -877,7 +913,7 @@ export default function App() {
     (nextSub: SubscriptionStatus) => {
       subscriptionRef.current = nextSub;
       setSubscription(nextSub);
-      if (nextSub.geminiLocked && isGeminiModelId(preferencesRef.current.selectedModel)) {
+      if (nextSub.geminiLocked && isPlanModelId(preferencesRef.current.selectedModel)) {
         setPreferences((prev) => ({ ...prev, selectedModel: "qwen" }));
       }
     },
@@ -900,7 +936,7 @@ export default function App() {
         setModels(data.models);
         setPreferences((prev) => {
           const lockedOut =
-            data.subscription?.geminiLocked && isGeminiModelId(prev.selectedModel);
+            data.subscription?.geminiLocked && isPlanModelId(prev.selectedModel);
           const exists = data.models!.some((m) => m.id === prev.selectedModel);
           if ((lockedOut || !exists) && data.defaultModelId) {
             return { ...prev, selectedModel: data.defaultModelId };
@@ -1478,14 +1514,9 @@ export default function App() {
       return [] as WorkspaceFileInfo[];
     })();
     const targetHasProject = targetFiles.length > 0;
-    const targetIsMobile = isMobileWorkspaceProject({
-      appType: target?.appType,
-      files: targetFiles,
-      title: target?.title,
-    });
     const isDesktop =
       typeof window !== "undefined" ? window.innerWidth >= 1024 : false;
-    setIsIdeOpen(targetHasProject && !targetIsMobile && isDesktop);
+    setIsIdeOpen(targetHasProject && isDesktop);
   };
 
   const cancelServerJobForConv = useCallback((convId: string) => {
@@ -1660,6 +1691,29 @@ export default function App() {
     let flushTimer: number | null = null;
     let settledCleanly = false;
 
+    const baseInputTokens =
+      !isReplay && userText
+        ? estimateTokensFromText(userText) +
+          serializedHistory.reduce(
+            (sum, msg) => sum + estimateTokensFromText(msg.content),
+            0
+          ) +
+          userAttachments.reduce(
+            (sum, att) =>
+              sum + (att.isText && att.data ? estimateTokensFromText(att.data) : 256),
+            0
+          )
+        : 0;
+
+    if (!isReplay && baseInputTokens > 0) {
+      setLiveStreamUsage({
+        convId,
+        inputTokens: baseInputTokens,
+        outputTokens: 0,
+        reasoningTokens: 0,
+      });
+    }
+
     const updateTaskData = (
       updater: (prev: TaskExecutionData) => TaskExecutionData,
       markVisible = true
@@ -1705,6 +1759,14 @@ export default function App() {
       }
       if (thoughtChunk) {
         collectedThoughtText += thoughtChunk;
+      }
+      if (!isReplay) {
+        setLiveStreamUsage({
+          convId,
+          inputTokens: baseInputTokens,
+          outputTokens: estimateTokensFromText(collectedAssistantText),
+          reasoningTokens: estimateTokensFromText(collectedThoughtText),
+        });
       }
 
       setConversations((prev) =>
@@ -2023,11 +2085,11 @@ export default function App() {
                 if (
                   hadNoFilesYet &&
                   files.length > 0 &&
-                  !isMobileFiles &&
                   activeIdRef.current === convId &&
                   typeof window !== "undefined" &&
                   window.innerWidth >= 1024
                 ) {
+                  setActiveArtifact(null);
                   setIsIdeOpen(true);
                 }
               } else if (payload.event === "verification" && payload.verification) {
@@ -2301,8 +2363,11 @@ export default function App() {
         });
       }
 
+      setLiveStreamUsage((prev) => (prev?.convId === convId ? null : prev));
+
       if (!isReplay && userText) {
         const estimatedInputTokens =
+          baseInputTokens ||
           estimateTokensFromText(userText) +
           serializedHistory.reduce(
             (sum, msg) => sum + estimateTokensFromText(msg.content),
@@ -2674,7 +2739,7 @@ export default function App() {
           setPreferences((prev) => ({ ...prev, selectedModel: "qwen" }));
           throw new Error(
             errData.error ||
-              "Model Gemini terkunci. Aktifkan paket Plan untuk menggunakan model Gemini."
+              "Model ini terkunci. Aktifkan paket Plan untuk menggunakan Gemini, DeepSeek & GLM."
           );
         }
         if (response.status === 429) {
@@ -2694,9 +2759,19 @@ export default function App() {
           limitErr.resetAt = resetAt;
           throw limitErr;
         }
-        throw new Error(
-          errData.error || `Gagal menghubungi server (${response.status}).`
-        );
+        const errMessage =
+          errData.error || `Gagal menghubungi server (${response.status}).`;
+        if (/rate\s*exceeded/i.test(errMessage)) {
+          const resetAt = Date.now() + 60_000;
+          const limitErr = new Error(errMessage) as Error & {
+            isRateLimit?: boolean;
+            resetAt?: number;
+          };
+          limitErr.isRateLimit = true;
+          limitErr.resetAt = resetAt;
+          throw limitErr;
+        }
+        throw new Error(errMessage);
       }
 
       return await consumeJobSseResponse({
@@ -3733,7 +3808,7 @@ export default function App() {
       setDraftAppType(options.appType);
     }
     if (options?.selectedModel) {
-      if (subscriptionRef.current.geminiLocked && isGeminiModelId(options.selectedModel)) {
+      if (subscriptionRef.current.geminiLocked && isPlanModelId(options.selectedModel)) {
         void handleStartUpgrade();
         return;
       }
@@ -4012,7 +4087,7 @@ export default function App() {
           onChangeAppType={handleChangeAppType}
           selectedModel={preferences.selectedModel}
           onSelectModel={(modelId) => {
-            if (subscription.geminiLocked && isGeminiModelId(modelId)) {
+            if (subscription.geminiLocked && isPlanModelId(modelId)) {
               void handleStartUpgrade();
               return;
             }
@@ -4105,43 +4180,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsSidebarOpen((v) => !v)}
-                className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)]"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--claude-text-muted)] hover:text-[var(--claude-text)] hover:bg-[var(--claude-hover)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] shrink-0"
                 title={isSidebarOpen ? "Tutup bilah sisi" : "Buka bilah sisi"}
                 aria-label={isSidebarOpen ? "Tutup bilah sisi" : "Buka bilah sisi"}
               >
                 <FontAwesomeIcon icon={faBars} className="text-[15px]" />
               </button>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {activeArtifact && (
-                <button
-                  type="button"
-                  onClick={() => setActiveArtifact(null)}
-                  className="lg:hidden px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-surface)] border border-[var(--claude-border)] text-[var(--claude-text)] whitespace-nowrap shrink-0"
-                >
-                  Tutup Artefak
-                </button>
-              )}
-              {hasIdeProject && (
-                <button
-                  type="button"
-                  onClick={() => setIsIdeOpen((v) => !v)}
-                  className={`hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-full border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--claude-accent)] ${
-                    isIdeOpen
-                      ? "bg-[var(--claude-accent)]/12 border-[var(--claude-accent)]/35 text-[var(--claude-accent)]"
-                      : "bg-[var(--claude-surface)] hover:bg-[var(--claude-hover)] border-[var(--claude-border)] text-[var(--claude-text)]"
-                  }`}
-                  title={isIdeOpen ? "Sembunyikan Agent IDE" : "Buka Agent IDE"}
-                >
-                  {isIdeOpen ? (
-                    <Code2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <PanelRightOpen className="w-3.5 h-3.5" />
-                  )}
-                  <span>Agent IDE</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -4155,6 +4199,18 @@ export default function App() {
                 <AstroidIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>Tingkatkan</span>
               </button>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {activeArtifact && (
+                <button
+                  type="button"
+                  onClick={() => setActiveArtifact(null)}
+                  className="lg:hidden px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--claude-surface)] border border-[var(--claude-border)] text-[var(--claude-text)] whitespace-nowrap shrink-0"
+                >
+                  Tutup Artefak
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleOpenCall}
@@ -4202,7 +4258,7 @@ export default function App() {
                   models={models}
                   selectedModel={preferences.selectedModel}
                   onSelectModel={(modelId) => {
-                    if (subscription.geminiLocked && isGeminiModelId(modelId)) {
+                    if (subscription.geminiLocked && isPlanModelId(modelId)) {
                       void handleStartUpgrade();
                       return;
                     }
@@ -4223,6 +4279,11 @@ export default function App() {
                   autoFocus={isDesktopViewport}
                   contextUsage={contextUsage}
                   maxContextTokens={maxContextTokens}
+                  liveStreamDelta={
+                    liveStreamUsage && activeId && liveStreamUsage.convId === activeId
+                      ? liveStreamUsage
+                      : undefined
+                  }
                   isContextLimited={isContextLimited}
                   onContextResetCheck={checkAndResetContextUsage}
                 />
@@ -4292,7 +4353,7 @@ export default function App() {
                     models={models}
                     selectedModel={preferences.selectedModel}
                     onSelectModel={(modelId) => {
-                      if (subscription.geminiLocked && isGeminiModelId(modelId)) {
+                      if (subscription.geminiLocked && isPlanModelId(modelId)) {
                         void handleStartUpgrade();
                         return;
                       }
@@ -4313,6 +4374,11 @@ export default function App() {
                     placeholder="Mode Kerja"
                     contextUsage={contextUsage}
                     maxContextTokens={maxContextTokens}
+                    liveStreamDelta={
+                      liveStreamUsage && activeId && liveStreamUsage.convId === activeId
+                        ? liveStreamUsage
+                        : undefined
+                    }
                     isContextLimited={isContextLimited}
                     onContextResetCheck={checkAndResetContextUsage}
                   />
@@ -4464,7 +4530,6 @@ export default function App() {
         onConnectGoogleWorkspace={handleConnectGoogleWorkspace}
         onDisconnectGoogleWorkspace={handleDisconnectGoogleWorkspace}
         onConnectThirdPartyOAuth={handleConnectThirdPartyOAuth}
-        onConnectPluginToken={handleConnectPluginToken}
         onDisconnectPlugin={handleDisconnectPlugin}
         onInsertMention={handleInsertPluginMention}
       />

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeft,
-  ExternalLink,
   Loader2,
   QrCode,
   RefreshCw,
@@ -94,14 +93,70 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [qrFallbackToDataUri, setQrFallbackToDataUri] = useState(false);
   const [qrImageBroken, setQrImageBroken] = useState(false);
-  const [secondsToNextPoll, setSecondsToNextPoll] = useState(5);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
 
   const checkInFlightRef = useRef(false);
+  const localPollInFlightRef = useRef(false);
+  const lastRemoteCheckRef = useRef(0);
+  const cooldownSecondsRef = useRef(0);
+
+  useEffect(() => {
+    cooldownSecondsRef.current = cooldownSeconds;
+  }, [cooldownSeconds]);
 
   useEffect(() => {
     setQrFallbackToDataUri(false);
     setQrImageBroken(false);
   }, [order.orderId, order.qrUrl, order.qrisImage]);
+
+  // Countdown for manual check button cooldown
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSeconds]);
+
+  const applyOrderResult = useCallback(
+    (
+      nextOrder: BillingOrder,
+      nextSubscription?: SubscriptionStatus,
+      manual = false,
+      meta?: { throttled?: boolean; retryAfterSeconds?: number; message?: string }
+    ) => {
+      onOrderUpdated(nextOrder);
+      if (nextSubscription) {
+        onSubscriptionUpdated(nextSubscription);
+      }
+      if (nextOrder.status === "success") {
+        setStatusNote(null);
+        setCooldownSeconds(0);
+        onStepChange("receipt");
+      } else if (nextOrder.status === "expired") {
+        setCooldownSeconds(0);
+        setStatusNote("Masa berlaku kode QRIS telah habis.");
+      } else if (nextOrder.status === "failed") {
+        setCooldownSeconds(0);
+        setStatusNote("Pembayaran dibatalkan atau gagal diproses.");
+      } else if (meta?.throttled) {
+        const waitSec = Math.max(1, meta.retryAfterSeconds ?? 20);
+        setCooldownSeconds(waitSec);
+        if (manual) {
+          setStatusNote(
+            meta.message ||
+              `Status baru saja diperiksa. Pembayaran dipantau otomatis, coba cek manual lagi dalam ${waitSec} detik.`
+          );
+        }
+      } else if (manual) {
+        setCooldownSeconds(20);
+        setStatusNote(
+          "Pembayaran masih berstatus Pending. Silakan selesaikan scan QRIS."
+        );
+      }
+    },
+    [onOrderUpdated, onStepChange, onSubscriptionUpdated]
+  );
 
   const handleInitiatePayment = async () => {
     if (isInitiatingPay) return;
@@ -129,7 +184,8 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
       if (data.order.status === "success") {
         onStepChange("receipt");
       } else {
-        setSecondsToNextPoll(5);
+        setCooldownSeconds(0);
+        lastRemoteCheckRef.current = Date.now();
         onStepChange("qris");
       }
     } catch (err) {
@@ -143,10 +199,36 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
     }
   };
 
+  // Reads only our server/DB order record updated by BuatQris webhook (no upstream rate-limit cost)
+  const syncOrderFromLocal = useCallback(async () => {
+    if (localPollInFlightRef.current) return;
+    localPollInFlightRef.current = true;
+    try {
+      const res = await apiFetch(
+        `/api/billing/orders/${encodeURIComponent(order.orderId)}`
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        order?: BillingOrder;
+        subscription?: SubscriptionStatus;
+      };
+      if (!res.ok || !data.order) return;
+      if (data.order.status !== "pending") {
+        applyOrderResult(data.order, data.subscription, false);
+      }
+    } catch {
+      // silent background sync
+    } finally {
+      localPollInFlightRef.current = false;
+    }
+  }, [order.orderId, applyOrderResult]);
+
+  // Calls upstream BuatQris check_status through server-side cooldown guard
   const checkOrderStatus = useCallback(
     async (manual: boolean) => {
       if (checkInFlightRef.current) return;
+      if (manual && cooldownSecondsRef.current > 0) return;
       checkInFlightRef.current = true;
+      lastRemoteCheckRef.current = Date.now();
       if (manual) {
         setIsCheckingStatus(true);
         setErrorMsg(null);
@@ -158,6 +240,9 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
         const data = (await res.json().catch(() => ({}))) as {
           order?: BillingOrder;
           subscription?: SubscriptionStatus;
+          throttled?: boolean;
+          retryAfterSeconds?: number;
+          message?: string;
           error?: string;
         };
         if (!res.ok || !data.order) {
@@ -169,22 +254,11 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
           }
           return;
         }
-        onOrderUpdated(data.order);
-        if (data.subscription) {
-          onSubscriptionUpdated(data.subscription);
-        }
-        if (data.order.status === "success") {
-          setStatusNote(null);
-          onStepChange("receipt");
-        } else if (data.order.status === "expired") {
-          setStatusNote("Masa berlaku kode QRIS telah habis.");
-        } else if (data.order.status === "failed") {
-          setStatusNote("Pembayaran dibatalkan atau gagal diproses.");
-        } else if (manual) {
-          setStatusNote(
-            "Pembayaran masih berstatus Pending. Silakan selesaikan scan QRIS."
-          );
-        }
+        applyOrderResult(data.order, data.subscription, manual, {
+          throttled: data.throttled,
+          retryAfterSeconds: data.retryAfterSeconds,
+          message: data.message,
+        });
       } catch (err) {
         if (manual) {
           setErrorMsg(
@@ -195,32 +269,37 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
         }
       } finally {
         checkInFlightRef.current = false;
-        setSecondsToNextPoll(5);
         if (manual) {
           setIsCheckingStatus(false);
         }
       }
     },
-    [order.orderId, onOrderUpdated, onStepChange, onSubscriptionUpdated]
+    [order.orderId, applyOrderResult]
   );
 
-  // Automatic server-side status check every 5 seconds while on QRIS step
+  // Fast local webhook sync (every 4s) + gentle upstream backup check (every 30s)
   useEffect(() => {
     if (step !== "qris" || order.status !== "pending") return;
 
-    const pollTimer = window.setInterval(() => {
-      void checkOrderStatus(false);
-    }, 5000);
+    if (lastRemoteCheckRef.current === 0) {
+      lastRemoteCheckRef.current = Date.now();
+    }
 
-    const countdownTimer = window.setInterval(() => {
-      setSecondsToNextPoll((prev) => (prev <= 1 ? 5 : prev - 1));
-    }, 1000);
+    const localTimer = window.setInterval(() => {
+      void syncOrderFromLocal();
+    }, 4000);
+
+    const backupRemoteTimer = window.setInterval(() => {
+      if (Date.now() - lastRemoteCheckRef.current >= 28_000) {
+        void checkOrderStatus(false);
+      }
+    }, 30_000);
 
     return () => {
-      window.clearInterval(pollTimer);
-      window.clearInterval(countdownTimer);
+      window.clearInterval(localTimer);
+      window.clearInterval(backupRemoteTimer);
     };
-  }, [step, order.status, checkOrderStatus]);
+  }, [step, order.status, syncOrderFromLocal, checkOrderStatus]);
 
   const activeQrSrc =
     (!qrFallbackToDataUri && order.qrUrl) || order.qrisImage || "";
@@ -412,7 +491,7 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
                   <div className="flex h-60 w-60 flex-col items-center justify-center gap-3 text-[#4A4741]">
                     <QrCode className="size-12 text-[#8E8A80]" />
                     <p className="text-[12.5px] leading-snug">
-                      Gambar QRIS gagal dimuat di browser. Gunakan tautan pembayaran di bawah atau coba buat ulang.
+                      Gambar QRIS gagal dimuat di browser. Silakan coba buat order baru.
                     </p>
                   </div>
                 )}
@@ -428,9 +507,7 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
                   }`}
                 >
                   <RefreshCw className="size-3.5 animate-spin text-[#C25A38] dark:text-[#D97757]" />
-                  <span>
-                    Pemeriksaan otomatis setiap 5 detik ({secondsToNextPoll}d)
-                  </span>
+                  <span>Menunggu konfirmasi pembayaran otomatis...</span>
                 </div>
               )}
 
@@ -466,7 +543,7 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={isCheckingStatus}
+                    disabled={isCheckingStatus || cooldownSeconds > 0}
                     onClick={() => void checkOrderStatus(true)}
                     className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-full bg-[#C25A38] px-6 py-3 text-[14.5px] font-medium text-white shadow-sm transition-all hover:bg-[#AE4D2D] disabled:opacity-60 cursor-pointer"
                   >
@@ -475,26 +552,12 @@ export const BillingCheckoutPage: React.FC<BillingCheckoutPageProps> = ({
                         <Loader2 className="size-4 animate-spin" />
                         <span>Memeriksa status...</span>
                       </>
+                    ) : cooldownSeconds > 0 ? (
+                      <span>Tunggu {cooldownSeconds}d</span>
                     ) : (
                       <span>Cek status</span>
                     )}
                   </button>
-                )}
-
-                {order.paymentUrl && (
-                  <a
-                    href={order.paymentUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`w-full inline-flex items-center justify-center gap-1.5 rounded-full border px-4 py-2.5 text-[13px] font-medium transition-colors ${
-                      isDark
-                        ? "border-[#3E3E3A] bg-[#1A1917] text-[#CFCBC2] hover:border-[#D97757]"
-                        : "border-[#E4E1D8] bg-[#FAF9F5] text-[#4A4741] hover:border-[#C25A38]"
-                    }`}
-                  >
-                    <span>Halaman Pembayaran Resmi</span>
-                    <ExternalLink className="size-3.5" />
-                  </a>
                 )}
               </div>
             </div>

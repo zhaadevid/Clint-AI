@@ -72,6 +72,16 @@ import {
   isMobileWorkspaceFilePath,
 } from "./src/utils/projectReset.ts";
 import {
+  buildPreviewSynthPrompt,
+  computePreviewCacheKey,
+  detectPreviewTarget,
+  extractRenderedHtml,
+  getCachedPreview,
+  runCodePreview,
+  setCachedPreview,
+  type PreviewSourceFile,
+} from "./server/previewRuntime.ts";
+import {
   createBackgroundJob,
   getBackgroundJob,
   listBackgroundJobsForUser,
@@ -97,8 +107,12 @@ import {
   DEEP_REASONING_MODEL_ID,
   buildMergedModelCatalog,
   getClintModelMeta,
+  getOpenAiCompatEndpoint,
+  getOrcaRouterApiKey,
+  getProviderDisplayName,
   getXkiroApiKey,
   getOrderedCandidatePlan,
+  isPremiumOnlyProvider,
   markModelRateLimited,
   clearModelCooldown,
   refreshXkiroModelCatalog,
@@ -1996,7 +2010,7 @@ const CHAT_TOOLS = [
     type: "function" as const,
     name: "mcpCallPlugin",
     description:
-      "Call a tool on an installed & connected MCP plugin (Google Drive, Google Calendar, Gmail, Supabase, Vercel, Canva, Figma).",
+      "Call a tool on an installed & connected MCP plugin (Google Drive, Google Calendar, Gmail, Supabase, Vercel).",
     parameters: {
       type: "object",
       properties: {
@@ -2011,7 +2025,6 @@ const CHAT_TOOLS = [
             "google-forms",
             "google-meet",
             "youtube",
-            "google-maps",
             "supabase",
             "vercel",
           ],
@@ -2606,11 +2619,7 @@ function isMobileProjectFiles(files: Array<{ path: string }>): boolean {
 }
 
 function sanitizePublicModelId(modelId: string): string {
-  return modelId
-    .replace(/:free$/i, "")
-    .replace(/\b(free|gratis)\b/gi, "")
-    .replace(/[-/]\s*$/, "")
-    .trim();
+  return getProviderDisplayName(modelId);
 }
 
 app.get("/api/workspace/:taskId/files", (req, res) => {
@@ -2866,21 +2875,20 @@ app.post("/api/ide/inline-edit", async (req, res) => {
     const editUid = (req as AuthenticatedRequest).authUser?.uid || "";
     const editSub = await getUserSubscriptionStatus(editUid);
     const editProvider = resolveUnifiedProvider(requestedModel);
-    if (editProvider === "gemini" && !editSub.isPremium) {
+    const editDisplayName = getProviderDisplayName(editProvider);
+    if (isPremiumOnlyProvider(editProvider) && !editSub.isPremium) {
       res.status(403).json({
-        error: "Model Gemini terkunci. Berlangganan Plan (Rp 50.000/bulan) untuk membuka Gemini & Context 3M.",
+        error: `Model ${editDisplayName} terkunci. Berlangganan Plan (Rp 50.000/bulan) untuk membuka Gemini, DeepSeek, GLM & Context 3M.`,
         code: "PREMIUM_REQUIRED",
       });
       return;
     }
 
     const xkiroKey = getXkiroApiKey();
+    const orcaKey = getOrcaRouterApiKey();
     const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
     const hasXkiroKey = Boolean(xkiroKey);
-    if (!hasGeminiKey && !hasXkiroKey) {
-      res.status(503).json({ error: "Konfigurasi model AI belum tersedia." });
-      return;
-    }
+    const hasOrcaKey = Boolean(orcaKey);
 
     void refreshXkiroModelCatalog();
     const candidates = getOrderedCandidatePlan(
@@ -2888,8 +2896,13 @@ app.post("/api/ide/inline-edit", async (req, res) => {
       "task",
       hasGeminiKey,
       hasXkiroKey,
-      editSub.isPremium
+      editSub.isPremium,
+      hasOrcaKey
     );
+    if (candidates.length === 0) {
+      res.status(503).json({ error: `Konfigurasi model ${editDisplayName} belum tersedia.` });
+      return;
+    }
     const systemPrompt =
       "Kamu adalah mesin Inline AI Code Editor presisi tinggi. Tugasmu hanya mengembalikan isi kode lengkap file yang sudah diperbarui sesuai instruksi pengguna, tanpa penjelasan, tanpa komentar pembuka/penutup, dan tanpa pembungkus markdown kecuali diperlukan oleh format asli file (misal .md). Pertahankan indentasi, tipe, dan fungsi lain yang tidak diminta diubah.";
     const userPrompt = [
@@ -2922,12 +2935,14 @@ app.post("/api/ide/inline-edit", async (req, res) => {
             res.json({ editedCode: out, modelUsed: sanitizePublicModelId(candidate.modelId) });
             return;
           }
-        } else if (xkiroKey) {
-          const resp = await fetch("https://xkiro.com/v1/chat/completions", {
+        } else {
+          const compat = getOpenAiCompatEndpoint(candidate.backend);
+          if (!compat.apiKey) continue;
+          const resp = await fetch(compat.url, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              Authorization: `Bearer ${xkiroKey}`,
+              Authorization: `Bearer ${compat.apiKey}`,
             },
             body: JSON.stringify({
               model: candidate.modelId,
@@ -2971,6 +2986,266 @@ app.post("/api/ide/inline-edit", async (req, res) => {
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : "Gagal menjalankan inline AI edit.",
+    });
+  }
+});
+
+async function handleGenerateResultPreview(params: {
+  req: express.Request;
+  res: express.Response;
+  files: PreviewSourceFile[];
+  preferredLang?: string;
+  theme: "light" | "dark";
+  stdin?: string;
+  forceRefresh?: boolean;
+}) {
+  const { req, res, files, preferredLang, theme, stdin, forceRefresh } = params;
+  if (files.length === 0) {
+    res.status(400).json({ error: "Tidak ada berkas sumber untuk dipratinjau." });
+    return;
+  }
+
+  const detection = detectPreviewTarget(files, preferredLang);
+  if (detection.mode === "executable-cli") {
+    const execResult = await runCodePreview({
+      files,
+      detection,
+      stdin,
+    });
+    res.json({
+      kind: "console",
+      language: detection.language,
+      languageLabel: detection.languageLabel,
+      isMobileFrame: false,
+      execution: execResult,
+      cached: false,
+    });
+    return;
+  }
+
+  const cacheKey = computePreviewCacheKey(files, `${detection.language}:${theme}`);
+  if (!forceRefresh) {
+    const cached = getCachedPreview(cacheKey);
+    if (cached) {
+      res.json({ ...cached, cached: true });
+      return;
+    }
+  }
+
+  const uid = (req as AuthenticatedRequest).authUser?.uid || "";
+  const sub = await getUserSubscriptionStatus(uid);
+  const xkiroKey = getXkiroApiKey();
+  const orcaKey = getOrcaRouterApiKey();
+  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const hasXkiroKey = Boolean(xkiroKey);
+  const hasOrcaKey = Boolean(orcaKey);
+
+  if (!hasGeminiKey && !hasXkiroKey && !hasOrcaKey) {
+    res.status(503).json({
+      error: `Runtime ${detection.languageLabel} tidak terpasang di host dan kunci mesin perender pratinjau belum tersedia.`,
+    });
+    return;
+  }
+
+  const requestedModel =
+    sub.isPremium && hasGeminiKey ? "gemini" : hasXkiroKey ? "qwen" : "deepseek";
+  const candidates = getOrderedCandidatePlan(
+    requestedModel,
+    "task",
+    hasGeminiKey,
+    hasXkiroKey,
+    sub.isPremium,
+    hasOrcaKey
+  );
+
+  const { systemInstruction, userPrompt } = buildPreviewSynthPrompt({
+    files,
+    detection,
+    theme,
+  });
+
+  let lastError = `Gagal merender pratinjau ${detection.languageLabel}.`;
+  for (const candidate of candidates) {
+    try {
+      let rawText = "";
+      if (candidate.backend === "gemini") {
+        const ai = getAiClient();
+        const interaction = await ai.interactions.create({
+          model: candidate.modelId,
+          system_instruction: systemInstruction,
+          input: userPrompt,
+          generation_config: {
+            thinking_level: "low",
+            max_output_tokens: 16384,
+          },
+          store: false,
+        });
+        rawText = interaction.output_text ?? "";
+      } else {
+        const compat = getOpenAiCompatEndpoint(candidate.backend);
+        if (!compat.apiKey) continue;
+        const resp = await fetch(compat.url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${compat.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: candidate.modelId,
+            messages: [
+              { role: "system", content: systemInstruction },
+              { role: "user", content: userPrompt },
+            ],
+            temperature: 0.2,
+            max_tokens: 16384,
+          }),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!resp.ok) {
+          if (resp.status === 429 || resp.status >= 500) {
+            markModelRateLimited(candidate.modelId);
+          }
+          lastError = `Gagal merender pratinjau (HTTP ${resp.status}).`;
+          continue;
+        }
+        const json = (await resp.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        rawText = (json?.choices?.[0]?.message?.content ?? "")
+          .replace(/<think>[\s\S]*?<\/think>/gi, "")
+          .trim();
+        if (rawText) {
+          clearModelCooldown(candidate.modelId);
+        }
+      }
+
+      const html = extractRenderedHtml(rawText);
+      if (html) {
+        const payload = {
+          kind: detection.mode === "synthesized-cli" ? "synthesized-console" : "html",
+          language: detection.language,
+          languageLabel: detection.languageLabel,
+          isMobileFrame: detection.isMobileFrame,
+          html,
+          cached: false,
+        };
+        setCachedPreview(cacheKey, payload);
+        res.json(payload);
+        return;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  res.status(502).json({ error: lastError });
+}
+
+app.post("/api/workspace/:taskId/preview-result", async (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
+  try {
+    const taskId = String(req.params.taskId || "").trim();
+    const body = getObjectBody(req.body);
+    const theme = body.theme === "dark" ? "dark" : "light";
+    const stdin = typeof body.stdin === "string" ? body.stdin : undefined;
+    const forceRefresh = body.forceRefresh === true;
+
+    const summaries = workspaceListFiles(taskId).filter(
+      (f) => !/(?:^|\/)(?:node_modules|dist|build|\.git|\.dart_tool|__pycache__)\//i.test(f.path)
+    );
+    const files: PreviewSourceFile[] = [];
+    for (const s of summaries.slice(0, 28)) {
+      try {
+        const doc = workspaceReadFile(taskId, s.path);
+        files.push({ path: doc.path, content: doc.content, language: doc.language });
+      } catch {
+        // skip unreadable/binary files
+      }
+    }
+
+    await handleGenerateResultPreview({
+      req,
+      res,
+      files,
+      theme,
+      stdin,
+      forceRefresh,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Gagal menyiapkan pratinjau hasil.",
+    });
+  }
+});
+
+app.post("/api/preview/code-result", apiAiLimiter, async (req, res) => {
+  if (!isAllowedRequestOrigin(req)) {
+    res.status(403).json({ error: "Origin permintaan tidak diizinkan." });
+    return;
+  }
+  try {
+    const body = getObjectBody(req.body);
+    const code = typeof body.code === "string" ? body.code.slice(0, 80_000) : "";
+    const language = typeof body.language === "string" ? body.language.trim().slice(0, 32) : "";
+    const filename = typeof body.filename === "string" ? body.filename.trim().slice(0, 120) : "";
+    const theme = body.theme === "dark" ? "dark" : "light";
+    const stdin = typeof body.stdin === "string" ? body.stdin : undefined;
+    const forceRefresh = body.forceRefresh === true;
+
+    if (!code.trim()) {
+      res.status(400).json({ error: "Kode tidak boleh kosong." });
+      return;
+    }
+
+    const extMap: Record<string, string> = {
+      dart: "main.dart",
+      flutter: "main.dart",
+      kotlin: "MainActivity.kt",
+      kt: "MainActivity.kt",
+      java: "Main.java",
+      swift: "ContentView.swift",
+      cpp: "main.cpp",
+      "c++": "main.cpp",
+      cc: "main.cpp",
+      c: "main.c",
+      python: "main.py",
+      py: "main.py",
+      go: "main.go",
+      golang: "main.go",
+      rust: "main.rs",
+      rs: "main.rs",
+      cs: "Program.cs",
+      csharp: "Program.cs",
+      php: "index.php",
+      ruby: "main.rb",
+      rb: "main.rb",
+      javascript: "index.js",
+      js: "index.js",
+      typescript: "index.ts",
+      ts: "index.ts",
+      xml: "res/layout/activity_main.xml",
+    };
+
+    const entryPath =
+      filename && !filename.includes("..") && !filename.startsWith("/")
+        ? filename
+        : extMap[language.toLowerCase()] || `main.${language.toLowerCase().replace(/[^a-z0-9]/g, "") || "txt"}`;
+
+    await handleGenerateResultPreview({
+      req,
+      res,
+      files: [{ path: entryPath, content: code, language }],
+      preferredLang: language,
+      theme,
+      stdin,
+      forceRefresh,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Gagal menyiapkan pratinjau hasil kode.",
     });
   }
 });
@@ -3230,9 +3505,10 @@ app.post("/api/chat", async (req, res) => {
 
   const requestedModel = (model || "").trim() || "qwen";
   const resolvedProvider = resolveUnifiedProvider(requestedModel);
-  if (resolvedProvider === "gemini" && !chatSub.isPremium) {
+  const resolvedDisplayName = getProviderDisplayName(resolvedProvider);
+  if (isPremiumOnlyProvider(resolvedProvider) && !chatSub.isPremium) {
     res.status(403).json({
-      error: "Model Gemini terkunci. Silakan berlangganan Paket Plan (Rp 50.000/bulan) untuk membuka Gemini & Context 3M.",
+      error: `Model ${resolvedDisplayName} terkunci. Silakan berlangganan Paket Plan (Rp 50.000/bulan) untuk membuka Gemini, DeepSeek, GLM & Context 3M.`,
       code: "PREMIUM_REQUIRED",
     });
     return;
@@ -3261,12 +3537,14 @@ app.post("/api/chat", async (req, res) => {
   }
 
   const xkiroKey = getXkiroApiKey();
+  const orcaKey = getOrcaRouterApiKey();
   const candidatePlan = getOrderedCandidatePlan(
     requestedModel,
     "chat",
     Boolean(ai),
     Boolean(xkiroKey),
-    chatSub.isPremium
+    chatSub.isPremium,
+    Boolean(orcaKey)
   );
   if (candidatePlan.length === 0) {
     if (resolvedProvider === "gemini" && geminiInitErr) {
@@ -3275,7 +3553,7 @@ app.post("/api/chat", async (req, res) => {
       return;
     }
     res.status(400).json({
-      error: "Kunci API model belum tersedia. Silakan periksa panel Settings > Secrets.",
+      error: `Kunci API untuk ${resolvedDisplayName} belum tersedia. Silakan periksa konfigurasi server.`,
     });
     return;
   }
@@ -4558,9 +4836,13 @@ app.post("/api/chat", async (req, res) => {
     };
   };
 
-  const runXkiroLoop = async (targetXkiroModel: string) => {
-    if (!xkiroKey) {
-      throw new Error("XKIRO_KEY_MISSING");
+  const runXkiroLoop = async (
+    targetXkiroModel: string,
+    backend: "xkiro" | "orcarouter" = "xkiro"
+  ) => {
+    const compatEndpoint = getOpenAiCompatEndpoint(backend);
+    if (!compatEndpoint.apiKey) {
+      throw new Error(`${compatEndpoint.label.toUpperCase()}_KEY_MISSING`);
     }
     const candidateMeta = getClintModelMeta(targetXkiroModel);
     const supportsVision = Boolean(candidateMeta?.vision ?? true);
@@ -4683,11 +4965,11 @@ app.post("/api/chat", async (req, res) => {
       const timeoutCtrl = createIdleTimeoutController(65_000, 300_000, upstreamAbort.signal);
       let upstream: Response;
       try {
-        upstream = await fetch("https://xkiro.com/v1/chat/completions", {
+        upstream = await fetch(compatEndpoint.url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${xkiroKey}`,
+            Authorization: `Bearer ${compatEndpoint.apiKey}`,
           },
           body: JSON.stringify(bodyPayload),
           signal: timeoutCtrl.signal,
@@ -4705,7 +4987,7 @@ app.post("/api/chat", async (req, res) => {
         const errBody = await upstream.text().catch(() => "");
         timeoutCtrl.cleanup();
         throw new Error(
-          `xKiro API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
+          `${compatEndpoint.label} API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
         );
       }
 
@@ -5276,8 +5558,8 @@ app.post("/api/chat", async (req, res) => {
     for (let idx = 0; idx < candidatePlan.length && !clientClosed; idx++) {
       const candidate = candidatePlan[idx];
       try {
-        if (candidate.backend === "xkiro") {
-          await runXkiroLoop(candidate.modelId);
+        if (candidate.backend === "xkiro" || candidate.backend === "orcarouter") {
+          await runXkiroLoop(candidate.modelId, candidate.backend);
         } else {
           await runGeminiWithRetry(candidate.modelId);
         }
@@ -5908,7 +6190,7 @@ const TASK_TOOLS = [
     type: "function" as const,
     name: "mcpCallPlugin",
     description:
-      "Execute an MCP tool on one of the user's connected external plugins (Google Drive, Google Calendar, Gmail, Supabase, Vercel, Canva, Figma).",
+      "Execute an MCP tool on one of the user's connected external plugins (Google Drive, Google Calendar, Gmail, Supabase, Vercel).",
     parameters: {
       type: "object",
       properties: {
@@ -5923,7 +6205,6 @@ const TASK_TOOLS = [
             "google-forms",
             "google-meet",
             "youtube",
-            "google-maps",
             "supabase",
             "vercel",
           ],
@@ -6231,9 +6512,10 @@ app.post("/api/task", async (req, res) => {
   }
   const requestedModel = (model || "").trim() || "qwen";
   const resolvedProvider = resolveUnifiedProvider(requestedModel);
-  if (resolvedProvider === "gemini" && !taskSub.isPremium) {
+  const resolvedDisplayName = getProviderDisplayName(resolvedProvider);
+  if (isPremiumOnlyProvider(resolvedProvider) && !taskSub.isPremium) {
     res.status(403).json({
-      error: "Model Gemini terkunci. Silakan berlangganan Paket Plan (Rp 50.000/bulan) untuk membuka Gemini & Context 3M.",
+      error: `Model ${resolvedDisplayName} terkunci. Silakan berlangganan Paket Plan (Rp 50.000/bulan) untuk membuka Gemini, DeepSeek, GLM & Context 3M.`,
       code: "PREMIUM_REQUIRED",
     });
     return;
@@ -6289,12 +6571,14 @@ app.post("/api/task", async (req, res) => {
   }
 
   const xkiroKey = getXkiroApiKey();
+  const orcaKey = getOrcaRouterApiKey();
   const candidatePlan = getOrderedCandidatePlan(
     requestedModel,
     isBuildRequest ? "task" : "chat",
     Boolean(ai),
     Boolean(xkiroKey),
-    taskSub.isPremium
+    taskSub.isPremium,
+    Boolean(orcaKey)
   );
   if (candidatePlan.length === 0) {
     if (resolvedProvider === "gemini" && geminiInitErr) {
@@ -6303,7 +6587,7 @@ app.post("/api/task", async (req, res) => {
       return;
     }
     res.status(400).json({
-      error: "Kunci API model belum tersedia. Silakan periksa panel Settings > Secrets.",
+      error: `Kunci API untuk ${resolvedDisplayName} belum tersedia. Silakan periksa konfigurasi server.`,
     });
     return;
   }
@@ -8964,8 +9248,15 @@ app.post("/api/task", async (req, res) => {
     }
   };
 
-  const runXkiroTaskLoop = async (targetXkiroModel: string) => {
-    if (!xkiroKey) throw new Error("XKIRO_KEY_MISSING");
+  const hasSameProviderFallback = candidatePlan.length > 1;
+  const runXkiroTaskLoop = async (
+    targetXkiroModel: string,
+    backend: "xkiro" | "orcarouter" = "xkiro"
+  ) => {
+    const compatEndpoint = getOpenAiCompatEndpoint(backend);
+    if (!compatEndpoint.apiKey) {
+      throw new Error(`${compatEndpoint.label.toUpperCase()}_KEY_MISSING`);
+    }
     const taskModelMeta = getClintModelMeta(targetXkiroModel);
     const supportsVision = Boolean(taskModelMeta?.vision ?? true);
     const buildTaskUserContent = async (
@@ -9088,11 +9379,11 @@ app.post("/api/task", async (req, res) => {
 
       let upstream: Response;
       try {
-        upstream = await fetch("https://xkiro.com/v1/chat/completions", {
+        upstream = await fetch(compatEndpoint.url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${xkiroKey}`,
+            Authorization: `Bearer ${compatEndpoint.apiKey}`,
           },
           body: JSON.stringify({
             model: targetXkiroModel,
@@ -9116,7 +9407,9 @@ app.post("/api/task", async (req, res) => {
         const reason = timeoutCtrl.getReason();
         timeoutCtrl.cleanup();
         if (reason === "idle") {
-          if (!hasMadeTaskProgress() && ai) throw new Error("UPSTREAM_IDLE_TIMEOUT");
+          if (!hasMadeTaskProgress() && hasSameProviderFallback) {
+            throw new Error("UPSTREAM_IDLE_TIMEOUT");
+          }
           if (timeoutRetries < 1 && !clientClosed) {
             timeoutRetries++;
             continue;
@@ -9140,7 +9433,7 @@ app.post("/api/task", async (req, res) => {
           continue;
         }
         throw new Error(
-          `xKiro API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
+          `${compatEndpoint.label} API error (${upstream.status}): ${errBody.slice(0, 300) || upstream.statusText}`
         );
       }
 
@@ -9343,7 +9636,9 @@ app.post("/api/task", async (req, res) => {
           }
         }
         if (reason === "idle") {
-          if (!hasMadeTaskProgress() && ai) throw new Error("UPSTREAM_IDLE_TIMEOUT");
+          if (!hasMadeTaskProgress() && hasSameProviderFallback) {
+            throw new Error("UPSTREAM_IDLE_TIMEOUT");
+          }
           if (timeoutRetries < 1 && hop < maxTaskHops) {
             timeoutRetries++;
             if (hopAssistantText.trim()) {
@@ -9375,7 +9670,7 @@ app.post("/api/task", async (req, res) => {
       }
 
       if (calls.length === 0 && errFilter.sawToolError) {
-        const maxToolErrRetries = !hasMadeTaskProgress() && ai ? 1 : 2;
+        const maxToolErrRetries = !hasMadeTaskProgress() && hasSameProviderFallback ? 1 : 2;
         if (toolErrorRetries < maxToolErrRetries && hop < maxTaskHops) {
           toolErrorRetries++;
           if (hopAssistantText.trim()) {
@@ -9391,7 +9686,7 @@ app.post("/api/task", async (req, res) => {
           forceToolChoice = true;
           continue;
         }
-        if (!finalReportSubmitted && !pausedForUserInput && ai && !clientClosed) {
+        if (!finalReportSubmitted && !pausedForUserInput && hasSameProviderFallback && !clientClosed) {
           throw new Error("XKIRO_TOOL_VALIDATION_FALLBACK");
         }
         throw new Error(
@@ -9505,8 +9800,8 @@ app.post("/api/task", async (req, res) => {
         );
 
       try {
-        if (candidate.backend === "xkiro") {
-          await runXkiroTaskLoop(candidate.modelId);
+        if (candidate.backend === "xkiro" || candidate.backend === "orcarouter") {
+          await runXkiroTaskLoop(candidate.modelId, candidate.backend);
         } else {
           try {
             await runGeminiTaskLoop(

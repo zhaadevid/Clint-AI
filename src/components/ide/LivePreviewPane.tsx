@@ -16,7 +16,12 @@ import { isCrossOriginUrl } from "../../utils/domains";
 import { isMobileWorkspaceFilePath } from "../../utils/projectReset";
 import { Button } from "../ui/button";
 import { PreviewEngine, ViewportPreset } from "../../machines/ideMachine";
-import { MobilePhoneSimulator, PhoneDeviceFrame } from "../MobilePhonePreview";
+import {
+  PhoneDeviceFrame,
+  ResultPreviewSurface,
+  detectProjectLanguageLabel,
+  isPreviewableNonWebPath,
+} from "../MobilePhonePreview";
 import { IdeFileDocument, PreviewConsoleEntry } from "./types";
 
 interface LivePreviewPaneProps {
@@ -147,6 +152,14 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
   );
   const hasMobileSourceFiles =
     isMobileApp || allFilePaths.some((p) => isMobileWorkspaceFilePath(p));
+  const hasNonWebResultPreview =
+    !hasMobileSourceFiles &&
+    !hasWebPreviewFiles &&
+    allFilePaths.some((p) => isPreviewableNonWebPath(p));
+  const projectLangLabel = useMemo(
+    () => detectProjectLanguageLabel(allFilePaths),
+    [allFilePaths]
+  );
 
   const hasBuiltDist = allFilePaths.includes("dist/index.html");
   const hasUnbuiltReactEntry =
@@ -160,14 +173,15 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       ? "sandpack"
       : "workspace";
 
-  const renderPhoneFrame = viewportPreset === "mobile" || hasMobileSourceFiles;
+  const renderPhoneFrame =
+    hasMobileSourceFiles || (viewportPreset === "mobile" && !hasNonWebResultPreview);
 
-  const previewSurfaceNode = hasMobileSourceFiles ? (
-    <MobilePhoneSimulator
-      filesMap={filesMap}
+  const previewSurfaceNode = hasMobileSourceFiles || hasNonWebResultPreview ? (
+    <ResultPreviewSurface
+      taskId={taskId}
       allFilePaths={allFilePaths}
       theme={theme}
-      onSelectFile={onSelectFile}
+      refreshKey={refreshKey}
     />
   ) : !hasWebPreviewFiles ? (
     <div className="h-full flex flex-col items-center justify-center text-center p-6 gap-2">
@@ -213,10 +227,10 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       {/* Preview Toolbar */}
       <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-[var(--claude-border)] bg-[var(--claude-sidebar)] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          {isMobileApp ? (
+          {hasMobileSourceFiles || hasNonWebResultPreview ? (
             <div className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-[var(--claude-border)] bg-[var(--claude-surface)] text-[11px] font-medium text-[var(--claude-text)]">
               <Smartphone className="w-3.5 h-3.5 text-[var(--claude-accent)]" />
-              <span>Pratinjau Perangkat</span>
+              <span>{projectLangLabel}</span>
             </div>
           ) : (
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 h-6.5 rounded-md border border-[var(--claude-border)] bg-[var(--claude-surface)] text-[11px] font-medium text-[var(--claude-text-muted)]">
@@ -227,7 +241,7 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {!isMobileApp && (
+          {!hasMobileSourceFiles && !hasNonWebResultPreview && (
             <div className="flex items-center rounded-md border border-[var(--claude-border)] bg-[var(--claude-surface)] p-0.5">
               <button
                 type="button"
@@ -296,7 +310,7 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
             : "p-0"
         )}
       >
-        {!hasWebPreviewFiles && !hasMobileSourceFiles ? (
+        {!hasWebPreviewFiles && !hasMobileSourceFiles && !hasNonWebResultPreview ? (
           previewSurfaceNode
         ) : renderPhoneFrame ? (
           <PhoneDeviceFrame darkScreen={theme === "dark" && hasMobileSourceFiles}>

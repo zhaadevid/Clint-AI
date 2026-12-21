@@ -11,7 +11,6 @@ import {
   PhoneOff,
   Play,
   RotateCcw,
-  SendHorizontal,
   Square,
   Trash2,
   Upload,
@@ -508,8 +507,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [needsTextInput, setNeedsTextInput] = useState(false);
-  const [manualText, setManualText] = useState("");
   const [barLevels, setBarLevels] = useState<number[]>(() =>
     Array(CALL_BAR_COUNT).fill(1)
   );
@@ -1199,7 +1196,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         }
         isSubmittingTurnRef.current = false;
         nextPlayTimeRef.current = 0;
-        scheduleResumeListening(200);
+        scheduleResumeListening(120);
       }
     },
     [
@@ -1233,8 +1230,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      setNeedsTextInput(true);
-      setErrorMsg("Browser ini belum mendukung deteksi suara langsung. Ketik pesan di bawah.");
+      setErrorMsg("Browser ini belum mendukung deteksi suara langsung. Gunakan Chrome terbaru.");
       return;
     }
 
@@ -1254,17 +1250,20 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     recWasNoSpeechRef.current = false;
     recStartTimeRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
 
-    const armSilenceCommit = (hasFinal: boolean) => {
+    const armSilenceCommit = (hasFinal: boolean, customMs?: number) => {
       if (silenceTimerRef.current !== null) {
         window.clearTimeout(silenceTimerRef.current);
       }
-      const baseMs = hasFinal
-        ? paceRef.current === "relaxed"
-          ? 1250
-          : paceRef.current === "brisk"
-            ? 800
-            : 980
-        : 1550;
+      const baseMs =
+        typeof customMs === "number"
+          ? customMs
+          : hasFinal
+            ? paceRef.current === "relaxed"
+              ? 560
+              : paceRef.current === "brisk"
+                ? 280
+                : 380
+            : 650;
       silenceTimerRef.current = window.setTimeout(() => {
         silenceTimerRef.current = null;
         const combined = mergeFinalUtterances([
@@ -1290,6 +1289,13 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
 
     rec.onspeechend = () => {
       speechPulseRef.current = Math.min(speechPulseRef.current, 0.35);
+      const pending = mergeFinalUtterances([
+        speechFinalRef.current,
+        speechInterimRef.current,
+      ]);
+      if (pending && phaseRef.current === "listening" && !mutedRef.current) {
+        armSilenceCommit(true, 220);
+      }
     };
 
     rec.onsoundend = () => {
@@ -1343,9 +1349,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       if (code === "not-allowed" || code === "service-not-allowed") {
         micBlockedRef.current = true;
         setErrorMsg(
-          "Izin mikrofon ditolak atau diblokir oleh Chrome. Izinkan mikrofon di setelan situs, atau buka di tab baru."
+          "Izin mikrofon ditolak atau diblokir oleh Chrome. Izinkan mikrofon di setelan situs, lalu ketuk Coba lagi."
         );
-        setNeedsTextInput(true);
         setPhaseSync("error");
         stopRecognition();
         return;
@@ -1372,10 +1377,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       if (code === "network") {
         recNetworkErrCountRef.current += 1;
         recLastErrorRef.current =
-          "Chrome gagal terhubung ke layanan pengenalan suara. Periksa internet atau ketik di bawah.";
+          "Chrome gagal terhubung ke layanan pengenalan suara. Periksa internet lalu coba lagi.";
         if (recNetworkErrCountRef.current >= 3 && mountedRef.current) {
           setErrorMsg(recLastErrorRef.current);
-          setNeedsTextInput(true);
         }
       } else if (code === "audio-capture") {
         recLastErrorRef.current =
@@ -1424,9 +1428,8 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         if (mountedRef.current) {
           setErrorMsg(
             recLastErrorRef.current ||
-              "Chrome gagal mendeteksi suara di tab ini. Pastikan izin mikrofon & aplikasi Google aktif, atau buka di tab baru."
+              "Chrome gagal mendeteksi suara di tab ini. Pastikan izin mikrofon & aplikasi Google aktif, lalu coba lagi."
           );
-          setNeedsTextInput(true);
         }
         return;
       }
@@ -1451,7 +1454,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         }, 400 * recStartFailCountRef.current);
       } else if (mountedRef.current) {
         setErrorMsg("Chrome gagal memulai mikrofon suara. Ketuk lingkaran untuk coba lagi.");
-        setNeedsTextInput(true);
       }
     }
   }, [releaseMicHardware, setPhaseSync, stopRecognition, submitNeuralTurn]);
@@ -1544,13 +1546,9 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
       if (playEnterChime) {
         playSoftChime(ctx, "connect");
       }
-      if (!getSpeechRecognitionCtor()) {
-        setNeedsTextInput(true);
-      }
       setPhaseSync("listening");
       if (!mutedRef.current) {
-        // Brief pause after connect chime so it never overlaps recognition startup
-        scheduleResumeListening(260);
+        scheduleResumeListening(140);
       }
     },
     [
@@ -1599,7 +1597,7 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
         if (!liveReadyRef.current && wsRef.current === ws && !closedRef.current) {
           connectNeuralMode(false);
         }
-      }, 9000);
+      }, 4500);
 
       ws.onopen = async () => {
         if (closedRef.current || wsRef.current !== ws) return;
@@ -2606,18 +2604,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [closeVoiceSheet]);
 
-  const handleManualSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = manualText.trim();
-    if (!text) return;
-    setManualText("");
-    if (engineRef.current === "gemini-live" && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "text", text }));
-    } else {
-      submitNeuralTurn(text);
-    }
-  };
-
   const srStatusLabel =
     phase === "connecting"
       ? "Menghubungkan panggilan"
@@ -2790,7 +2776,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
                   recStartFailCountRef.current = 0;
                   micBlockedRef.current = false;
                   setErrorMsg(null);
-                  setNeedsTextInput(false);
                   if (!mutedRef.current && engineRef.current === "neural") {
                     stopRecognition();
                     startListeningNeural();
@@ -2803,30 +2788,6 @@ export const LiveCallModal: React.FC<LiveCallModalProps> = ({
               <span>Coba lagi</span>
             </button>
           </div>
-        )}
-
-        {/* Fallback text prompt only if Chrome/browser cannot capture speech */}
-        {needsTextInput && engine === "neural" && (
-          <form
-            onSubmit={handleManualSubmit}
-            className="mt-5 w-full max-w-[420px] flex items-center gap-2 rounded-full bg-[var(--claude-surface)] border border-[var(--claude-border)] pl-4 pr-1.5 py-1.5 shadow-xs"
-          >
-            <input
-              type="text"
-              value={manualText}
-              onChange={(e) => setManualText(e.target.value)}
-              aria-label="Ketik pesan untuk dijawab suara"
-              className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[14px] text-[var(--claude-text)] focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!manualText.trim() || phase === "thinking"}
-              className="w-9 h-9 rounded-full bg-[var(--claude-accent)] hover:bg-[var(--claude-accent-hover)] text-white flex items-center justify-center shrink-0 disabled:opacity-45"
-              aria-label="Kirim pesan"
-            >
-              <SendHorizontal className="w-4 h-4" />
-            </button>
-          </form>
         )}
       </div>
 

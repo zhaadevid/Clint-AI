@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { ArrowRight, ChevronDown, ChevronUp, Lock } from "lucide-react";
+import deepseekLogoSrc from "../assets/images/deepseek_logo_icon_1797833000178.jpg";
+import glmLogoSrc from "../assets/images/glm_logo_icon_1797833000061.jpg";
+import { isPlanModelId } from "../utils/storage";
 
-export type PromptAgentId = "qwen" | "gemini" | "meta";
+export type PromptAgentId = "qwen" | "gemini" | "meta" | "deepseek" | "glm";
 export type PromptAppType = "Web App" | "Mobile App";
 
 export interface PromptAgentOption {
@@ -10,6 +13,7 @@ export interface PromptAgentOption {
   name: string;
   modelId: string;
   description: string;
+  planRequired: boolean;
   icon: React.ReactNode;
 }
 
@@ -20,6 +24,7 @@ export const QwenIcon: React.FC<{ className?: string }> = ({ className = "size-5
       alt=""
       aria-hidden="true"
       draggable={false}
+      referrerPolicy="no-referrer"
       className="h-full w-full object-cover select-none"
     />
   </span>
@@ -37,6 +42,7 @@ export const GeminiIcon: React.FC<{ className?: string; locked?: boolean }> = ({
       alt=""
       aria-hidden="true"
       draggable={false}
+      referrerPolicy="no-referrer"
       className={`h-full w-full object-contain scale-[1.46] select-none transition-opacity ${
         locked ? "opacity-65" : ""
       }`}
@@ -64,37 +70,141 @@ export const MetaIcon: React.FC<{ className?: string }> = ({ className = "size-5
       alt=""
       aria-hidden="true"
       draggable={false}
+      referrerPolicy="no-referrer"
       className="h-full w-full object-cover scale-[1.08] select-none"
     />
   </span>
 );
+
+export const DeepSeekIcon: React.FC<{ className?: string; locked?: boolean }> = ({
+  className = "size-5",
+  locked = false,
+}) => (
+  <span
+    className={`relative inline-flex items-center justify-center overflow-hidden rounded-full bg-white shrink-0 ${className}`}
+  >
+    <img
+      src={deepseekLogoSrc}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      referrerPolicy="no-referrer"
+      className={`h-full w-full object-cover scale-[1.18] select-none transition-opacity ${
+        locked ? "opacity-65" : ""
+      }`}
+    />
+    {locked && (
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+      >
+        <Lock
+          className="size-2.5 text-black drop-shadow-[0_0_2px_rgba(255,255,255,0.95)]"
+          strokeWidth={2.75}
+        />
+      </span>
+    )}
+  </span>
+);
+
+export const GlmIcon: React.FC<{ className?: string; locked?: boolean }> = ({
+  className = "size-5",
+  locked = false,
+}) => (
+  <span
+    className={`relative inline-flex items-center justify-center overflow-hidden rounded-full bg-white shrink-0 ${className}`}
+  >
+    <img
+      src={glmLogoSrc}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      referrerPolicy="no-referrer"
+      className={`h-full w-full object-cover scale-[1.2] select-none transition-opacity ${
+        locked ? "opacity-65" : ""
+      }`}
+    />
+    {locked && (
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+      >
+        <Lock
+          className="size-2.5 text-black drop-shadow-[0_0_2px_rgba(255,255,255,0.95)]"
+          strokeWidth={2.75}
+        />
+      </span>
+    )}
+  </span>
+);
+
+function renderAgentIcon(agentId: PromptAgentId, locked: boolean, className = "size-4") {
+  switch (agentId) {
+    case "gemini":
+      return <GeminiIcon className={className} locked={locked} />;
+    case "meta":
+      return <MetaIcon className={className} />;
+    case "deepseek":
+      return <DeepSeekIcon className={className} locked={locked} />;
+    case "glm":
+      return <GlmIcon className={className} locked={locked} />;
+    case "qwen":
+    default:
+      return <QwenIcon className={className} />;
+  }
+}
 
 export const PROMPT_AGENTS: PromptAgentOption[] = [
   {
     id: "qwen",
     name: "Qwen",
     modelId: "qwen",
-    description: "Serbaguna untuk analisis & pemrograman",
+    description: "Qwen",
+    planRequired: false,
     icon: <QwenIcon className="size-4" />,
   },
   {
     id: "gemini",
     name: "Gemini",
     modelId: "gemini",
-    description: "Model Gemini untuk riset, kode, dan multimodal",
+    description: "Gemini",
+    planRequired: true,
     icon: <GeminiIcon className="size-4" />,
   },
   {
     id: "meta",
     name: "Meta",
     modelId: "meta",
-    description: "Konteks panjang & reasoning terarah",
+    description: "Meta",
+    planRequired: false,
     icon: <MetaIcon className="size-4" />,
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    modelId: "deepseek",
+    description: "DeepSeek",
+    planRequired: true,
+    icon: <DeepSeekIcon className="size-4" />,
+  },
+  {
+    id: "glm",
+    name: "GLM",
+    modelId: "glm",
+    description: "GLM",
+    planRequired: true,
+    icon: <GlmIcon className="size-4" />,
   },
 ];
 
 export function getAgentByModelId(modelId: string): PromptAgentOption {
   const lower = (modelId || "").toLowerCase();
+  if (lower === "deepseek" || lower.includes("deepseek")) {
+    return PROMPT_AGENTS[3];
+  }
+  if (lower === "glm" || lower.includes("glm") || lower.includes("z-ai/")) {
+    return PROMPT_AGENTS[4];
+  }
   if (
     lower === "gemini" ||
     lower.includes("gemini") ||
@@ -142,7 +252,7 @@ export const HorizontalModelSwitcher: React.FC<HorizontalModelSwitcherProps> = (
 
   const rawAgent = getAgentByModelId(selectedModel);
   const activeAgent =
-    rawAgent.id === "gemini" && geminiLocked ? PROMPT_AGENTS[0] : rawAgent;
+    rawAgent.planRequired && geminiLocked ? PROMPT_AGENTS[0] : rawAgent;
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -196,8 +306,7 @@ export const HorizontalModelSwitcher: React.FC<HorizontalModelSwitcherProps> = (
             className={`absolute bottom-full left-0 mb-2 z-40 inline-flex max-w-[calc(100vw-2rem)] flex-nowrap items-center gap-1 overflow-x-auto rounded-full border p-1 shadow-xl backdrop-blur-xl ${popupClass}`}
           >
             {PROMPT_AGENTS.map((agent) => {
-              const isGeminiRow = agent.id === "gemini";
-              const rowLocked = isGeminiRow && geminiLocked;
+              const rowLocked = agent.planRequired && geminiLocked;
               const isActive = activeAgent.id === agent.id && !rowLocked;
 
               const optionTextClass = isActive
@@ -242,11 +351,7 @@ export const HorizontalModelSwitcher: React.FC<HorizontalModelSwitcherProps> = (
                     />
                   )}
                   <span className="relative z-10 inline-flex items-center gap-1.5">
-                    {isGeminiRow ? (
-                      <GeminiIcon className="size-4" locked={geminiLocked} />
-                    ) : (
-                      agent.icon
-                    )}
+                    {renderAgentIcon(agent.id, rowLocked, "size-4")}
                     <span>{agent.name}</span>
                   </span>
                 </button>
@@ -268,11 +373,7 @@ export const HorizontalModelSwitcher: React.FC<HorizontalModelSwitcherProps> = (
         }}
         className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-all active:scale-95 focus-visible:outline-2 focus-visible:outline-[#D97757] disabled:cursor-not-allowed disabled:opacity-60 ${triggerClass}`}
       >
-        {activeAgent.id === "gemini" ? (
-          <GeminiIcon className="size-4" locked={geminiLocked} />
-        ) : (
-          activeAgent.icon
-        )}
+        {renderAgentIcon(activeAgent.id, activeAgent.planRequired && geminiLocked, "size-4")}
         <span>{activeAgent.name}</span>
         <ChevronUp
           size={13}
@@ -342,12 +443,7 @@ export const PromptAgentTextarea: React.FC<PromptAgentTextareaProps> = ({
   };
 
   const handleChooseModelId = (modelId: string) => {
-    const isGeminiChoice =
-      modelId === "gemini" ||
-      modelId.includes("gemini") ||
-      modelId.includes("helium") ||
-      modelId.includes("hydrogen");
-    if (geminiLocked && isGeminiChoice) {
+    if (geminiLocked && isPlanModelId(modelId)) {
       onRequireUpgrade?.();
       return;
     }
