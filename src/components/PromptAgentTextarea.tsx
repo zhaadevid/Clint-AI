@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { ArrowRight, ChevronDown, ChevronUp, Lock } from "lucide-react";
-import deepseekLogoSrc from "../assets/images/deepseek_logo_icon_1797833000178.jpg";
-import glmLogoSrc from "../assets/images/glm_logo_icon_1797833000061.jpg";
+import deepseekLogoSrc from "../assets/images/deepseek_logo_icon_1797845752829.jpg";
+import glmLogoSrc from "../assets/images/glm_logo_icon_1797845752090.jpg";
 import { isPlanModelId } from "../utils/storage";
 
 export type PromptAgentId = "qwen" | "gemini" | "meta" | "deepseek" | "glm";

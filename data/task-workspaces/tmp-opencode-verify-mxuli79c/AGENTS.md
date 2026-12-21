@@ -1,1 +1,0 @@
-Selalu jalankan npm run build sebelum selesai.
